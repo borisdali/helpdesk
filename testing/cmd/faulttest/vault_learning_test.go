@@ -103,7 +103,7 @@ func TestLearningSamples_OnlyThisDatabaseSortedAndUnreadCounted(t *testing.T) {
 		nil,
 	}
 	fetched := map[string]bool{}
-	got, unread := learningSamples(incs, "prod", func(run string) ([]narrativeRecoveryDecision, error) {
+	got := learningSamples(incs, "prod", func(run string) ([]narrativeRecoveryDecision, error) {
 		fetched[run] = true
 		switch run {
 		case "plr_late":
@@ -116,11 +116,54 @@ func TestLearningSamples_OnlyThisDatabaseSortedAndUnreadCounted(t *testing.T) {
 	if fetched["plr_other"] {
 		t.Error("another database's incident must not be fetched")
 	}
-	if unread != 1 {
-		t.Errorf("unread = %d, want 1", unread)
+	if got.Unread != 1 || got.Incidents != 3 {
+		t.Errorf("unread = %d, incidents = %d, want 1 and 3", got.Unread, got.Incidents)
 	}
-	if len(got) != 2 || got[0].IncidentID != "early" || got[1].IncidentID != "late" {
-		t.Fatalf("samples = %+v, want early then late", got)
+	if len(got.Samples) != 2 || got.Samples[0].IncidentID != "early" || got.Samples[1].IncidentID != "late" {
+		t.Fatalf("samples = %+v, want early then late", got.Samples)
+	}
+}
+
+func TestLearningSamples_AccountsForIncidentsThatGaveNoRestore(t *testing.T) {
+	t0 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	incs := []*audit.Incident{
+		{EntryRunID: "plr_slow", TargetKey: "prod"},
+		{EntryRunID: "plr_esc", TargetKey: "prod"},
+		{EntryRunID: "plr_old", TargetKey: "prod"},
+		{EntryRunID: "plr_none", TargetKey: "prod"},
+	}
+	noTime := restoreDecisions(t0, 1800, "", 40, "resolved")
+	noTime[0].Decision.Options[0].BudgetDurationSeconds = nil
+	noTime[1].Decision.Options[0].BudgetDurationSeconds = nil
+	byRun := map[string][]narrativeRecoveryDecision{
+		"plr_slow": restoreDecisions(t0, 1800, "", 40, "escalated"),
+		"plr_esc":  restoreDecisions(t0, 1800, "", 40, "escalated"),
+		"plr_old":  noTime,
+		"plr_none": nil, // an incident with no recovery decision at all
+	}
+	r := learningSamples(incs, "prod", func(run string) ([]narrativeRecoveryDecision, error) { return byRun[run], nil })
+	if len(r.Samples) != 0 || r.Incidents != 4 {
+		t.Fatalf("read = %+v", r)
+	}
+	if r.Skipped[skipNotResolve] != 2 || r.Skipped[skipNoDuration] != 1 || r.Skipped[skipNoRestore] != 1 {
+		t.Errorf("skipped = %v", r.Skipped)
+	}
+
+	out := formatLearningRead(r, "prod")
+	for _, want := range []string{"Of 4 incident(s) of this database, 4 gave no restore to learn from:", skipNotResolve, skipNoDuration, skipNoRestore} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestFormatLearningRead_NoIncidentSaysWhereToLook(t *testing.T) {
+	out := formatLearningRead(learningRead{}, "pgbackrest-ubuntu-vm")
+	if !strings.Contains(out, `holds no incident of "pgbackrest-ubuntu-vm"`) || !strings.Contains(out, "with no database lists the keys") {
+		t.Errorf("output:\n%s", out)
+	}
+	if got := formatLearningRead(learningRead{Incidents: 2, Samples: make([]restoreSample, 2), Skipped: map[string]int{}}, "prod"); got != "" {
+		t.Errorf("every incident gave a restore, so there is nothing to account for:\n%s", got)
 	}
 }
 

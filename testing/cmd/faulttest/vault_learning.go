@@ -78,15 +78,32 @@ func (s restoreSample) relativeError() float64 {
 // that did not end resolved (a failed hop's duration is the time to give up, not to
 // recover).
 func restoreSampleFrom(inc *audit.Incident, ds []narrativeRecoveryDecision) (restoreSample, bool) {
+	s, why := restoreSampleOrReason(inc, ds)
+	return s, why == ""
+}
+
+// Why an incident gave no restore to learn from.
+const (
+	skipNoRestore  = "no restore with a plan and an outcome (not a restore, or one that was refused)"
+	skipNotResolve = "the restore did not end resolved"
+	skipNoDuration = "the plan or the outcome recorded no restore time"
+)
+
+// restoreSampleOrReason is restoreSampleFrom with the reason there is no sample,
+// which is empty when there is one.
+func restoreSampleOrReason(inc *audit.Incident, ds []narrativeRecoveryDecision) (restoreSample, string) {
 	st, ok := rdStages(ds)
 	if !ok {
-		return restoreSample{}, false
+		return restoreSample{}, skipNoRestore
 	}
 	planned, basis := st.plannedDuration()
 	out := ds[st.outcomeIdx]
 	actual := out.Decision.DurationSeconds
-	if planned == nil || actual == nil || *actual <= 0 || out.Decision.Decision != "resolved" {
-		return restoreSample{}, false
+	switch {
+	case out.Decision.Decision != "resolved":
+		return restoreSample{}, skipNotResolve
+	case planned == nil || actual == nil || *actual <= 0:
+		return restoreSample{}, skipNoDuration
 	}
 	s := restoreSample{
 		IncidentID:     inc.IncidentID,
@@ -102,28 +119,70 @@ func restoreSampleFrom(inc *audit.Incident, ds []narrativeRecoveryDecision) (res
 	if st.exec != nil {
 		s.RestoreBytes = st.exec.RestoreBytes
 	}
-	return s, true
+	return s, ""
+}
+
+// learningRead is what reading one database's incidents gave: the restores to
+// learn from, and an account of the incidents that gave none.
+type learningRead struct {
+	Samples []restoreSample // oldest first
+	// Incidents is how many incidents of the database were looked at, Unread how
+	// many of those could not be read, and Skipped why each of the others gave no
+	// restore.
+	Incidents, Unread int
+	Skipped           map[string]int
 }
 
 // learningSamples reads the restores of one database out of a list of incidents.
 // decisions fetches an incident's recovery decisions by its entry run. An incident
-// that cannot be read is counted in unread and left out; it does not stop the rest.
-func learningSamples(incs []*audit.Incident, database string, decisions func(runID string) ([]narrativeRecoveryDecision, error)) (samples []restoreSample, unread int) {
+// that cannot be read is counted in Unread and left out; it does not stop the rest.
+func learningSamples(incs []*audit.Incident, database string, decisions func(runID string) ([]narrativeRecoveryDecision, error)) learningRead {
+	r := learningRead{Skipped: map[string]int{}}
 	for _, inc := range incs {
 		if inc == nil || inc.EntryRunID == "" || !strings.EqualFold(inc.TargetKey, database) {
 			continue
 		}
+		r.Incidents++
 		ds, err := decisions(inc.EntryRunID)
 		if err != nil {
-			unread++
+			r.Unread++
 			continue
 		}
-		if s, ok := restoreSampleFrom(inc, ds); ok {
-			samples = append(samples, s)
+		s, why := restoreSampleOrReason(inc, ds)
+		if why != "" {
+			r.Skipped[why]++
+			continue
+		}
+		r.Samples = append(r.Samples, s)
+	}
+	sort.SliceStable(r.Samples, func(i, j int) bool { return r.Samples[i].At.Before(r.Samples[j].At) })
+	return r
+}
+
+// formatLearningRead accounts for the incidents that were looked at and gave no
+// restore, so that an empty loop says why. It is empty when every incident gave one.
+func formatLearningRead(r learningRead, database string) string {
+	var b strings.Builder
+	if r.Incidents == 0 {
+		fmt.Fprintf(&b, "  The gateway holds no incident of %q (matched by the incident's database key).\n", database)
+		b.WriteString("  `faulttest vault learning` with no database lists the keys that have a restore on record.\n")
+		return b.String()
+	}
+	if r.Unread > 0 {
+		fmt.Fprintf(&b, "  %d incident(s) of this database could not be read and are left out.\n", r.Unread)
+	}
+	if len(r.Skipped) > 0 {
+		fmt.Fprintf(&b, "  Of %d incident(s) of this database, %d gave no restore to learn from:\n", r.Incidents, r.Incidents-r.Unread-len(r.Samples))
+		var why []string
+		for k := range r.Skipped {
+			why = append(why, k)
+		}
+		sort.Strings(why)
+		for _, k := range why {
+			fmt.Fprintf(&b, "    %3d  %s\n", r.Skipped[k], k)
 		}
 	}
-	sort.SliceStable(samples, func(i, j int) bool { return samples[i].At.Before(samples[j].At) })
-	return samples, unread
+	return b.String()
 }
 
 // estimateLoop is what the restores say about whether the plans are improving.
@@ -391,17 +450,14 @@ func learningReport(gatewayURL, apiKey, database, origin string, limit int) (str
 	for _, inc := range l.Incidents {
 		incs = append(incs, inc.Incident)
 	}
-	samples, unread := learningSamples(incs, database, func(runID string) ([]narrativeRecoveryDecision, error) {
+	read := learningSamples(incs, database, func(runID string) ([]narrativeRecoveryDecision, error) {
 		n, err := fetchIncidentNarrative(gatewayURL, apiKey, runID)
 		if err != nil {
 			return nil, err
 		}
 		return n.RecoveryDecisions, nil
 	})
-	out := formatEstimateLoop(database, origin, assessEstimateLoop(samples))
-	if unread > 0 {
-		out += fmt.Sprintf("  %d incident(s) of this database could not be read and are left out.\n", unread)
-	}
+	out := formatEstimateLoop(database, origin, assessEstimateLoop(read.Samples)) + formatLearningRead(read, database)
 	if l.Truncated {
 		out += fmt.Sprintf("  Only the %d most recent incidents of this database were looked through; older restores are not included.\n", limit)
 	}
