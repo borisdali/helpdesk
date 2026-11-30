@@ -804,7 +804,7 @@ Recovery-estimate loop: prod-orders
 
 Shown under a database. Is a failure that happened before handled faster the next time? It takes the resolved incidents of the database and groups them by the root-cause class they were attributed to, then sets the first of each class against the median of the later ones. The time compared is the **work time**: what the runs took, summed, without the waits for a person between them, because that is what a better playbook can change. The wall time (detection to resolution) is shown beside it. An occurrence that produced a playbook draft says "draft captured": the memory was written down.
 
-A class needs three occurrences (the first and two more) before the loop says **faster**, **same** or **slower**, with the same one-quarter rule as above. With one or two it shows the numbers and says so. An incident with no root-cause class or one the classifier could not name, cannot be grouped and is counted apart. A faster repeat is not shown to be the work of one playbook change: it can also be a different target or a warmer system.
+A class needs three occurrences (the first and two more) before the loop says **faster**, **same** or **slower**, with the same one-quarter rule as above. With one or two it shows the numbers and says so. An incident with no root-cause class or one the classifier could not name, cannot be grouped and is counted apart; [PLAYBOOK_OPS.md §3.1](PLAYBOOK_OPS.md#31-root-cause-attribution) says when that happens and what to do about it. A faster repeat is not shown to be the work of one playbook change: it can also be a different target or a warmer system.
 
 #### The playbook loop
 

@@ -14,7 +14,6 @@ package main
 import (
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -41,26 +40,6 @@ const (
 
 // ── playbook loop ───────────────────────────────────────────────────────────
 
-// versionLess orders dotted versions the way a person does ("1.10" after "1.2"),
-// which a string sort, as the version stats come in, does not.
-func versionLess(a, b string) bool {
-	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
-	for i := 0; i < len(pa) && i < len(pb); i++ {
-		na, ea := strconv.Atoi(pa[i])
-		nb, eb := strconv.Atoi(pb[i])
-		if ea != nil || eb != nil {
-			if pa[i] != pb[i] {
-				return pa[i] < pb[i]
-			}
-			continue
-		}
-		if na != nb {
-			return na < nb
-		}
-	}
-	return len(pa) < len(pb)
-}
-
 // metricChange is one measure between the baseline and the latest version.
 type metricChange struct {
 	Name     string
@@ -85,7 +64,8 @@ func successRate(v versionStats) float64 { return v.ResolutionRate + v.Transitio
 // assessPlaybookLoop sets the first version with enough runs against the last.
 func assessPlaybookLoop(seriesID string, vs []versionStats) playbookLoop {
 	l := playbookLoop{SeriesID: seriesID, Versions: append([]versionStats(nil), vs...), Verdict: learningNotEnough}
-	sort.SliceStable(l.Versions, func(i, j int) bool { return versionLess(l.Versions[i].Version, l.Versions[j].Version) })
+	// Put the versions in release order, whatever order they came in.
+	sort.SliceStable(l.Versions, func(i, j int) bool { return compareVersions(l.Versions[i].Version, l.Versions[j].Version) < 0 })
 
 	var eligible []int
 	for i, v := range l.Versions {

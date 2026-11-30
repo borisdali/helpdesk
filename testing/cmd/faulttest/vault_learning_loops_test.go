@@ -11,26 +11,6 @@ import (
 	"helpdesk/internal/audit"
 )
 
-func TestVersionLess(t *testing.T) {
-	for _, c := range []struct {
-		a, b string
-		less bool
-	}{
-		{"1.2", "1.10", true}, // a string sort puts "1.10" first
-		{"1.9", "1.10", true},
-		{"1.10", "1.2", false},
-		{"1.2", "1.2", false},
-		{"1.2", "1.2.1", true},
-		{"1.2.1", "1.2", false},
-		{"2.0", "1.10", false},
-		{"1.a", "1.b", true}, // not numbers: by text
-	} {
-		if got := versionLess(c.a, c.b); got != c.less {
-			t.Errorf("versionLess(%q, %q) = %v, want %v", c.a, c.b, got, c.less)
-		}
-	}
-}
-
 func version(v string, runs int, success, steps, secs float64) versionStats {
 	return versionStats{Version: v, TotalRuns: runs, ResolutionRate: success, AvgStepCount: steps, AvgRecoverySecs: secs}
 }

@@ -6288,41 +6288,9 @@ func vaultDiff(args []string) {
 	}
 }
 
-// compareVersions compares two dotted-numeric version strings.
-// Returns negative if a < b, 0 if equal, positive if a > b.
-// Non-numeric components fall back to string comparison.
-func compareVersions(a, b string) int {
-	pa := strings.Split(a, ".")
-	pb := strings.Split(b, ".")
-	n := len(pa)
-	if len(pb) > n {
-		n = len(pb)
-	}
-	for i := 0; i < n; i++ {
-		var sa, sb string
-		if i < len(pa) {
-			sa = pa[i]
-		}
-		if i < len(pb) {
-			sb = pb[i]
-		}
-		ia, errA := strconv.Atoi(sa)
-		ib, errB := strconv.Atoi(sb)
-		if errA == nil && errB == nil {
-			if ia != ib {
-				return ia - ib
-			}
-		} else {
-			if sa != sb {
-				if sa < sb {
-					return -1
-				}
-				return 1
-			}
-		}
-	}
-	return 0
-}
+// compareVersions compares two dotted-numeric version strings: negative if a < b,
+// 0 if equal, positive if a > b. See audit.CompareVersions.
+func compareVersions(a, b string) int { return audit.CompareVersions(a, b) }
 
 // printDiffBlock prints a labelled multi-line value, indenting each line.
 func printDiffBlock(label, value string) {

@@ -23,6 +23,7 @@ Operational best practices for taking advantage of aiHelpDesk [Playbooks](PLAYBO
    - [2.7 Step 7: Record the outcome and trigger draft synthesis](#27-step-7-record-the-outcome-and-trigger-draft-synthesis)
    - [2.8 Step 8: Review the Vault draft](#28-step-8-review-the-vault-draft)
 3. [Outcome hygiene](#3-outcome-hygiene)
+   - [3.1 Root-cause attribution](#31-root-cause-attribution)
 4. [Quick-reference checklist](#4-quick-reference-checklist)
 5. [See also](#5-see-also)
 
@@ -160,7 +161,7 @@ pbs_db_restart_triage  (entry_point: true)
 
 - **Start at `pbs_db_restart_triage` every time.** It classifies the failure and either resolves it or emits `ESCALATE_TO:` pointing to the next playbook.
 - For **Docker-hosted** databases, the DB agent escalates to `pbs_sysadmin_host_triage` automatically — it cannot inspect the container without docker tools. The SysAdmin agent determines whether the container stopped cleanly, crashed or was OOM-killed and adjusts the diagnosis accordingly.
-- If the inspection confirms a condition that warrants a restart, `pbs_sysadmin_host_triage` escalates to `pbs_db_restart_action` (the remediation step). Because `pbs_db_restart_action` has `approval_mode: manual`, the gateway returns `suggested_next` for this step with `auto` or `session` — it requires the operator to explicitly invoke it or use `approval_mode=force` to authorize the full chain up front.
+- If the inspection confirms a condition that warrants a restart, `pbs_sysadmin_host_triage` escalates to `pbs_db_restart_action` (the remediation step). Because `pbs_db_restart_action` has `approval_mode: manual`, the Gateway returns `suggested_next` for this step with `auto` or `session` — it requires the operator to explicitly invoke it or use `approval_mode=force` to authorize the full chain up front.
 - If the inspection instead finds `"could not find the database system"` (missing/corrupt `pg_control` — real data loss, not a clean shutdown), `pbs_sysadmin_host_triage` transitions straight to `pbs_pgbackrest_health_triage` (v0.31) rather than dead-ending in a human-only finding. It does NOT bounce back to the DB agent: `pbs_db_data_loss_triage` already front-loaded everything decidable without log evidence (single instance? pgBackRest in use? PITR already decided?) into its own escalation FINDINGS, so `pbs_sysadmin_host_triage` only has to judge the one evidence-dependent condition (does the log text suggest anything beyond what a plain restore would fix?) and can act on the combined picture itself. `pbs_pgbackrest_health_triage` then gets a real, tool-verified backup-health check (not an assumption) before `pbs_pgbackrest_restore_remediate` ever touches the data directory.
 - **Do not jump to `pbs_db_config_triage` or `pbs_db_data_loss_triage` without running restart triage first**, unless you already have clear `FATAL`/`PANIC` evidence.
 
@@ -171,7 +172,7 @@ By default, playbooks run with `approval_mode=manual` (no mutations, no auto-cha
 Auto-chaining is controlled by **two independent gates**:
 
 1. The **requester's `approval_mode`** (or session) must authorise escalation.
-2. The **target playbook's own `approval_mode`** must be `session` or `auto`. Playbooks with `approval_mode: manual` (or unset) can never be auto-chained — the gateway always returns `suggested_next` for them, regardless of the requester's mode.
+2. The **target playbook's own `approval_mode`** must be `session` or `auto`. Playbooks with `approval_mode: manual` (or unset) can never be auto-chained — the Gateway always returns `suggested_next` for them, regardless of the requester's mode.
 
 This means `approval_mode=auto` auto-chains **diagnostic** steps (like `pbs_sysadmin_host_triage`, which has `approval_mode: session`) but **not** remediation steps (like `pbs_db_restart_action`, which has `approval_mode: manual`). The operator always receives `suggested_next` for the restart step and must invoke it explicitly after reviewing the diagnosis.
 
@@ -305,7 +306,7 @@ jq '{run_id, escalation_hint, suggested_next}' /tmp/run1.json
 
 Save the `run_id` — you will need it for continuity threading in step 3.
 
-If `suggested_next` is present, the gateway has prepared the full request body for the follow-on playbook. You can fire it directly (see step 3) or let the gateway auto-chain it by re-running with `approval_mode=auto`.
+If `suggested_next` is present, the Gateway has prepared the full request body for the follow-on playbook. You can fire it directly (see step 3) or let the Gateway auto-chain it by re-running with `approval_mode=auto`.
 
 ### 2.3 Step 3: Follow the escalation (if needed)
 
@@ -336,7 +337,7 @@ jq '{run_id, escalation_hint}' /tmp/run2.json
 
 Repeat for further escalations, always chaining `prior_run_id` to the immediately preceding run.
 
-**Option B — auto-chain (single call, requires `approval_mode=auto`):** re-run step 2 with `"approval_mode": "auto"`. The gateway runs both agents and returns the merged result. This is appropriate in pre-production or when you have already reviewed the escalation path and trust both agents.
+**Option B — auto-chain (single call, requires `approval_mode=auto`):** re-run step 2 with `"approval_mode": "auto"`. The Gateway runs both agents and returns the merged result. This is appropriate in pre-production or when you have already reviewed the escalation path and trust both agents.
 
 ```bash
 curl -s -H "X-User: ops@example.com" -H "X-Purpose: diagnostic" \
@@ -499,6 +500,27 @@ Outcome quality also directly affects draft quality. The `from-trace` synthesis 
 
 See [here](PLAYBOOKS.md#record-an-outcome) for the patching instructions.
 
+### 3.1 Root-cause attribution
+
+An incident's root-cause class (the `Attribution` line of [`vault incidents`](VAULT.md#vault-incidents)) is what lets two incidents be recognised as the same failure. [`vault learning`](VAULT.md#vault-learning) groups incidents by it to show whether a failure seen before is handled faster the next time and an incident without one cannot be grouped.
+
+**It is set automatically, not by feedback**   
+When a run ends with an outcome that concludes something (`resolved`, `escalated`, `escalated_resolved`, `transitioned`, `diagnosed` or `no_action`), the Gateway asks its planner model to pick the class that fits the run's findings from the entry playbook's `root_cause_classes`. For a chain, the first later diagnostic hop that classifies to a real class sets it, because the entry hop is often only a hand-off; a remediation hop never sets it and a later `UNKNOWN` never replaces a real class. What an operator says in `vault feedback`, including the "Root cause" prompt at the end of a run, is recorded as feedback and does not change the class.
+
+**Troubleshooting when an incident has no class or `UNKNOWN`**
+
+| Cause | What to do |
+|---|---|
+| The Gateway has no planner model configured | Configure one; without it nothing is classified |
+| The entry playbook declares no `root_cause_classes` | Add the taxonomy (below) |
+| The run ended `unknown`, `abandoned` or `gate_pending`: nothing was concluded | Record the outcome (see above) |
+| The findings do not match any class | The classifier says `UNKNOWN`; read the findings and add or sharpen the classes and their descriptions if the failure is real and recurring |
+
+An incident handled entirely outside aiHelpDesk never becomes an incident, so it has no class either.
+
+**Give your own playbooks a taxonomy**   
+Every system triage playbook ships with `root_cause_classes` (3 to 6 kebab-case labels, optionally with a description of each. See [PLAYBOOKS.md](PLAYBOOKS.md) and [ATTRIBUTION_CERTS.md](ATTRIBUTION_CERTS.md)). A playbook written by hand, imported or synthesised from a trace by the Vault does **not** get one unless you put it in the YAML. That matters in one case in particular: classification uses the **active** version of the entry playbook's series, so a draft without a taxonomy that is activated over a system version leaves that series unable to classify its incidents from then on. Copy the `root_cause_classes` block from the version it replaces before you activate and keep its `version` so earlier classifications stay comparable.
+
 
 ---
 
@@ -516,7 +538,7 @@ See [here](PLAYBOOKS.md#record-an-outcome) for the patching instructions.
 - [ ] Pass the log line in `context`
 - [ ] Save `run_id` from the response
 - [ ] If `suggested_next` is present: either fire the next playbook manually (manual mode) or re-run with `approval_mode=auto` for a single-call chained investigation
-- [ ] For Docker-hosted DBs with `approval_mode=auto`: the gateway auto-chains through `pbs_sysadmin_host_triage` (2-step diagnosis) and returns `suggested_next` for `pbs_db_restart_action` — ensure the SysAdmin agent is running
+- [ ] For Docker-hosted DBs with `approval_mode=auto`: the Gateway auto-chains through `pbs_sysadmin_host_triage` (2-step diagnosis) and returns `suggested_next` for `pbs_db_restart_action` — ensure the SysAdmin agent is running
 - [ ] `pbs_db_restart_action` always requires explicit invocation (`approval_mode: manual`) — review the `chain` diagnosis before firing the restart
 
 **After resolution:**

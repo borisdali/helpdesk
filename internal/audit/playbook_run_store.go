@@ -734,7 +734,8 @@ func (s *PlaybookRunStore) augmentEfficiencyStats(ctx context.Context, stats map
 	return nil
 }
 
-// StatsByVersion returns per-version run stats for a playbook series, ordered by version.
+// StatsByVersion returns per-version run stats for a playbook series, in release
+// order (see CompareVersions).
 // Step counts come from playbook_run_steps; evaluation scores come from run_evaluation.
 // Recovery time is computed in Go from started_at/completed_at strings.
 func (s *PlaybookRunStore) StatsByVersion(ctx context.Context, seriesID string) ([]*PlaybookVersionStats, error) {
@@ -835,6 +836,9 @@ func (s *PlaybookRunStore) StatsByVersion(ctx context.Context, seriesID string) 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// The query orders versions as text, which puts "1.10" before "1.2": put them in
+	// release order.
+	slices.SortStableFunc(orderedVersions, CompareVersions)
 
 	out := make([]*PlaybookVersionStats, 0, len(orderedVersions))
 	versionIndex := map[string]int{} // version → index in out
