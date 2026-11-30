@@ -438,11 +438,12 @@ func learningQuery(origin, database string, limit int, withRuns bool) neturl.Val
 	return q
 }
 
-// learningReport is the recovery-estimate loop of one database, as text.
+// learningReport is the loops that belong to one database, as text: the recovery
+// estimate and the recurrence of its failures.
 func learningReport(gatewayURL, apiKey, database, origin string, limit int) (string, error) {
 	// The database is asked for by the server, so an older restore of it is not
 	// pushed out of the page by other databases' incidents.
-	l, err := fetchIncidentListing(gatewayURL, apiKey, learningQuery(origin, database, limit, false))
+	l, err := fetchIncidentListing(gatewayURL, apiKey, learningQuery(origin, database, limit, true))
 	if err != nil {
 		return "", err
 	}
@@ -461,7 +462,18 @@ func learningReport(gatewayURL, apiKey, database, origin string, limit int) (str
 	if l.Truncated {
 		out += fmt.Sprintf("  Only the %d most recent incidents of this database were looked through; older restores are not included.\n", limit)
 	}
+	groups, unattributed := recurrenceGroups(l)
+	out += "\n" + formatRecurrence(database, origin, groups, unattributed)
 	return out, nil
+}
+
+// learningPlaybook is the playbook loop of one series, as text.
+func learningPlaybook(gatewayURL, apiKey, seriesID string) (string, error) {
+	vs, err := fetchVersionStats(gatewayURL, apiKey, seriesID)
+	if err != nil {
+		return "", err
+	}
+	return formatPlaybookLoop(assessPlaybookLoop(seriesID, vs)), nil
 }
 
 // learningDiscover lists the databases that have a resolved restore on record.
@@ -477,13 +489,17 @@ func vaultLearning(args []string) {
 	fs := flag.NewFlagSet("vault learning", flag.ExitOnError)
 	origin := fs.String("origin", "real", "Which incidents to read: real, faulttest or all")
 	limit := fs.Int("limit", learningMaxLimit, "How many of the most recent incidents to look through (1 to 200)")
+	series := fs.String("series", "", "A playbook series id (pbs_...): whether it is better in its latest version than in an earlier one")
 	cfg := loadConfig(fs, args)
 	if cfg.GatewayURL == "" {
 		fmt.Fprintln(os.Stderr, "Error: --gateway URL is required for vault learning")
 		os.Exit(1)
 	}
-	if len(fs.Args()) > 1 {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault learning [<database>] [--origin real|faulttest|all] [--limit N]   (a db_servers key; without one, the databases that have a restore on record)")
+	if len(fs.Args()) > 1 || (*series != "" && len(fs.Args()) > 0) {
+		fmt.Fprintln(os.Stderr, "Usage: faulttest vault learning [<database> | --series <series-id>] [--origin real|faulttest|all] [--limit N]")
+		fmt.Fprintln(os.Stderr, "  <database>  a db_servers key: its recovery-estimate and recurrence loops")
+		fmt.Fprintln(os.Stderr, "  --series    a playbook series: its playbook loop")
+		fmt.Fprintln(os.Stderr, "  neither     the databases that have a restore on record")
 		os.Exit(1)
 	}
 	switch *origin {
@@ -498,9 +514,12 @@ func vaultLearning(args []string) {
 	}
 	var out string
 	var err error
-	if len(fs.Args()) == 1 {
+	switch {
+	case *series != "":
+		out, err = learningPlaybook(cfg.GatewayURL, cfg.GatewayAPIKey, *series)
+	case len(fs.Args()) == 1:
 		out, err = learningReport(cfg.GatewayURL, cfg.GatewayAPIKey, fs.Args()[0], *origin, *limit)
-	} else {
+	default:
 		out, err = learningDiscover(cfg.GatewayURL, cfg.GatewayAPIKey, *origin, *limit)
 	}
 	if err != nil {
