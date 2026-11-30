@@ -6766,8 +6766,8 @@ func vaultCalibration(args []string) {
 		bl("    This table measures self-consistency (LLM judge vs. itself),")
 		bl("    not calibration against human judgment. To build a meaningful")
 		bl("    calibration dataset, run faulttest interactively (without")
-		bl("    --approval-mode force) or submit feedback via:")
-		bl("      faulttest vault feedback <run-id> --gateway $GW --api-key $KEY")
+		bl("    --approval-mode force) or submit feedback with:")
+		bl("      POST /api/v1/fleet/playbook-runs/<run-id>/feedback")
 		fmt.Println("└─────────────────────────────────────────────────────────────────────┘")
 		fmt.Println()
 	}

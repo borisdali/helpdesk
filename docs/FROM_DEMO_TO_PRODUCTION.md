@@ -51,7 +51,7 @@ playbooks, not an injected fault repeated on a schedule.
 
 Don't rush this stage. [Right IV](CUSTOMER_RIGHTS.md#iv-the-right-to-know-the-grade)
 exists precisely so you don't have to take "it's ready" on faith — watch the resolution
-rate and the diagnosis accuracy (once you've submitted feedback via `vault feedback`)
+rate and the diagnosis accuracy (once you've submitted [feedback](VAULT_FEEDBACK_FLOW.md#feedback-reference) at the gate or afterwards)
 build up and only move to the next stage once the numbers say what you need them to say.
 If a playbook's diagnosis accuracy is inconsistent, that's a signal to fix the playbook
 [before](JUDGMENT_LAYER.md), not after, you hand it write access.

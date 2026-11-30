@@ -89,8 +89,9 @@ the live audit store.
 (`fault_id, diagnosis_model`), so certs no longer blend across model versions — a new
 model gets its own cert rather than overwriting the old one. When human feedback is
 sparse, `vault accuracy` prints a data-quality banner and the `Sources:` line reporting
-the human-verdict vs. auto-judge split; `vault feedback <run-id>` submits a human verdict
-directly.
+the human-verdict vs. auto-judge split; a human verdict is submitted at the gate or
+directly with `POST /api/v1/fleet/playbook-runs/<run-id>/feedback` (see
+[VAULT_FEEDBACK_FLOW.md](VAULT_FEEDBACK_FLOW.md#feedback-reference)).
 
 ---
 

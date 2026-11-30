@@ -1158,8 +1158,8 @@ The remediation section only appears when there are runs with both a non-zero `r
 │    This table measures self-consistency (LLM judge vs. itself),     │
 │    not calibration against human judgment. To build a meaningful    │
 │    calibration dataset, run faulttest interactively (without        │
-│    --approval-mode force) or submit feedback via:                   │
-│      faulttest vault feedback <run-id> --gateway $GW --api-key $KEY │
+│    --approval-mode force) or submit feedback with:                  │
+│      POST /api/v1/fleet/playbook-runs/<run-id>/feedback             │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 

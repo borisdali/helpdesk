@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -256,6 +257,16 @@ func (s *PlaybookStore) Create(ctx context.Context, pb *Playbook) error {
 		return fmt.Errorf("marshal permitted_tools: %w", err)
 	}
 
+	// A version made without a taxonomy (a draft synthesised from a trace, an
+	// import, a hand-written one) takes the series' own, or incidents run through it
+	// can no longer be classified once it is active (see inheritTaxonomy).
+	if (pb.RootCauseClasses == nil || len(pb.RootCauseClasses.Classes) == 0) && !pb.IsSystem && !seriesWasEmpty {
+		if rcc, err := seriesTaxonomy(ctx, s.db, pb.SeriesID, pb.PlaybookID); err != nil {
+			slog.Warn("playbook store: could not look up the series' root-cause taxonomy", "series_id", pb.SeriesID, "err", err)
+		} else if rcc != nil {
+			pb.RootCauseClasses = rcc
+		}
+	}
 	rootCauseClassesJSON := []byte("{}")
 	if pb.RootCauseClasses != nil {
 		rootCauseClassesJSON, err = json.Marshal(pb.RootCauseClasses)
@@ -486,6 +497,33 @@ func (s *PlaybookStore) Activate(ctx context.Context, playbookID string) error {
 		}
 	}
 
+	// A draft with no taxonomy (made before drafts inherited one, or in a series that
+	// had none then) takes the series' own before it replaces the active version:
+	// classification reads the active version, so a version without one would stop
+	// the series classifying its incidents. This reads the old active version, so it
+	// comes before the deactivation below.
+	var rawTaxonomy string
+	if err = tx.QueryRowContext(ctx,
+		`SELECT root_cause_classes FROM playbooks WHERE playbook_id = ?`, playbookID).Scan(&rawTaxonomy); err != nil {
+		return err
+	}
+	if parseTaxonomy(rawTaxonomy) == nil {
+		inherited, err := seriesTaxonomy(ctx, tx, seriesID, playbookID)
+		if err != nil {
+			return err
+		}
+		if inherited != nil {
+			b, err := json.Marshal(inherited)
+			if err != nil {
+				return fmt.Errorf("marshal root_cause_classes: %w", err)
+			}
+			if _, err = tx.ExecContext(ctx,
+				`UPDATE playbooks SET root_cause_classes = ? WHERE playbook_id = ?`, string(b), playbookID); err != nil {
+				return err
+			}
+		}
+	}
+
 	// Deactivate all other versions in this series.
 	if _, err = tx.ExecContext(ctx,
 		`UPDATE playbooks SET is_active=0 WHERE series_id=? AND playbook_id != ?`,
@@ -499,6 +537,45 @@ func (s *PlaybookStore) Activate(ctx context.Context, playbookID string) error {
 	}
 
 	return tx.Commit()
+}
+
+// rowQuerier is what a *sql.DB and a *sql.Tx both offer.
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// parseTaxonomy reads a stored root_cause_classes value: nil for none, for an empty
+// object and for one with no classes.
+func parseTaxonomy(raw string) *RootCauseClassification {
+	if raw == "" || raw == "{}" {
+		return nil
+	}
+	var rcc RootCauseClassification
+	if err := json.Unmarshal([]byte(raw), &rcc); err != nil || len(rcc.Classes) == 0 {
+		return nil
+	}
+	return &rcc
+}
+
+// seriesTaxonomy is the root-cause taxonomy a new or newly activated version of a
+// series should take when it has none of its own: the one on the series' active
+// version or, if that has none, on its most recent version that does. exclude is
+// a playbook to leave out (the version itself). Nil when the series has none, which
+// is every remediation series. The whole classification is copied, including its
+// version, so incidents classified before and after stay comparable.
+func seriesTaxonomy(ctx context.Context, q rowQuerier, seriesID, exclude string) (*RootCauseClassification, error) {
+	var raw string
+	err := q.QueryRowContext(ctx,
+		`SELECT root_cause_classes FROM playbooks
+		 WHERE series_id = ? AND playbook_id != ? AND root_cause_classes NOT IN ('', '{}')
+		 ORDER BY is_active DESC, created_at DESC LIMIT 1`, seriesID, exclude).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return parseTaxonomy(raw), nil
 }
 
 // nextVersion increments the minor component of a "major.minor" version string.
@@ -639,12 +716,7 @@ func scanPlaybook(s scanner) (*Playbook, error) {
 	); err != nil {
 		return nil, err
 	}
-	if rootCauseClassesJSON != "" && rootCauseClassesJSON != "{}" {
-		var rcc RootCauseClassification
-		if err := json.Unmarshal([]byte(rootCauseClassesJSON), &rcc); err == nil && len(rcc.Classes) > 0 {
-			pb.RootCauseClasses = &rcc
-		}
-	}
+	pb.RootCauseClasses = parseTaxonomy(rootCauseClassesJSON)
 	if judgeAtStr != "" {
 		pb.JudgeAt = parseFlexTime(judgeAtStr)
 	}

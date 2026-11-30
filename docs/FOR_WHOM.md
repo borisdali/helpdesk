@@ -81,7 +81,7 @@ higher-value work" is the sentence every automation vendor says and it usually m
   operates under across every database you're responsible for, not reacting to one at a
   time.
 - **You become the policy maker and the auditor of the AI, not a competitor to it.** Submitting and safekeeping
-  the [`vault feedback`](VAULT_FEEDBACK_FLOW.md#feedback-reference), deciding whether a diagnosis was actually right, knowing when to
+  the [operator feedback](VAULT_FEEDBACK_FLOW.md#feedback-reference), deciding whether a diagnosis was actually right, knowing when to
   override a confident-sounding wrong answer
   ([Right VI](CUSTOMER_RIGHTS.md#vi-the-right-to-override)) — that's a senior review
   function, not a redundant one. A reviewer is not less senior than the person whose work
