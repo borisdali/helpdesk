@@ -424,13 +424,27 @@ func rdDelta(actual, planned int64, show func(int64) string, more, less string) 
 
 func rdCount(n int64) string { return fmt.Sprintf("%d", n) }
 
-// rdPlanVsActual sets what the plan said against what happened, for a restore
-// that has an outcome: the recovery time the budget was checked with against the
-// time the remediation took, and the loss and transactions the plan counted
-// against the ones measured immediately before the stop. The plan is the last one
-// made before the execution, the one an approver would have seen. A line appears
-// only when both sides were recorded on the same basis; nothing is estimated here.
-func rdPlanVsActual(ds []narrativeRecoveryDecision) []string {
+// rdStageSet is the plan, the execution and the outcome of one restore, picked
+// out of an incident's recovery decisions.
+type rdStageSet struct {
+	// planOpt is the option of the last plan made before the execution, the one an
+	// approver would have seen. execOpt is the option the execution went ahead with;
+	// nil when no execution was recorded.
+	planOpt, execOpt *audit.DecisionOption
+	// exec is the execution stage itself (it carries what the restore wrote back);
+	// nil when none was recorded.
+	exec *audit.RecoveryDecision
+	// outcomeIdx is the index of the outcome stage in the decisions.
+	outcomeIdx int
+	// planAt is when the plan was made.
+	planAt time.Time
+}
+
+// rdStages picks the plan, the execution and the outcome out of an incident's
+// recovery decisions. It is false when there is no outcome, when the restore was
+// refused (it never stopped anything, so there is no "at the stop" and the
+// outcome's duration is not a restore time) and when no plan preceded it.
+func rdStages(ds []narrativeRecoveryDecision) (rdStageSet, bool) {
 	execIdx, outcomeIdx := -1, -1
 	for i, d := range ds {
 		switch d.Decision.Stage {
@@ -441,12 +455,10 @@ func rdPlanVsActual(ds []narrativeRecoveryDecision) []string {
 		}
 	}
 	if outcomeIdx < 0 {
-		return nil
+		return rdStageSet{}, false
 	}
-	// A restore that was refused never stopped anything: there is no "at the stop"
-	// and the outcome's duration is not a restore time.
 	if execIdx >= 0 && ds[execIdx].Decision.Decision != audit.RecoveryDecisionProceeded {
-		return nil
+		return rdStageSet{}, false
 	}
 	planIdx := -1
 	for i, d := range ds {
@@ -455,7 +467,7 @@ func rdPlanVsActual(ds []narrativeRecoveryDecision) []string {
 		}
 	}
 	if planIdx < 0 {
-		return nil
+		return rdStageSet{}, false
 	}
 	pick := func(rd audit.RecoveryDecision) *audit.DecisionOption {
 		for i := range rd.Options {
@@ -468,23 +480,43 @@ func rdPlanVsActual(ds []narrativeRecoveryDecision) []string {
 		}
 		return nil
 	}
-	planOpt := pick(ds[planIdx].Decision)
-	var execOpt *audit.DecisionOption
+	st := rdStageSet{planOpt: pick(ds[planIdx].Decision), outcomeIdx: outcomeIdx, planAt: ds[planIdx].At}
 	if execIdx >= 0 {
-		execOpt = pick(ds[execIdx].Decision)
+		st.execOpt = pick(ds[execIdx].Decision)
+		st.exec = &ds[execIdx].Decision
 	}
+	return st, true
+}
+
+// plannedDuration is the restore time the budget check was made with and what it
+// was taken from (an empty basis is the declared rto): the execution's own figure
+// when it recorded one, otherwise the plan's. Nil when neither did.
+func (s rdStageSet) plannedDuration() (*int64, string) {
+	for _, o := range []*audit.DecisionOption{s.execOpt, s.planOpt} {
+		if o != nil && o.BudgetDurationSeconds != nil {
+			return o.BudgetDurationSeconds, o.BudgetDurationBasis
+		}
+	}
+	return nil, ""
+}
+
+// rdPlanVsActual sets what the plan said against what happened, for a restore
+// that has an outcome: the recovery time the budget was checked with against the
+// time the remediation took, and the loss and transactions the plan counted
+// against the ones measured immediately before the stop. The plan is the last one
+// made before the execution, the one an approver would have seen. A line appears
+// only when both sides were recorded on the same basis; nothing is estimated here.
+func rdPlanVsActual(ds []narrativeRecoveryDecision) []string {
+	st, ok := rdStages(ds)
+	if !ok {
+		return nil
+	}
+	planOpt, execOpt, outcomeIdx := st.planOpt, st.execOpt, st.outcomeIdx
 	var lines []string
 
 	// Recovery time: what the budget check assumed, against what the hop took.
 	// Both are the remediation hop after the approval, so they are comparable.
-	var planned *int64
-	basis := ""
-	for _, o := range []*audit.DecisionOption{execOpt, planOpt} {
-		if o != nil && o.BudgetDurationSeconds != nil {
-			planned, basis = o.BudgetDurationSeconds, o.BudgetDurationBasis
-			break
-		}
-	}
+	planned, basis := st.plannedDuration()
 	// Only a restore that ended resolved has a restore time: the estimate itself is
 	// built from resolved restores, and a failed or escalated hop's duration is the
 	// time to give up, not to recover.
@@ -570,7 +602,7 @@ func rdPlanVsActual(ds []narrativeRecoveryDecision) []string {
 		return nil
 	}
 	head := "  ═══ PLAN VS ACTUAL ═══  the plan"
-	if at := ds[planIdx].At; !at.IsZero() {
+	if at := st.planAt; !at.IsZero() {
 		head += " of " + at.UTC().Format("15:04:05")
 	}
 	head += " against what happened"

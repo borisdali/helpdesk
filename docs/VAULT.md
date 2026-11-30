@@ -24,6 +24,7 @@ The Vault is the library where these Playbooks live. Tracked, versioned and cont
    - [vault incidents --ticket](#vault-incidents---ticket)
    - [vault budget](#vault-budget)
    - [vault drills](#vault-drills)
+   - [vault learning](#vault-learning)
    - [vault journey](#vault-journey) — [`--detail`: reasoning interleaved with tool calls](#--detail-reasoning-interleaved-with-tool-calls), [TOOL CALL INTEGRITY: declared vs. confirmed tool calls](#tool-call-integrity-declared-vs-confirmed-tool-calls)
    - [vault status](#vault-status)
    - [vault drift](#vault-drift)
@@ -757,6 +758,39 @@ Open one with `faulttest vault drills <drill id>`.
 (The table is abridged; column widths follow the longest key and status.) With a drill id the command prints that drill in full: each check and its result, the system identifiers that linked the two servers, the endpoints (never credentials), the digest of the infrastructure config at the time and, when a later record replaced it, which one.
 
 A record is immutable. Re-verifying a drill is a new record that names the one it replaces (`supersedes`); recording the same restore twice is refused with HTTP 409 unless it does.
+
+### vault learning
+
+```bash
+faulttest vault learning prod-orders                   # real restores of this database
+faulttest vault learning prod-orders --origin all      # real and fault-injection restores
+```
+
+Is the number a restore is planned with getting closer to what restores take? For one database it lists each restore that ended resolved, with the restore time its plan was made with, what that figure was taken from (the declared `rto`, the longest or p90 of past restores, or of drills) and what the restore took, then the median error by basis and a verdict. It reads the `recovery_decision` events of the incidents the gateway holds (the same ones `vault incidents` prints as PLAN VS ACTUAL) and computes nothing of its own beyond the comparison. `<database>` is an infrastructure key.
+
+| Flag | Meaning |
+|---|---|
+| `--origin` | `real` (default), `faulttest` or `all`. Fault-injection restores never count toward the estimate itself, so the default shows what the estimate actually learns from |
+| `--limit N` | how many of the most recent incidents to look through (default 200) |
+
+```
+Recovery-estimate loop: prod-orders
+  4 restore(s) with a plan and a resolved outcome (real incidents)
+
+   1  2026-11-20 01:41  planned 30m 00s  (declared rto)            took 37s       29m 23s shorter than planned
+   2  2026-11-21 09:12  planned 3s       (longest drill)           took 35s       32s longer than planned
+   3  2026-11-23 14:03  planned 41s      (longest past restore)    took 41s       as planned
+   4  2026-11-25 10:30  planned 41s      (longest past restore)    took 39s       2s shorter than planned
+
+  Median error by what the plan rested on (as a share of the time the restore took):
+    declared rto             4765%  (1 restore(s))
+    longest drill            91%  (1 restore(s))
+    longest past restore     3%  (2 restore(s))
+
+  Not enough restores to say whether the estimate is improving: it takes 6 with a plan and an outcome, there are 4.
+```
+
+(The example is illustrative, not from a run.) The verdict compares the median error of the earlier half of the restores with the later half and says **improving**, **flat** or **worse**. It makes no claim with fewer than six restores, and a change of under a quarter either way is called flat: with this few restores it is noise. It answers one loop, the recovery estimate. It does not say whether playbooks are improving or whether a repeat of a failure is handled faster; those are not measured yet.
 
 ### vault journey
 
