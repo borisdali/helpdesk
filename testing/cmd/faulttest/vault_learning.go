@@ -9,16 +9,27 @@ package main
 // checked without a gateway.
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
+	neturl "net/url"
 	"os"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"helpdesk/internal/audit"
+	"helpdesk/internal/availability"
 )
+
+// learningMaxLimit is the most incidents the incident list returns in a page;
+// asked for more, it quietly returns its default of 50.
+const learningMaxLimit = 200
 
 const (
 	// learningMinSamples is how many restores with a plan and an outcome it takes
@@ -243,17 +254,180 @@ func originWords(origin string) string {
 	return origin
 }
 
+// learningDatabase is a database with at least one resolved restore on record.
+type learningDatabase struct {
+	Key      string // empty: the incident's database could not be resolved
+	Restores int
+	Latest   time.Time
+}
+
+// discoverRestoreDatabases reads which databases have a resolved restore among a
+// listing of incidents fetched with include=runs, counting the restore runs
+// themselves (the series the recovery estimate is made from). It does not know
+// whether a plan was recorded for them: that takes each incident's decisions.
+// Databases come sorted by key; the one with no resolved key, if any, comes last.
+func discoverRestoreDatabases(l *audit.IncidentListing) []learningDatabase {
+	byKey := map[string]*learningDatabase{}
+	if l != nil {
+		for _, inc := range l.Incidents {
+			if inc.Incident == nil {
+				continue
+			}
+			for _, run := range inc.Runs {
+				if !slices.Contains(availability.RestoreSeries, run.SeriesID) || run.Outcome != audit.OutcomeResolved || run.CompletedAt.IsZero() {
+					continue
+				}
+				d := byKey[inc.TargetKey]
+				if d == nil {
+					d = &learningDatabase{Key: inc.TargetKey}
+					byKey[inc.TargetKey] = d
+				}
+				d.Restores++
+				if run.CompletedAt.After(d.Latest) {
+					d.Latest = run.CompletedAt
+				}
+			}
+		}
+	}
+	out := make([]learningDatabase, 0, len(byKey))
+	for _, d := range byKey {
+		out = append(out, *d)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if (out[i].Key == "") != (out[j].Key == "") {
+			return out[j].Key == ""
+		}
+		return out[i].Key < out[j].Key
+	})
+	return out
+}
+
+func formatLearningDatabases(dbs []learningDatabase, origin string, truncated bool, looked int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Databases with a resolved restore on record (%s incidents)\n", originWords(origin))
+	if len(dbs) == 0 {
+		b.WriteString("  None.\n")
+	} else {
+		fmt.Fprintf(&b, "\n  %-28s %8s  %s\n", "DATABASE", "RESTORES", "LATEST")
+		for _, d := range dbs {
+			key := d.Key
+			if key == "" {
+				key = "(database not resolved)"
+			}
+			fmt.Fprintf(&b, "  %-28s %8d  %s\n", key, d.Restores, d.Latest.UTC().Format("2006-01-02 15:04"))
+		}
+		b.WriteString("\n  A count is of restore runs that ended resolved. Whether each recorded the plan that\n")
+		b.WriteString("  the loop compares is shown by `faulttest vault learning <database>`.\n")
+		for _, d := range dbs {
+			if d.Key == "" {
+				b.WriteString("  An incident whose database could not be resolved is not attributed to any database,\n")
+				b.WriteString("  so its restores cannot be counted in that database's loop.\n")
+				break
+			}
+		}
+	}
+	if truncated {
+		fmt.Fprintf(&b, "  Only the %d most recent incidents were looked through; older restores are not listed.\n", looked)
+	}
+	return b.String()
+}
+
+// fetchIncidentListing calls GET /api/v1/incidents with the given query and
+// returns the listing the way auditd shapes it, including whether the page was
+// full (so older incidents may have been left out).
+func fetchIncidentListing(gatewayURL, apiKey string, q neturl.Values) (*audit.IncidentListing, error) {
+	u := strings.TrimSuffix(gatewayURL, "/") + "/api/v1/incidents"
+	if enc := q.Encode(); enc != "" {
+		u += "?" + enc
+	}
+	req, err := http.NewRequest(http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return nil, fmt.Errorf("gateway returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var l audit.IncidentListing
+	if err := json.NewDecoder(resp.Body).Decode(&l); err != nil {
+		return nil, fmt.Errorf("decode: %w", err)
+	}
+	return &l, nil
+}
+
+// learningQuery is the incident list's query: the origin when it is not "all", a
+// database when one is given, and the page size.
+func learningQuery(origin, database string, limit int, withRuns bool) neturl.Values {
+	q := neturl.Values{"limit": {strconv.Itoa(limit)}}
+	if origin != "all" {
+		q.Set("origin", origin)
+	}
+	if database != "" {
+		q.Set("target_key", database)
+	}
+	if withRuns {
+		q.Set("include", "runs")
+	}
+	return q
+}
+
+// learningReport is the recovery-estimate loop of one database, as text.
+func learningReport(gatewayURL, apiKey, database, origin string, limit int) (string, error) {
+	// The database is asked for by the server, so an older restore of it is not
+	// pushed out of the page by other databases' incidents.
+	l, err := fetchIncidentListing(gatewayURL, apiKey, learningQuery(origin, database, limit, false))
+	if err != nil {
+		return "", err
+	}
+	incs := make([]*audit.Incident, 0, len(l.Incidents))
+	for _, inc := range l.Incidents {
+		incs = append(incs, inc.Incident)
+	}
+	samples, unread := learningSamples(incs, database, func(runID string) ([]narrativeRecoveryDecision, error) {
+		n, err := fetchIncidentNarrative(gatewayURL, apiKey, runID)
+		if err != nil {
+			return nil, err
+		}
+		return n.RecoveryDecisions, nil
+	})
+	out := formatEstimateLoop(database, origin, assessEstimateLoop(samples))
+	if unread > 0 {
+		out += fmt.Sprintf("  %d incident(s) of this database could not be read and are left out.\n", unread)
+	}
+	if l.Truncated {
+		out += fmt.Sprintf("  Only the %d most recent incidents of this database were looked through; older restores are not included.\n", limit)
+	}
+	return out, nil
+}
+
+// learningDiscover lists the databases that have a resolved restore on record.
+func learningDiscover(gatewayURL, apiKey, origin string, limit int) (string, error) {
+	l, err := fetchIncidentListing(gatewayURL, apiKey, learningQuery(origin, "", limit, true))
+	if err != nil {
+		return "", err
+	}
+	return formatLearningDatabases(discoverRestoreDatabases(l), origin, l.Truncated, limit), nil
+}
+
 func vaultLearning(args []string) {
 	fs := flag.NewFlagSet("vault learning", flag.ExitOnError)
 	origin := fs.String("origin", "real", "Which incidents to read: real, faulttest or all")
-	limit := fs.Int("limit", 200, "How many of the most recent incidents to look through")
+	limit := fs.Int("limit", learningMaxLimit, "How many of the most recent incidents to look through (1 to 200)")
 	cfg := loadConfig(fs, args)
 	if cfg.GatewayURL == "" {
 		fmt.Fprintln(os.Stderr, "Error: --gateway URL is required for vault learning")
 		os.Exit(1)
 	}
-	if len(fs.Args()) != 1 {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault learning <database> [--origin real|faulttest|all] [--limit N]   (a db_servers key)")
+	if len(fs.Args()) > 1 {
+		fmt.Fprintln(os.Stderr, "Usage: faulttest vault learning [<database>] [--origin real|faulttest|all] [--limit N]   (a db_servers key; without one, the databases that have a restore on record)")
 		os.Exit(1)
 	}
 	switch *origin {
@@ -262,25 +436,20 @@ func vaultLearning(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: --origin must be real, faulttest or all, not %q\n", *origin)
 		os.Exit(1)
 	}
-	listOrigin := *origin
-	if listOrigin == "all" {
-		listOrigin = ""
+	if *limit < 1 || *limit > learningMaxLimit {
+		fmt.Fprintf(os.Stderr, "Error: --limit must be from 1 to %d (the incident list does not return more in a page)\n", learningMaxLimit)
+		os.Exit(1)
 	}
-	incs, err := fetchIncidentsList(cfg.GatewayURL, cfg.GatewayAPIKey, *limit, listOrigin, "", "")
+	var out string
+	var err error
+	if len(fs.Args()) == 1 {
+		out, err = learningReport(cfg.GatewayURL, cfg.GatewayAPIKey, fs.Args()[0], *origin, *limit)
+	} else {
+		out, err = learningDiscover(cfg.GatewayURL, cfg.GatewayAPIKey, *origin, *limit)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	database := fs.Args()[0]
-	samples, unread := learningSamples(incs, database, func(runID string) ([]narrativeRecoveryDecision, error) {
-		n, err := fetchIncidentNarrative(cfg.GatewayURL, cfg.GatewayAPIKey, runID)
-		if err != nil {
-			return nil, err
-		}
-		return n.RecoveryDecisions, nil
-	})
-	fmt.Print(formatEstimateLoop(database, *origin, assessEstimateLoop(samples)))
-	if unread > 0 {
-		fmt.Printf("  %d incident(s) of this database could not be read and are left out.\n", unread)
-	}
+	fmt.Print(out)
 }

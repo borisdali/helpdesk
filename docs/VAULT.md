@@ -762,6 +762,7 @@ A record is immutable. Re-verifying a drill is a new record that names the one i
 ### vault learning
 
 ```bash
+faulttest vault learning                               # which databases have a restore on record
 faulttest vault learning prod-orders                   # real restores of this database
 faulttest vault learning prod-orders --origin all      # real and fault-injection restores
 ```
@@ -771,7 +772,9 @@ Is the number a restore is planned with getting closer to what restores take? Fo
 | Flag | Meaning |
 |---|---|
 | `--origin` | `real` (default), `faulttest` or `all`. Fault-injection restores never count toward the estimate itself, so the default shows what the estimate actually learns from |
-| `--limit N` | how many of the most recent incidents to look through (default 200) |
+| `--limit N` | how many of the most recent incidents to look through, 1 to 200 (default 200; the incident list returns no more in a page). With a database it is that database's incidents; the command says when the page was full and older restores are not included |
+
+Without a database the command lists those with a restore on record, from one list of incidents with their runs: the count of restore runs that ended resolved and the date of the latest, per database. A count says a restore happened, not that its plan was recorded; the per-database view shows that. An incident whose database could not be resolved is listed under "(database not resolved)": its restores cannot be counted in any database's loop, which is the first thing to look at when a database you restored shows no data. A database is matched by its infrastructure key, as recorded on the incident.
 
 ```
 Recovery-estimate loop: prod-orders
