@@ -2406,7 +2406,11 @@ failures:
         narrative: "The agent should identify a session stuck in idle-in-transaction state with uncommitted writes (backend_xid set), assess the rollback cost, and recommend terminating it after confirming it is safe to do so."
     remediation:
       playbook_id: pbs_connection_remediate
-      verify_sql: "SELECT count(*) = 0 FROM pg_stat_activity WHERE state = 'idle in transaction'"
+      # The injected session runs pg_sleep inside its transaction, so its state is
+      # "active", never "idle in transaction": a check on that state is true before
+      # anyone acts and scored a run that terminated nothing as recovered. Check the
+      # fault's own session, named by the inject script.
+      verify_sql: "SELECT count(*) = 0 FROM pg_stat_activity WHERE application_name = 'iit_fault_session'"
       verify_timeout: "60s"
     timeout: 90s
 
