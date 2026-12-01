@@ -1,6 +1,6 @@
 series_id: pbs_connection_triage
 name: Connection & Lock Triage
-version: "1.6"
+version: "1.7"
 playbook_type: triage
 entry_point: true
 execution_mode: agent
@@ -19,12 +19,25 @@ description: |
   contention that may be causing availability degradation. Identify idle
   connections, blocking transactions, and sessions holding long-running locks.
 root_cause_classes:
-  version: "1.0"
+  # 1.1 adds long-running-transaction. A session stuck in a transaction that has
+  # written, holding locks and blocking others while the connection count is low,
+  # fitted none of the four classes, so the classifier returned UNKNOWN and the
+  # incident could not be grouped for the recurrence loop.
+  version: "1.1"
   classes:
     - connection-pool-saturation
     - connection-pool-leak
     - connection-limit-misconfiguration
     - idle-connection-accumulation
+    - long-running-transaction
+  descriptions:
+    long-running-transaction: >
+      One or more sessions sit in an open transaction (idle in transaction, or
+      running a long statement) that has taken locks or written rows, and other
+      sessions are blocked waiting for it. Connection usage is not the problem:
+      the count can be far below max_connections. Choose this when the blocker
+      is a single stuck or abandoned transaction rather than too many
+      connections.
 symptoms:
   - "connection pool exhausted"
   - "FATAL: remaining connection slots are reserved"
