@@ -3898,6 +3898,27 @@ func makeRunsServer(t *testing.T, runs []map[string]any) *httptest.Server {
 	}))
 }
 
+// The run a suggestion is made from is named, with its outcome and start time in UTC,
+// so it can be looked up with `vault incidents` without working back from the trace.
+func TestPickRunForSuggest_NamesTheRun(t *testing.T) {
+	srv := makeRunsServer(t, []map[string]any{
+		{"run_id": "plr_trans1", "outcome": "transitioned", "started_at": "2026-12-01T12:00:00Z"},
+		{"run_id": "plr_res1", "outcome": "resolved", "started_at": "2026-12-01T12:16:43-05:00"},
+	})
+	defer srv.Close()
+
+	_, run, err := pickRunForSuggest(srv.URL, "", "pbs_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := selectedRunLine(run), "Selected run: plr_res1 (resolved, 2026-12-01 17:16 UTC)"; got != want {
+		t.Errorf("selectedRunLine = %q, want %q", got, want)
+	}
+	if got := selectedRunLine(incidentRun{RunID: "plr_x", Outcome: "resolved", StartedAt: "not a time"}); got != "Selected run: plr_x (resolved, not a time)" {
+		t.Errorf("an unparseable time is shown as given, got %q", got)
+	}
+}
+
 func TestPickBestRunForSuggest_PrefersResolved(t *testing.T) {
 	srv := makeRunsServer(t, []map[string]any{
 		{"run_id": "plr_trans1", "outcome": "transitioned"},

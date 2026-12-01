@@ -2040,29 +2040,37 @@ func doFetchRuns(url, apiKey string) ([]incidentRun, error) {
 // prefers "resolved" (which has full tool execution data) over "transitioned"
 // (which may have completed the handoff without tool calls to synthesize from).
 func pickBestRunForSuggest(gatewayURL, apiKey, seriesID string) (string, error) {
+	trace, _, err := pickRunForSuggest(gatewayURL, apiKey, seriesID)
+	return trace, err
+}
+
+// pickRunForSuggest is pickBestRunForSuggest that also returns the run it chose,
+// so the caller can say which run the suggestion was made from.
+func pickRunForSuggest(gatewayURL, apiKey, seriesID string) (string, incidentRun, error) {
 	runs, err := fetchRunsBySeries(gatewayURL, apiKey, seriesID, 20)
 	if err != nil {
-		return "", err
+		return "", incidentRun{}, err
 	}
 	// First pass: prefer resolved runs — they have complete step data.
-	var bestRunID string
+	var best incidentRun
 	for _, r := range runs {
 		if r.Outcome == "resolved" {
-			bestRunID = r.RunID
+			best = r
 			break
 		}
 	}
 	// Second pass: fall back to transitioned if no resolved run exists.
-	if bestRunID == "" {
+	if best.RunID == "" {
 		for _, r := range runs {
 			if r.Outcome == "transitioned" {
-				bestRunID = r.RunID
+				best = r
 				break
 			}
 		}
 	}
+	bestRunID := best.RunID
 	if bestRunID == "" {
-		return "", fmt.Errorf("no resolved or transitioned runs found for series %s (check: faulttest vault incidents %s)", seriesID, seriesID)
+		return "", incidentRun{}, fmt.Errorf("no resolved or transitioned runs found for series %s (check: faulttest vault incidents %s)", seriesID, seriesID)
 	}
 	// Fleet-mode playbook runs log tool execution events under the faulttest
 	// audit trace (e.g. "faulttest-{hash}-{fault-id}"), not the plr_* run ID.
@@ -2071,11 +2079,21 @@ func pickBestRunForSuggest(gatewayURL, apiKey, seriesID string) (string, error) 
 	if n, ferr := fetchIncidentNarrative(gatewayURL, apiKey, bestRunID); ferr == nil {
 		for _, j := range n.Journeys {
 			if j.Phase == "triage" && j.TraceID != "" {
-				return j.TraceID, nil
+				return j.TraceID, best, nil
 			}
 		}
 	}
-	return bestRunID, nil
+	return bestRunID, best, nil
+}
+
+// selectedRunLine says which run a suggestion is made from, so it can be looked up
+// (vault incidents <run id>) without working back from the trace id.
+func selectedRunLine(r incidentRun) string {
+	when := r.StartedAt
+	if t, err := time.Parse(time.RFC3339, r.StartedAt); err == nil {
+		when = t.UTC().Format("2006-01-02 15:04") + " UTC"
+	}
+	return fmt.Sprintf("Selected run: %s (%s, %s)", r.RunID, r.Outcome, when)
 }
 
 // fetchFeedback calls GET /api/v1/fleet/playbook-runs/{runID}/feedback.
@@ -3654,13 +3672,14 @@ func vaultSuggestUpdate(args []string) {
 	}
 	// Auto-select the most recent resolved run when --trace-id is omitted.
 	if traceID == "" {
-		picked, pickErr := pickBestRunForSuggest(gatewayURL, apiKey, seriesID)
+		picked, pickedRun, pickErr := pickRunForSuggest(gatewayURL, apiKey, seriesID)
 		if pickErr != nil {
 			fmt.Fprintf(os.Stderr, "Error: --trace-id not provided and could not auto-select a run: %v\n", pickErr)
 			fmt.Fprintf(os.Stderr, "Hint: run `faulttest vault incidents %s` to list available runs.\n", seriesID)
 			os.Exit(1)
 		}
 		traceID = picked
+		fmt.Println(selectedRunLine(pickedRun))
 		fmt.Printf("Auto-selected trace: %s\n\n", traceID)
 	} else if strings.HasPrefix(traceID, "plr_") {
 		// Caller supplied a playbook run ID — tool execution events live under the

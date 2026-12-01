@@ -192,8 +192,10 @@ func formatPlaybookLoop(l playbookLoop) string {
 // occurrence is one resolved incident of a failure class.
 type occurrence struct {
 	IncidentID string
-	At         time.Time
-	Origin     string
+	// RunID is the incident's entry run (plr_...), what `vault incidents` takes.
+	RunID  string
+	At     time.Time
+	Origin string
 	// WorkSeconds is the time the runs took, summed: the investigation and the
 	// repair, without the time spent waiting for a person between them. It is what a
 	// better playbook can change. WallSeconds is from detection to resolution.
@@ -253,7 +255,7 @@ func recurrenceGroups(l *audit.IncidentListing) (groups []recurrenceGroup, unatt
 			if work <= 0 {
 				continue
 			}
-			o := occurrence{IncidentID: i.IncidentID, At: i.DetectedAt, Origin: i.Origin, WorkSeconds: work, DraftCaptured: i.DraftPlaybookID != ""}
+			o := occurrence{IncidentID: i.IncidentID, RunID: i.EntryRunID, At: i.DetectedAt, Origin: i.Origin, WorkSeconds: work, DraftCaptured: i.DraftPlaybookID != ""}
 			if !i.ResolvedAt.IsZero() && i.ResolvedAt.After(i.DetectedAt) {
 				o.WallSeconds = int64(i.ResolvedAt.Sub(i.DetectedAt).Round(time.Second) / time.Second)
 			}
@@ -321,7 +323,7 @@ func formatRecurrence(scope, origin string, groups []recurrenceGroup, unattribut
 			}
 			fmt.Fprintf(&b, "\n  %s\n", g.Attribution)
 			for i, o := range g.Occurrences {
-				line := fmt.Sprintf("    %2d  %s  worked %-9s wall %-9s", i+1, o.At.UTC().Format("2006-01-02 15:04"), rdSpan(o.WorkSeconds), rdSpan(o.WallSeconds))
+				line := fmt.Sprintf("    %2d  %s  %-13s  worked %-9s wall %-9s", i+1, o.At.UTC().Format("2006-01-02 15:04"), o.RunID, rdSpan(o.WorkSeconds), rdSpan(o.WallSeconds))
 				if o.DraftCaptured {
 					line += "  draft captured"
 				}
@@ -335,7 +337,7 @@ func formatRecurrence(scope, origin string, groups []recurrenceGroup, unattribut
 	if unattributed > 0 {
 		fmt.Fprintf(&b, "\n  %d resolved incident(s) have no root-cause class and cannot be grouped.\n", unattributed)
 	}
-	b.WriteString("\n  \"Worked\" is the time the runs took, without the waits for a person between them;\n")
+	b.WriteString("\n  \"worked\" is the time the runs took, without the waits for a person between them;\n")
 	b.WriteString("  \"wall\" is from detection to resolution. A faster repeat is not shown to be the work of\n")
 	b.WriteString("  any one playbook change: it can also be a different target or a warmer system.\n")
 	return b.String()

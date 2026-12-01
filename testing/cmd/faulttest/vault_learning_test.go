@@ -170,7 +170,7 @@ func TestFormatLearningRead_NoIncidentSaysWhereToLook(t *testing.T) {
 func TestFormatEstimateLoop(t *testing.T) {
 	t0 := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
 	samples := []restoreSample{
-		{IncidentID: "a", At: t0, Origin: "real", PlannedSeconds: 1800, ActualSeconds: 37},
+		{IncidentID: "a", RunID: "plr_a", At: t0, Origin: "real", PlannedSeconds: 1800, ActualSeconds: 37},
 		{IncidentID: "b", At: t0.Add(24 * time.Hour), Origin: "real", PlannedSeconds: 3, PlannedBasis: "drill_longest", ActualSeconds: 35},
 		{IncidentID: "c", At: t0.Add(48 * time.Hour), Origin: "real", PlannedSeconds: 41, PlannedBasis: "history_longest", ActualSeconds: 41},
 	}
@@ -178,7 +178,7 @@ func TestFormatEstimateLoop(t *testing.T) {
 	for _, want := range []string{
 		"Recovery-estimate loop: prod",
 		"3 restore(s) with a plan and a resolved outcome (real incidents)",
-		"planned 30m 00s", "(declared rto)", "took 37s", "29m 23s shorter than planned",
+		"plr_a", "planned 30m 00s", "(declared rto)", "took 37s", "29m 23s shorter than planned",
 		"(longest drill)", "32s longer than planned",
 		"as planned",
 		"Median error by what the plan rested on",

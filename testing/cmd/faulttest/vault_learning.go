@@ -55,8 +55,10 @@ const (
 // with and the time it took.
 type restoreSample struct {
 	IncidentID string
-	At         time.Time
-	Origin     string
+	// RunID is the incident's entry run (plr_...), what `vault incidents` takes.
+	RunID  string
+	At     time.Time
+	Origin string
 	// PlannedSeconds and PlannedBasis are what the budget check assumed and what
 	// that was taken from (an empty basis is the declared rto).
 	PlannedSeconds int64
@@ -107,6 +109,7 @@ func restoreSampleOrReason(inc *audit.Incident, ds []narrativeRecoveryDecision) 
 	}
 	s := restoreSample{
 		IncidentID:     inc.IncidentID,
+		RunID:          inc.EntryRunID,
 		At:             out.At,
 		Origin:         inc.Origin,
 		PlannedSeconds: *planned,
@@ -265,8 +268,8 @@ func formatEstimateLoop(database, origin string, l estimateLoop) string {
 	}
 	fmt.Fprintf(&b, "  %d restore(s) with a plan and a resolved outcome (%s incidents)\n\n", len(l.Samples), originWords(origin))
 	for i, s := range l.Samples {
-		line := fmt.Sprintf("  %2d  %s  planned %-9s %-24s took %-9s %s",
-			i+1, s.At.UTC().Format("2006-01-02 15:04"), rdSpan(s.PlannedSeconds), "("+learningBasisLabel(s.PlannedBasis)+")",
+		line := fmt.Sprintf("  %2d  %s  %-12s  planned %-9s %-24s took %-9s %s",
+			i+1, s.At.UTC().Format("2006-01-02 15:04"), s.RunID, rdSpan(s.PlannedSeconds), "("+learningBasisLabel(s.PlannedBasis)+")",
 			rdSpan(s.ActualSeconds), rdDelta(s.ActualSeconds, s.PlannedSeconds, rdSpan, "longer than planned", "shorter than planned"))
 		if origin == "all" && s.Origin != "" {
 			line += "  [" + s.Origin + "]"

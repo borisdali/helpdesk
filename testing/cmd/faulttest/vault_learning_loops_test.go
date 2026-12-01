@@ -135,7 +135,7 @@ func TestFormatPlaybookLoop(t *testing.T) {
 func resolvedIncident(id, class string, at time.Time, work int, draft bool) audit.IncidentWithSeries {
 	half := time.Duration(work) * time.Second / 2
 	inc := &audit.Incident{
-		IncidentID: id, Status: audit.IncidentStatusResolved, Attribution: class, Origin: "real",
+		IncidentID: id, EntryRunID: "plr_" + id, Status: audit.IncidentStatusResolved, Attribution: class, Origin: "real",
 		DetectedAt: at, ResolvedAt: at.Add(time.Duration(work)*time.Second + 90*time.Second),
 	}
 	if draft {
@@ -265,6 +265,8 @@ func TestFormatRecurrence(t *testing.T) {
 		"missing-data-directory", "6m 40s", "2m 30s", "faster",
 		"seen once",
 		"worked 6m 40s", "draft captured", "[real]",
+		// each occurrence names its entry run, the id `vault incidents` takes
+		"plr_a", "plr_b", "plr_c",
 		"1 resolved incident(s) have no root-cause class and cannot be grouped.",
 		"not shown to be the work of",
 	} {
