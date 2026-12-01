@@ -332,7 +332,8 @@ func TestLearningReport_IncludesTheRecurrenceLoop(t *testing.T) {
 	if gw.lastQuery.Get("include") != "runs" {
 		t.Errorf("the runs are asked for, the recurrence loop is made from them: %v", gw.lastQuery)
 	}
-	for _, want := range []string{"Recovery-estimate loop: prod", "Recurrence loop: prod", "oom-kill", "seen 2 times"} {
+	// The third loop is read per series, so the report points to it.
+	for _, want := range []string{"Recovery-estimate loop: prod", "Recurrence loop: prod", "oom-kill", "seen 2 times", "vault learning --series <series-id>"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

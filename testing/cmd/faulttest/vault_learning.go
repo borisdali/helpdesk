@@ -467,8 +467,14 @@ func learningReport(gatewayURL, apiKey, database, origin string, limit int) (str
 	}
 	groups, unattributed := recurrenceGroups(l)
 	out += "\n" + formatRecurrence(database, origin, groups, unattributed)
+	out += learningPlaybookHint
 	return out, nil
 }
+
+// learningPlaybookHint closes the per-database report: the playbook loop is read per
+// series, so nothing above says it exists.
+const learningPlaybookHint = "\n  For playbook versions: faulttest vault learning --series <series-id>\n" +
+	"  (the series ids are in `faulttest vault versions` and `faulttest vault history`).\n"
 
 // learningPlaybook is the playbook loop of one series, as text.
 func learningPlaybook(gatewayURL, apiKey, seriesID string) (string, error) {
