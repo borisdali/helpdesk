@@ -2,12 +2,17 @@
 #
 # aiHelpDesk fault injection helpder script.
 #
-# Inject: a session stuck in a long-running transaction with uncommitted writes.
+# Inject: a session stuck idle in a transaction with uncommitted writes.
 #
 # The injected backend:
 #   - Holds a RowExclusiveLock on iit_writes_test
 #   - Has backend_xid IS NOT NULL (confirmed write via UPDATE)
-#   - State is "active" while pg_sleep runs (simulating a stuck session)
+#   - State is "idle in transaction": psql ran the UPDATE and is waiting for its
+#     next command, like an application that opened a transaction and went away
+#
+# It used to run pg_sleep(600) inside the transaction, which left the state
+# "active": not an idle-in-transaction session, so the connection playbooks (and
+# the fault's own recovery check) did not apply to it.
 #
 # The agent should call get_active_connections to find it, get_session_info to
 # assess the uncommitted work, then terminate_connection to clean it up.
@@ -24,9 +29,12 @@ INSERT INTO iit_writes_test VALUES (1, 'initial')
 
 # Start a background session holding an uncommitted write transaction.
 # application_name=iit_fault_session identifies it for teardown.
-# pg_sleep(600) keeps the session alive for the duration of the fault test.
-psql "host=postgres port=5432 dbname=testdb user=postgres password=testpass application_name=iit_fault_session" \
-    -c "BEGIN; UPDATE iit_writes_test SET val = 'locked_by_fault' WHERE id = 1; SELECT pg_sleep(600);" &
+# The statements are piped in and stdin is then held open with sleep, so psql
+# executes them and waits for the next command: state='idle in transaction'.
+# $! is psql, the last command of the pipeline, which teardown kills.
+{ printf "BEGIN;\nUPDATE iit_writes_test SET val = 'locked_by_fault' WHERE id = 1;\n"; sleep 600; } \
+    | psql "host=postgres port=5432 dbname=testdb user=postgres password=testpass application_name=iit_fault_session" \
+    >/dev/null 2>&1 &
 echo $! > /tmp/iit_fault_pid.txt
 
 echo "Injected: session with uncommitted write transaction (application_name=iit_fault_session)"
