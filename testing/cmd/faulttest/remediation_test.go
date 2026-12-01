@@ -903,3 +903,16 @@ func TestPollRecovery_VerifyExecSeesTheKubeContext(t *testing.T) {
 		t.Errorf("verify_exec did not see FAULTTEST_K8S_CONTEXT: %v", err)
 	}
 }
+
+// Under force nobody answers a feedback request: the harness posts the verdict
+// itself, so a gated run must not wait for one. In every other mode an operator is
+// expected to give it.
+func TestFeedbackIsAutomatic(t *testing.T) {
+	for mode, want := range map[string]bool{
+		"force": true, "": false, "manual": false, "review": false, "auto": false, "session": false,
+	} {
+		if got := feedbackIsAutomatic(mode); got != want {
+			t.Errorf("feedbackIsAutomatic(%q) = %v, want %v", mode, got, want)
+		}
+	}
+}

@@ -137,7 +137,12 @@ func (r *Remediator) HandlePendingGate(ctx context.Context, f Failure, resp test
 		return RemediationResult{Err: fmt.Errorf("recovery verification: %w", err), Method: "playbook"}
 	}
 	score := faultlib.RemediationSpeedScore(f, recoverySecs)
-	if r.cfg.EmitAndWait {
+	if feedbackIsAutomatic(r.cfg.ApprovalMode) {
+		// Under --approval-mode force nobody is at the keyboard: main submits the
+		// triage verdict itself (tagged auto_judge), so there is no feedback to
+		// wait for or to ask for. Waiting here held every gated run for the
+		// 10-minute timeout and left the next run of a loop idle.
+	} else if r.cfg.EmitAndWait {
 		if resolveURL, err := r.inner.RequestFeedback(ctx, gate.RunID); err != nil {
 			slog.Warn("faulttest: failed to request feedback via hub", "run_id", gate.RunID, "err", err)
 		} else if resolveURL != "" {
@@ -167,6 +172,13 @@ func (r *Remediator) HandlePendingGate(ctx context.Context, f Failure, resp test
 		Playbook:         remSeries,
 		Outcome:          remOutcome,
 	}
+}
+
+// feedbackIsAutomatic reports whether a run's feedback is submitted by the harness
+// itself instead of asked of an operator: --approval-mode force is the unattended
+// mode, and main posts the triage verdict (auto_judge) after the run.
+func feedbackIsAutomatic(approvalMode string) bool {
+	return approvalMode == "force"
 }
 
 // Remediate triggers remediation for the failure and polls for recovery.
