@@ -90,19 +90,24 @@ type certComparison struct {
 	TrustNow, TrustBefore *bool
 }
 
-// pickCostPair finds, in a fault's cost history (newest first), the batch of the active
-// version and the batch of the version before it: the first row of another version after
-// the current one.
+// pickCostPair finds, in a fault's cost history (newest first), the newest batch of a version
+// and the newest batch of any OTHER version: what it is set against.
+//
+// "Any other version", not only an older one: after a rollback the active version's batch is
+// older than the one it replaced (1.5 certified, 1.6 certified, then back to 1.5 without
+// recertifying), and the useful question is still "is 1.5 better than the 1.6 we left?".
+// After a new batch of the active version it is the newest row anyway, so the usual case,
+// a version against the one before it, is unchanged.
 func pickCostPair(costs []*audit.CertCost, version string) (cur, prev *audit.CertCost) {
 	for _, c := range costs {
 		switch {
 		case cur == nil && c.PlaybookVersion == version:
 			cur = c
-		case cur != nil && c.PlaybookVersion != version:
-			return cur, c
+		case prev == nil && c.PlaybookVersion != version:
+			prev = c
 		}
 	}
-	return cur, nil
+	return cur, prev
 }
 
 // compareCerts sets a version's certification against its predecessor's. Steps and work

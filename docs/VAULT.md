@@ -1515,7 +1515,7 @@ faulttest vault playbook-compare <series-id> [--from 1.5] [--to 1.6]      # one 
 [`vault cert-compare`](#vault-cert-compare) sets two diagnosis **models** against each other; this sets a playbook **version** against another. It is the question after a release ships new playbook versions or after `vault activate`: did any series get worse?
 
 **Fleet mode** (no series)   
-Takes every active playbook version against the last *other* version of that series that was certified, worst first:
+Takes every active playbook version against the last *other* version of that series that was certified, worst first. "Other" is any version, not only an older one: after a rollback to 1.5 that was not recertified, 1.5 is set against the 1.6 it replaced, so the question stays "is the version I put back better than the one I left?":
 
 ```
 Playbook versions compared by certification batches (model claude-haiku-4-5)

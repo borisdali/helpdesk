@@ -256,6 +256,10 @@ func summarizeTextChange(before, after *diffPlaybook) []string {
 
 // statsLine is one version's run statistics, as numbers only.
 func statsLine(v versionStats) string {
+	if v.TotalRuns == 0 {
+		// A version with a judge verdict and no run yet (vault versions lists it as a preview).
+		return fmt.Sprintf("%-8s no runs yet", v.Version)
+	}
 	steps, took := "–", "–"
 	if v.AvgStepCount > 0 {
 		steps = fmt.Sprintf("%.1f steps", v.AvgStepCount)

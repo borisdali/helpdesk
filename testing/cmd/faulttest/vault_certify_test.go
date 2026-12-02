@@ -91,11 +91,17 @@ func TestPickCostPair(t *testing.T) {
 	if cur.PlaybookVersion != "1.7" || prev.PlaybookVersion != "1.6" || prev.AvgSteps != 5.5 {
 		t.Errorf("pair = %+v %+v: the predecessor is the newest batch of the version before", cur, prev)
 	}
-	if cur, prev := pickCostPair(costs, "9.9"); cur != nil || prev != nil {
-		t.Errorf("a version with no batch has neither: %v %v", cur, prev)
+	if cur, _ := pickCostPair(costs, "9.9"); cur != nil {
+		t.Errorf("a version with no batch has no current batch: %v", cur)
 	}
 	if cur, prev := pickCostPair(costs[3:], "1.5"); cur == nil || prev != nil {
-		t.Errorf("the oldest has no predecessor: %v %v", cur, prev)
+		t.Errorf("a version certified alone has nothing to be set against: %v %v", cur, prev)
+	}
+	// After a rollback the active version's batch is the OLDER one: it is set against the
+	// newer version it replaced, not left with nothing.
+	cur, prev = pickCostPair(costs, "1.5")
+	if cur == nil || cur.PlaybookVersion != "1.5" || prev == nil || prev.PlaybookVersion != "1.7" {
+		t.Errorf("after a rollback 1.5 is set against the newest other version, 1.7: %+v %+v", cur, prev)
 	}
 }
 

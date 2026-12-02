@@ -24,6 +24,8 @@ type compareGateway struct {
 	costs    map[string][]*audit.CertCost // cert id -> newest first
 	history  map[string][]audit.FaultStabilityCert
 	stats    map[string][]versionStats
+	// statsDown makes the version-stats route fail, as a gateway that cannot reach its store would.
+	statsDown bool
 }
 
 func newCompareGateway(t *testing.T) *compareGateway {
@@ -58,6 +60,10 @@ func newCompareGateway(t *testing.T) *compareGateway {
 		json.NewEncoder(w).Encode(map[string]any{"history": g.history[r.PathValue("id")]}) //nolint:errcheck
 	})
 	mux.HandleFunc("GET /api/v1/fleet/series/{id}/version-stats", func(w http.ResponseWriter, r *http.Request) {
+		if g.statsDown {
+			http.Error(w, "store unavailable", http.StatusInternalServerError)
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{"versions": g.stats[r.PathValue("id")]}) //nolint:errcheck
 	})
 	g.srv = httptest.NewServer(mux)
@@ -380,5 +386,106 @@ func TestRunStatisticsViewsPointToPlaybookCompare(t *testing.T) {
 	}
 	if !strings.Contains(versionsCompareHint, "vault playbook-compare <series-id>") {
 		t.Errorf("vault versions does not point to playbook-compare: %q", versionsCompareHint)
+	}
+}
+
+// --problems keeps only the worse and the mixed, and a series with no comparison is not one
+// of them: it stays hidden even when --all asks for the not-compared rows.
+func TestFleetComparison_ProblemsWinsOverAll(t *testing.T) {
+	g := compareFixture(t)
+	out, err := runCompare(t, g, "--problems", "--all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "pbs_remed") {
+		t.Errorf("the worse series is kept:\n%s", out)
+	}
+	for _, hidden := range []string{"pbs_triage", "pbs_vac", "pbs_new", "NOT COMPARED"} {
+		if strings.Contains(out, hidden) {
+			t.Errorf("--problems --all still lists %q:\n%s", hidden, out)
+		}
+	}
+	// The summary still counts every series: the flag filters rows, not the arithmetic.
+	if !strings.Contains(out, "2 series compared: 1 worse, 0 mixed, 0 improving, 1 flat.") {
+		t.Errorf("summary changed under --problems:\n%s", out)
+	}
+
+	g2 := compareFixture(t)
+	g2.costs["f-idle::hop:pbs_remed"][0].AvgSteps = 5 // 1.6 no longer worse
+	none, _ := runCompare(t, g2, "--problems")
+	if !strings.Contains(none, "(none)") {
+		t.Errorf("nothing worse says so:\n%s", none)
+	}
+}
+
+// After a rollback the active version is the OLDER one, and the comparison is against the
+// last other version that was certified: the one rolled away from. A worse 1.6 makes the
+// restored 1.5 read as improving, and the row names what it is set against.
+func TestFleetComparison_AfterARollbackTheOlderVersionIsSetAgainstTheNewer(t *testing.T) {
+	g := compareFixture(t)
+	g.versions["pbs_remed"][0].IsActive, g.versions["pbs_remed"][1].IsActive = true, false
+	g.active = []playbookRef{g.versions["pbs_remed"][0]}
+	g.certs = []audit.FaultStabilityCert{trustedCert("f-idle::hop:pbs_remed", "pbs_remed", "1.6")}
+	// The cert history and costs still hold both batches; the newest batch is 1.6's.
+	out, err := runCompare(t, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"pbs_remed", "1.5", "1.6", "IMPROVING"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "WORSE") {
+		t.Errorf("the version put back is not worse than the one it replaced:\n%s", out)
+	}
+}
+
+// Certs are kept per model: certs under another model do not make a series comparable.
+func TestFleetComparison_OnlyTheCurrentModelsCertsCount(t *testing.T) {
+	g := compareFixture(t)
+	for i := range g.certs {
+		g.certs[i].DiagnosisModel = "another-model"
+	}
+	out, err := runCompare(t, g, "--all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "WORSE") || !strings.Contains(out, "0 series compared") || !strings.Contains(out, "no certification on record for this model") {
+		t.Errorf("certs under another model must not be compared:\n%s", out)
+	}
+}
+
+// A series whose active version has no batch but an older one does is not compared, and the
+// series view says why instead of printing an empty comparison.
+func TestSeriesComparison_ActiveVersionHasNoBatch(t *testing.T) {
+	g := compareFixture(t)
+	g.costs["f-idle::hop:pbs_remed"] = g.costs["f-idle::hop:pbs_remed"][1:] // only 1.5's batch remains
+	out, err := runCompare(t, g, "pbs_remed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Verdict: not compared. the active version has no certification batch") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// The run statistics are a courtesy: when they cannot be read the verdict section stands.
+func TestSeriesComparison_StatsUnavailableDoesNotHideTheVerdict(t *testing.T) {
+	g := compareFixture(t)
+	g.statsDown = true
+	out, err := runCompare(t, g, "pbs_remed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Verdict: worse") || strings.Contains(out, "All runs of each version") {
+		t.Errorf("without statistics the verdict stays and the statistics section is left out:\n%s", out)
+	}
+}
+
+// A judged version that has not run yet is listed as such, not as 0% success.
+func TestStatsLine_NoRunsYet(t *testing.T) {
+	if got := statsLine(versionStats{Version: "1.6"}); got != "1.6      no runs yet" {
+		t.Errorf("statsLine = %q", got)
 	}
 }
