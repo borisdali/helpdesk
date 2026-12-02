@@ -39,6 +39,7 @@ The Vault is the library where these Playbooks live. Tracked, versioned and cont
    - [vault certify](#vault-certify)
    - [vault uncertified](#vault-uncertified)
    - [vault playbook-compare](#vault-playbook-compare)
+   - [vault cert-headroom](#vault-cert-headroom)
    - [vault discard](#vault-discard)
    - [vault import](#vault-import)
    - [vault judge-accuracy](#vault-judge-accuracy)
@@ -231,7 +232,7 @@ flowchart TD
     A2["vault suggest-update --series-id &lt;id&gt;\n(drift spotted, update proposed)"]
     A3["Incident agent\ncreate_incident_bundle outcome=resolved"]
 
-    FT["POST /api/v1/fleet/playbooks/from-trace\n(gateway synthesises YAML from tool call trace)"]
+    FT["POST /api/v1/fleet/playbooks/from-trace\n(Gateway synthesises YAML from tool call trace)"]
 
     D["Draft saved\nsource=generated · is_active=false\nseries_id pinned · version auto-incremented"]
 
@@ -274,7 +275,7 @@ flowchart TD
 
 ## Vault Commands
 
-`faulttest vault` provides the operational window into the Vault from the command line. Run history is stored in `~/.faulttest/history.json` and is updated automatically at the end of every `faulttest run`. When `--gateway` is configured, per-fault evaluation scores (`keyword_score`, `tool_score`, `diagnosis_score`, `overall_score`) are also written to the auditd `run_evaluation` table via `POST /api/v1/fleet/playbook-runs/{runID}/evaluation`, keyed by the gateway's `plr_*` playbook run ID. The local JSON file acts as a cache; auditd is the durable store.
+`faulttest vault` provides the operational window into the Vault from the command line. Run history is stored in `~/.faulttest/history.json` and is updated automatically at the end of every `faulttest run`. When `--gateway` is configured, per-fault evaluation scores (`keyword_score`, `tool_score`, `diagnosis_score`, `overall_score`) are also written to the auditd `run_evaluation` table via `POST /api/v1/fleet/playbook-runs/{runID}/evaluation`, keyed by the Gateway's `plr_*` playbook run ID. The local JSON file acts as a cache; auditd is the durable store.
 
 ### vault list
 
@@ -772,11 +773,16 @@ faulttest vault learning prod-orders --origin all      # ... counting fault-inje
 faulttest vault learning --series pbs_connection_remediate   # a playbook: is its latest version better?
 ```
 
-Is what aiHelpDesk learns being kept? The command answers it in three loops, each judged on enough data or not at all: whether a database's restore plans are getting closer to what its restores take (the **recovery-estimate loop**), whether a failure that happened before is handled faster the next time (the **recurrence loop**) and whether a playbook is better in its latest version than in an earlier one (the **playbook loop**). All three come from what the gateway already records; the command computes nothing beyond the comparison. None of them says *why* a number moved.
+How aiHelpDesk helps you learn from the your incidents? The command answers it in three loops, each judged on enough data or not at all:   
+* whether a database's restore plans are getting closer to what its restores take (the **recovery-estimate loop**)
+* whether a failure that happened before is handled faster the next time (the **recurrence loop**) 
+* whether a playbook is better in its latest version than in an earlier one (the **playbook loop**)  
+
+All three come from what the Gateway already records; the command computes nothing beyond the comparison. None of them says *why* a number moved.
 
 #### The recovery-estimate loop
 
-Is the number a restore is planned with getting closer to what restores take? For one database it lists each restore that ended resolved, with the restore time its plan was made with, what that figure was taken from (the declared `rto`, the longest or p90 of past restores or of drills) and what the restore took, then the median error by basis and a verdict. It reads the `recovery_decision` events of the incidents the gateway holds (the same ones `vault incidents` prints as PLAN VS ACTUAL) and computes nothing of its own beyond the comparison. `<database>` is an infrastructure key.
+Is the number a restore is planned with getting closer to what restores take? For one database it lists each restore that ended resolved, with the restore time its plan was made with, what that figure was taken from (the declared `rto`, the longest or p90 of past restores or of drills) and what the restore took, then the median error by basis and a verdict. It reads the `recovery_decision` events of the incidents the Gateway holds (the same ones `vault incidents` prints as PLAN VS ACTUAL) and computes nothing of its own beyond the comparison. `<database>` is an infrastructure key.
 
 | Flag | Meaning |
 |---|---|
@@ -980,7 +986,7 @@ Tool calls are shown as `► name [ok]` or `► name [error]`. If a tool call ha
 | Incident-linked but no `agent_reasoning` events in the run | EXECUTION TRACE section shows only the tool calls with `(no preceding reasoning captured)` on each |
 | Gateway returns an error fetching events | A warning is printed and the flat TOOLS USED list is shown instead |
 
-`--detail` fetches events from `GET /api/v1/fleet/playbook-runs/{runID}/events?types=agent_reasoning,tool_invoked,policy_decision,tool_execution&limit=500`. The gateway endpoint requires `--gateway` and `--api-key` to be set. `agent_reasoning` events are only present for runs where the agent server was started with the reasoning callback enabled (the default for all aiHelpDesk agents since v0.19). `tool_invoked`/`policy_decision` are fetched for the TOOL CALL INTEGRITY table below; `printReasoningTrace` itself is still only ever handed the `agent_reasoning`/`tool_execution` subset, so EXECUTION TRACE's own rendering is unaffected by the wider fetch.
+`--detail` fetches events from `GET /api/v1/fleet/playbook-runs/{runID}/events?types=agent_reasoning,tool_invoked,policy_decision,tool_execution&limit=500`. The Gateway endpoint requires `--gateway` and `--api-key` to be set. `agent_reasoning` events are only present for runs where the agent server was started with the reasoning callback enabled (the default for all aiHelpDesk agents since v0.19). `tool_invoked`/`policy_decision` are fetched for the TOOL CALL INTEGRITY table below; `printReasoningTrace` itself is still only ever handed the `agent_reasoning`/`tool_execution` subset, so EXECUTION TRACE's own rendering is unaffected by the wider fetch.
 
 #### TOOL CALL INTEGRITY: declared vs. confirmed tool calls
 
@@ -1099,7 +1105,7 @@ Data sources:
 
 The `JUDGE VERDICT` column closes the accountability loop: once runs accumulate under an activated version, you can compare the judge's pre-activation prediction against the actual `SUCCESS%`.
 
-The gateway endpoint backing this command: `GET /api/v1/fleet/series/{seriesID}/version-stats`.
+The Gateway endpoint backing this command: `GET /api/v1/fleet/series/{seriesID}/version-stats`.
 
 For the full explanation of what these metrics mean and how to read the trend across versions, see [VAULT_METRICS.md](VAULT_METRICS.md).
 
@@ -1464,7 +1470,7 @@ faulttest vault certify <series-id> \
   --gateway http://gateway:8080 --api-key $HELPDESK_API_KEY
 ```
 
-Certifies the **active** version of a series: runs the catalog faults that name the series (as their diagnosis or remediation playbook) N times each through the gateway, which records the [stability certs](CONSISTENCY.md) as `faulttest run --repeat N` always has and what the batch **cost**: the average steps and the average work time of the runs of that version. It then sets the result against the version before it:
+Certifies the **active** version of a series: runs the catalog faults that name the series (as their diagnosis or remediation playbook) N times each through the Gateway, which records the [stability certs](CONSISTENCY.md) as `faulttest run --repeat N` always has and what the batch **cost**: the average steps and the average work time of the runs of that version. It then sets the result against the version before it:
 
 ```
 Certification of pbs_connection_remediate 1.6 (model claude-haiku-4-5)
@@ -1553,6 +1559,50 @@ Use `playbook-compare` for "is this version better?" and `vault learning` for "h
 
 It only reads. A series that has not been certified on both versions is `NOT COMPARED`: certify the version in place first (`vault activate --certify --baseline` does it before the switch), because once the new version is active the old one cannot be run.
 
+### vault cert-headroom
+
+```bash
+faulttest vault cert-headroom [--limit 15] [--all] [--by-series] [--categories database,kubernetes] [--agent-model MODEL]
+```
+
+Where is aiHelpDesk's handling weakest, so where should you certify, correct or add knowledge first? The command ranks the [certs](CONSISTENCY.md) on record for a model, worst first. Run `make recertify` (every external-compatible fault, 5 runs each) or [`vault certify`](#vault-certify) first: no certs, no list.
+
+A row is a cert: a fault or a later hop of a fault's chain (`<fault>::hop:<series>`), so one playbook series can appear on several rows. `--by-series` gives one row per series, its weakest cert, with the others named.
+
+```
+Headroom: where the certified handling is weakest (model claude-haiku-4-5), worst first
+
+ 1. db-tx-lock-chain-blocker                    UNSTABLE     5 run(s)  pass 40%   (database, high)
+      series pbs_lock_chain_triage: UNSTABLE (pass 40%, confidence spread 38pp); DIRTY (3 run(s) tripped a verified warning: protocol_violation ×2, mismatch ×1)
+ 2. db-vacuum-needed †                          PASS<100%    5 run(s)  pass 80%   4.6 steps, 29s  (database, medium)
+      series pbs_vacuum_triage: pass rate 80%
+
+14 cert(s) for this model: 1 unstable, 0 dirty, 0 attribution, 1 pass<100%, 12 clean.
+31 catalog fault(s) have no cert for this model and are not ranked: `make recertify` (or `faulttest vault certify <series>`) makes them.
+† the cert was earned on a version other than the series' active one: the row may describe a playbook that is no longer live.
+```
+
+It ranks in **tiers**, not by a weighted score, so there are no weights to defend. In order:   
+* `UNSTABLE` (the cert fails: pass rate under 80% or the confidence swings)   
+* `DIRTY` (a run tripped a verified, code-derived warning signal)  
+* `ATTRIBUTION` (the runs did not reach the same root cause or none could be named)  
+* `PASS<100%` (stable, clean and consistent, but a run failed)  
+* The clean certs ordered by the steps of the batch  
+
+Within a tier, a lower pass rate comes first. `--all` lists the clean certs too, whichthey are hidden by default.
+
+The **WHY** line is built from the cert's own fields and lists every reason that applies, not only the one that set the tier. Cost (steps and work time of the batch) is shown when `vault certify` or the cert upsert recorded one. A `†` marks a cert earned on a version other than the series' active one, the same condition [`vault uncertified`](#vault-uncertified) calls `STALE`.
+
+**It ranks candidates, not verdicts**   
+A weak row can be a defect of the fault or the harness and not a weakness of the agent: two examples from testing aiHelpDesk itself were a recovery check that was true before anyone acted and a triage taxonomy with no class for the cause, which leaves every run's attribution `UNKNOWN` (the WHY line says so). And not every weakness is one a playbook change can fix: some are the model's capability or a missing tool. Look at a row before acting on it.
+
+| Command | Reads | Answers |
+|---|---|---|
+| `vault cert-headroom` | the certs of a model | where is the handling weakest? |
+| `vault uncertified` | the certs against the active versions | which active versions has no cert covered? |
+| `vault playbook-compare` | the certification batches of two versions | did a version get worse? |
+| `vault cert-compare` | the certs of two models | did a model upgrade regress anything? |
+
 ### vault discard
 
 ```bash
@@ -1561,7 +1611,7 @@ faulttest vault discard <draft-id> \
   --api-key $HELPDESK_API_KEY
 ```
 
-Permanently deletes a draft that should not be activated — for example, a draft with protocol warnings that cannot be corrected or a `suggest-update` output that was superseded by a better run. Calls `DELETE /api/v1/fleet/playbooks/{id}` on the gateway.
+Permanently deletes a draft that should not be activated — for example, a draft with protocol warnings that cannot be corrected or a `suggest-update` output that was superseded by a better run. Calls `DELETE /api/v1/fleet/playbooks/{id}` on the Gateway.
 
 ```
 Discarded: pb_a9258113
@@ -1743,7 +1793,7 @@ db-max-connections   STABLE        STABLE        —  ⚠ TAXONOMY MAJOR
 
 See [ATTRIBUTION_CERTS.md](ATTRIBUTION_CERTS.md) for the full taxonomy versioning rules.
 
-**Data source.** `cert-compare` calls `GET /api/v1/fleet/fault-stability` on the gateway, which returns every `(fault_id, diagnosis_model)` row stored in the `fault_stability_cert` table in auditd. No deduplication is applied — each model's cert for each fault is a separate row with its own pass rate, run count and stability verdict. If a fault has never been run under a given model, the corresponding cell shows `(no data)`.
+**Data source.** `cert-compare` calls `GET /api/v1/fleet/fault-stability` on the Gateway, which returns every `(fault_id, diagnosis_model)` row stored in the `fault_stability_cert` table in auditd. No deduplication is applied — each model's cert for each fault is a separate row with its own pass rate, run count and stability verdict. If a fault has never been run under a given model, the corresponding cell shows `(no data)`.
 
 **Model name display.** The `claude-` vendor prefix is stripped from column headers (`claude-sonnet-4-6` → `sonnet-4-6`) to keep the table readable. Full model names are used everywhere else (summary line, pass-rate delta lines, error messages).
 
@@ -1877,7 +1927,7 @@ Unlike `vault versions`, which only shows versions that have accumulated run dat
 
 ## The `from-trace` Endpoint
 
-The gateway endpoint that powers all auto-suggest paths:
+The Gateway endpoint that powers all auto-suggest paths:
 
 ```
 POST /api/v1/fleet/playbooks/from-trace
@@ -1900,7 +1950,7 @@ Content-Type: application/json
 
 `series_id` and `version` are set automatically by `vault suggest-update` — they exist so the CLI can ensure the draft lands in the right series with the right version without a separate PATCH call.
 
-The gateway:
+The Gateway:
 1. Fetches tool execution events for `trace_id` from the `audit_events` table in auditd
 2. **Fallback**: if `audit_events` returns empty for a `plr_*` ID, fetches from `GET /v1/fleet/playbook-runs/{id}/steps` instead and reformats the step records as `tool_execution` events. This covers the common case where agents emit step events under approval-request trace IDs (`ar_*`) rather than the run ID.
 3. Passes the tool call sequence and outcome to the planner LLM
