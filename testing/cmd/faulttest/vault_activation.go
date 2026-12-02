@@ -284,8 +284,33 @@ func preflightCertify(cfg *HarnessConfig, allowProd bool) error {
 	return nil
 }
 
-func vaultActivate(args []string) {
-	fs := flag.NewFlagSet("vault activate", flag.ExitOnError)
+// The certification steps are variables so a test can see the order they run in without
+// injecting a fault: the order is the point of --certify and --baseline.
+var (
+	runCertifyFn      = runCertify
+	certifyBaselineFn = certifyBaseline
+)
+
+const activateUsage = `Usage: faulttest vault activate <draft-id> [--reason R] [--force] [--certify [--baseline] --conn ... --agent-conn ... --infra-config ...]
+  Run 'faulttest vault drafts' to list pending draft IDs.
+  A version is activated only when the judge approved it (faulttest vault diff <id> --judge), unless --force.
+  --certify runs the stability batch on the new version and prints it against the one before.`
+
+// activateCommand is a parsed `vault activate`.
+type activateCommand struct {
+	Opts      activationOptions
+	Certify   bool
+	Baseline  bool
+	Cert      certifyOptions
+	Cfg       *HarnessConfig
+	RepeatSet bool
+}
+
+// parseActivateArgs reads the flags of `vault activate` (the run's flags too, so --certify
+// can use them) and checks the combination. A bad combination is an error, not an exit,
+// so it can be tested.
+func parseActivateArgs(args []string) (*activateCommand, error) {
+	fs := flag.NewFlagSet("vault activate", flag.ContinueOnError)
 	var reason string
 	var force, certify, baseline bool
 	var copts certifyOptions
@@ -296,54 +321,79 @@ func vaultActivate(args []string) {
 	registerCertifyFlags(fs, &copts, false)
 	cfg := loadConfig(fs, args)
 	if fs.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault activate <draft-id> [--reason R] [--force] [--certify [--baseline] --conn ... --agent-conn ... --infra-config ...]")
-		fmt.Fprintln(os.Stderr, "  Run 'faulttest vault drafts' to list pending draft IDs.")
-		fmt.Fprintln(os.Stderr, "  A version is activated only when the judge approved it (faulttest vault diff <id> --judge), unless --force.")
-		fmt.Fprintln(os.Stderr, "  --certify runs the stability batch on the new version and prints it against the one before.")
-		os.Exit(1)
+		return nil, fmt.Errorf("%s", activateUsage)
+	}
+	if baseline && !certify {
+		return nil, fmt.Errorf("--baseline only makes sense with --certify")
 	}
 	opts := activationOptionsFrom(cfg)
 	opts.PlaybookID, opts.Reason, opts.Force = fs.Arg(0), reason, force
-	if baseline && !certify {
-		fmt.Fprintln(os.Stderr, "Error: --baseline only makes sense with --certify")
-		os.Exit(1)
-	}
+	return &activateCommand{Opts: opts, Certify: certify, Baseline: baseline, Cert: copts, Cfg: cfg, RepeatSet: repeatWasSet(fs)}, nil
+}
 
+// runActivate does what `vault activate` asks, in the order that matters. With --certify
+// the target is checked first, so a certification that would be refused is found before
+// anything is switched; with --baseline the version in place is certified before the new
+// one replaces it, since after the switch it cannot be run; the new version is then
+// certified. An error after the switch says so: the version is live whether or not the
+// certification went through.
+func runActivate(out io.Writer, c *activateCommand) error {
 	var series string
-	if certify {
-		if err := preflightCertify(cfg, copts.AllowProd); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
+	if c.Certify {
+		if err := preflightCertify(c.Cfg, c.Cert.AllowProd); err != nil {
+			return err
 		}
-		pb, err := fetchPlaybookRef(opts.GatewayURL, opts.APIKey, opts.PlaybookID)
+		pb, err := fetchPlaybookRef(c.Opts.GatewayURL, c.Opts.APIKey, c.Opts.PlaybookID)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: reading version %s: %v\n", opts.PlaybookID, err)
-			os.Exit(1)
+			return fmt.Errorf("reading version %s: %w", c.Opts.PlaybookID, err)
 		}
 		series = pb.SeriesID
-		if baseline {
-			// Before the switch: once the new version is active the old one cannot be run.
-			if err := certifyBaseline(os.Stdout, cfg, series, cfg.Repeat, repeatWasSet(fs), certifyOptions{AllowProd: copts.AllowProd}); err != nil {
-				fmt.Fprintf(os.Stderr, "Error: baseline certification: %v\n", err)
-				os.Exit(1)
+		if c.Baseline {
+			if err := certifyBaselineFn(out, c.Cfg, series, c.Cfg.Repeat, c.RepeatSet, certifyOptions{AllowProd: c.Cert.AllowProd}); err != nil {
+				return fmt.Errorf("baseline certification (nothing was switched): %w", err)
 			}
 		}
 	}
-	if err := doActivate(os.Stdout, opts); err != nil {
+	if err := doActivate(out, c.Opts); err != nil {
+		return err
+	}
+	if c.Certify {
+		fmt.Fprintln(out)
+		if err := runCertifyFn(out, c.Cfg, series, c.Cfg.Repeat, c.RepeatSet, c.Cert); err != nil {
+			return fmt.Errorf("the version is active, but its certification failed: %w", err)
+		}
+	}
+	return nil
+}
+
+func vaultActivate(args []string) {
+	c, err := parseActivateArgs(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
+	}
+	if err := runActivate(os.Stdout, c); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	if certify {
-		fmt.Println()
-		if err := runCertify(os.Stdout, cfg, series, cfg.Repeat, repeatWasSet(fs), copts); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: certification: %v\n", err)
-			os.Exit(1)
-		}
-	}
 }
 
-func vaultRollback(args []string) {
-	fs := flag.NewFlagSet("vault rollback", flag.ExitOnError)
+const rollbackUsage = `Usage: faulttest vault rollback <series-id> --to <version|playbook-id> --reason "..." [--operator WHO] [--certify ...]
+  Puts an earlier version of the series back as the active one, a system version included.
+  'faulttest vault history <series-id>' lists the versions.`
+
+// rollbackCommand is a parsed `vault rollback`.
+type rollbackCommand struct {
+	SeriesID, To string
+	Opts         activationOptions
+	Certify      bool
+	Cert         certifyOptions
+	Cfg          *HarnessConfig
+	RepeatSet    bool
+}
+
+func parseRollbackArgs(args []string) (*rollbackCommand, error) {
+	fs := flag.NewFlagSet("vault rollback", flag.ContinueOnError)
 	var to, reason string
 	var certify bool
 	var copts certifyOptions
@@ -353,33 +403,45 @@ func vaultRollback(args []string) {
 	registerCertifyFlags(fs, &copts, false)
 	cfg := loadConfig(fs, args)
 	if fs.NArg() == 0 || to == "" {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault rollback <series-id> --to <version|playbook-id> --reason \"...\" [--operator WHO] [--certify ...]")
-		fmt.Fprintln(os.Stderr, "  Puts an earlier version of the series back as the active one, a system version included.")
-		fmt.Fprintln(os.Stderr, "  'faulttest vault history <series-id>' lists the versions.")
-		os.Exit(1)
+		return nil, fmt.Errorf("%s", rollbackUsage)
 	}
 	seriesID := fs.Arg(0)
 	if strings.HasPrefix(seriesID, "pb_") {
-		fmt.Fprintf(os.Stderr, "Error: %q looks like a playbook ID, not a series ID. Pass the series and --to the version.\n", seriesID)
-		os.Exit(1)
+		return nil, fmt.Errorf("%q looks like a playbook ID, not a series ID: pass the series and --to the version", seriesID)
 	}
 	opts := activationOptionsFrom(cfg)
 	opts.Reason = reason
-	if certify {
-		if err := preflightCertify(cfg, copts.AllowProd); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
+	return &rollbackCommand{SeriesID: seriesID, To: to, Opts: opts, Certify: certify, Cert: copts, Cfg: cfg, RepeatSet: repeatWasSet(fs)}, nil
+}
+
+// runRollback puts the version back and, with --certify, certifies it. The target is
+// checked before the switch, so a certification that would be refused is found first.
+func runRollback(out io.Writer, c *rollbackCommand) error {
+	if c.Certify {
+		if err := preflightCertify(c.Cfg, c.Cert.AllowProd); err != nil {
+			return err
 		}
 	}
-	if err := doRollback(os.Stdout, seriesID, to, opts); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+	if err := doRollback(out, c.SeriesID, c.To, c.Opts); err != nil {
+		return err
+	}
+	if c.Certify {
+		fmt.Fprintln(out)
+		if err := runCertifyFn(out, c.Cfg, c.SeriesID, c.Cfg.Repeat, c.RepeatSet, c.Cert); err != nil {
+			return fmt.Errorf("the version is back, but its certification failed: %w", err)
+		}
+	}
+	return nil
+}
+
+func vaultRollback(args []string) {
+	c, err := parseRollbackArgs(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
-	if certify {
-		fmt.Println()
-		if err := runCertify(os.Stdout, cfg, seriesID, cfg.Repeat, repeatWasSet(fs), copts); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: certification: %v\n", err)
-			os.Exit(1)
-		}
+	if err := runRollback(os.Stdout, c); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
 	}
 }
