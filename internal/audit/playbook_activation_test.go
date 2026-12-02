@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -144,5 +145,45 @@ func TestComputeEventHash_CoversThePlaybookActivation(t *testing.T) {
 		Session: Session{ID: "s"}, Input: Input{UserQuery: "q"}}
 	if ComputeEventHash(plain) != legacyHash(plain) {
 		t.Error("an event without an activation must hash as it always did")
+	}
+}
+
+// Through the store: a chain with activation events in it verifies, and a reason edited
+// afterwards behind the store's back breaks it. This is what the hash coverage is for.
+func TestStoreChain_VerifiesWithActivationEventsInIt(t *testing.T) {
+	store, err := NewStore(StoreConfig{DBPath: filepath.Join(t.TempDir(), "t.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	rec := func(e *Event) {
+		t.Helper()
+		if err := store.Record(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec(&Event{EventType: EventTypeDelegation, Session: Session{ID: "s"}, Input: Input{UserQuery: "one"}})
+	rec(NewPlaybookActivationEvent(PlaybookActivation{Kind: ActivationPromote, PlaybookID: "pb_2", SeriesID: "pbs_x", Version: "1.6",
+		PreviousPlaybookID: "pb_1", PreviousVersion: "1.5", By: "alice", JudgeVerdict: "APPROVE", ActivatedAt: time.Now().UTC()}))
+	rec(NewPlaybookActivationEvent(PlaybookActivation{Kind: ActivationRollback, PlaybookID: "pb_1", SeriesID: "pbs_x", Version: "1.5",
+		PreviousPlaybookID: "pb_2", PreviousVersion: "1.6", By: "bob", Reason: "1.6 added a step", ActivatedAt: time.Now().UTC()}))
+	rec(&Event{EventType: EventTypeDelegation, Session: Session{ID: "s"}, Input: Input{UserQuery: "four"}})
+
+	st, err := store.VerifyIntegrity(ctx)
+	if err != nil || !st.Valid || st.TotalEvents != 4 {
+		t.Fatalf("chain with activations in it: %+v (%v)", st, err)
+	}
+
+	if _, err := store.DB().ExecContext(ctx,
+		`UPDATE audit_events SET raw_json = REPLACE(raw_json, '1.6 added a step', 'looked fine') WHERE event_type = 'playbook_activated'`); err != nil {
+		t.Fatal(err)
+	}
+	st, err = store.VerifyIntegrity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Valid {
+		t.Error("editing the reason of a recorded activation did not break the chain")
 	}
 }
