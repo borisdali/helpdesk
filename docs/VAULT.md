@@ -35,6 +35,9 @@ The Vault is the library where these Playbooks live. Tracked, versioned and cont
    - [vault drafts](#vault-drafts)
    - [vault diff](#vault-diff)
    - [vault activate](#vault-activate)
+   - [vault rollback](#vault-rollback)
+   - [vault certify](#vault-certify)
+   - [vault uncertified](#vault-uncertified)
    - [vault discard](#vault-discard)
    - [vault import](#vault-import)
    - [vault judge-accuracy](#vault-judge-accuracy)
@@ -1403,20 +1406,103 @@ After printing the verdict, `vault diff` automatically persists it to the draft'
 
 ```bash
 faulttest vault activate <draft-id> \
+  [--reason "adds the lock check"] [--operator alice@example.com] [--force] \
+  [--certify [--baseline] --conn <test database> --agent-conn <alias> --infra-config infrastructure.json] \
   --gateway http://gateway:8080 \
   --api-key $HELPDESK_API_KEY
 ```
 
-Promotes a draft to active status in its series. Atomically deactivates the previous active version. Prints a confirmation line and a hint to check `vault active`:
+Promotes a draft to active status in its series. Atomically deactivates the previous active version.
+
+**The judge must have approved it**   
+`vault activate` reads the verdict stored on the draft (`vault diff <id> --judge` stores it) and refuses a version with no verdict, a `NEEDS_REVIEW` or a `REJECT` and says how to read why and how to go on. `--force` activates it anyway. The judge is a gate against accidents, not a prediction of improvement: it sees the two texts and nothing of how the playbook performs and in our own testing it approved a version that, once measured, was no better than the one it replaced. Whether a version is better is what `vault certify` measures.
+
+**It is recorded**   
+Every activation writes a `playbook_activated` event to the audit trail (hash-chained like the rest): who (`--operator` or `HELPDESK_OPERATOR`), the version that was replaced, the reason if one was given and the judge's verdict at the time.
+
+**It says whether the new version is certified**   
+After the switch it reads the stability certs: a series with none or whose certs were earned on another version, is reported "Uncertified", with the command that certifies it. The trust gate itself looks certs up by series and model and does not compare versions, so this notice is the place the staleness is visible.
 
 ```
 Activated: pb_40729257  v1.4  Idle Connection Pool Exhaustion Recovery
 Series:    pbs_connection_remediate
 
-faulttest vault active --gateway http://gateway:8080 --api-key <key>
+Uncertified: the cert for db-idle-in-transaction::hop:pbs_connection_remediate (model claude-haiku-4-5) was earned on version 1.3; the active version is 1.4.
+Certify it: faulttest vault certify pbs_connection_remediate --conn <test database> --agent-conn <alias>
+
+If it turns out worse, put the earlier version back:
+  faulttest vault rollback pbs_connection_remediate --to <version> --reason "..."
 ```
 
+`--certify` runs [`vault certify`](#vault-certify) on the new version straight after the switch, so the comparison is on the same screen. `--baseline` first certifies the version being replaced if it has not been, because once the new one is active the old one cannot be run: without a certification of the old version there is nothing to compare the new one with. Both refuse before anything is switched if the target is not fit for fault injection.
+
 The `<draft-id>` is the `DRAFT ID` column from `vault drafts`. Once activated, the draft disappears from `vault drafts` (it is no longer inactive) and appears in `vault active` as the current live version.
+
+### vault rollback
+
+```bash
+faulttest vault rollback <series-id> --to <version|playbook-id> --reason "1.6 added a step and no gain" \
+  [--operator alice@example.com] [--certify ...] \
+  --gateway http://gateway:8080 --api-key $HELPDESK_API_KEY
+```
+
+Puts an earlier version of a series back as the active one. A **system version is allowed**: `vault activate` refuses one, because a system playbook is managed by the seeder and nobody edits or promotes it, but putting back what shipped is not an edit and without it a version that turned out worse could not be undone. `--to` takes a version number or a playbook ID; `vault history <series-id>` lists them.
+
+A reason is required and goes into the `playbook_activated` event with `kind: rollback`, the operator and the version that was replaced. Rolling back to the version that is already active is refused and so is a draft that has no version number (activate it instead). The version put back keeps the series' root-cause taxonomy, so incidents keep being classified.
+
+The seeder does not undo a rollback: it skips a version that already exists and re-activates a system version only when nothing in its series is active. A newer system version shipped later is activated on seeding, as before.
+
+Nothing prints this command for you and runs it: a "worse" verdict from `vault certify` or `vault learning` shows the command and the decision is the operator's. `--certify` certifies the version that was put back.
+
+### vault certify
+
+```bash
+faulttest vault certify <series-id> \
+  --conn <test database> --agent-conn <alias> --infra-config infrastructure.json \
+  [--repeat 5] [--ids fault-a,fault-b] [--dry-run] [--allow-prod-environment] \
+  --gateway http://gateway:8080 --api-key $HELPDESK_API_KEY
+```
+
+Certifies the **active** version of a series: runs the catalog faults that name the series (as their diagnosis or remediation playbook) N times each through the gateway, which records the [stability certs](CONSISTENCY.md) as `faulttest run --repeat N` always has and what the batch **cost**: the average steps and the average work time of the runs of that version. It then sets the result against the version before it:
+
+```
+Certification of pbs_connection_remediate 1.6 (model claude-haiku-4-5)
+
+  db-idle-in-transaction::hop:pbs_connection_remediate: STABLE, CLEAN, attribution consistent; gate trust EARNED
+    1.6: 5 run(s), 5.5 steps, 57s of work per run
+    against 1.5 (5 run(s), 4.8 steps, 50s):
+      steps             4.8 → 5.5       same
+      work time         50s → 57s       same
+      pass rate        100% → 100%      same
+    Flat.
+```
+
+Steps and work time are judged by a fifth, the pass rate by ten points (the playbook loop's own thresholds, fixed in code) and a change in whether the cert earns the gate's trust counts on its own: a version that loses it is worse however fast it is. The verdict is the playbook loop's (improving, worse, mixed, flat). A worse or mixed verdict prints the rollback command and runs nothing.
+
+- **Runs per fault: 5 by default**, the cert's own default, the playbook loop's minimum per version and four of five for STABLE. `--repeat` can lower it; under 5 the comparison says "not enough". The plan printed first says about how long to expect (two minutes a run).
+- **It injects faults, so the target is checked** before anything runs: `--infra-config` is required, the target must carry the `test` or `chaos` tag and its `environment` in `infrastructure.json` must not be `prod`, `production` or `prd`. A clone or a test database labelled production by mistake is let through with `--allow-prod-environment`; that is a statement that the label is wrong, so it is a flag and not a prompt. A production environment under another name is not caught: the tag check is the other half. Never point it at a production database.
+- **A clone is recommended, not required.** A drill clone or a staging database gives the version evidence without risk. A production server with neither still works with aiHelpDesk; its evidence for a new version then comes from real incidents, slowly (`vault learning --series` with `--origin real`).
+- **Certify the old version first.** The comparison needs the earlier version to have been certified. A chain's later hops are resolved by series, active version only, so a draft cannot be certified before it is activated: the order is certify the version in place (`--baseline` does it), activate, certify, compare.
+- **It reads the cost from the runs the batch made.** The auditd cert upsert measures the most recent runs of the cert's playbook version (as many as the cert covers) and records them beside the cert. Runs of the same version from other sources in between would be counted too; a batch run on a quiet test database does not have them.
+- `--dry-run` prints the plan and stops.
+
+### vault uncertified
+
+```bash
+faulttest vault uncertified [--problems] [--agent-model MODEL] --gateway http://gateway:8080 --api-key $HELPDESK_API_KEY
+```
+
+Lists every active playbook version and whether the certs on record **cover it** for a model, worst first:
+
+| Status | Meaning |
+|---|---|
+| `NOT TRUSTED` | certified on this version, but a cert is unstable, dirty or attribution-inconsistent |
+| `STALE` | the certs on record were earned on another version (or before versions were tracked) |
+| `UNCERTIFIED` | no cert on record |
+| `OTHER MODEL` | certs exist for other models only; the trust gate looks up the current one |
+| `TRUSTED` | every cert on this version earns the gate's trust |
+
+The second column lists the catalog faults that name the series. A series no fault names can be certified only as a hop of another fault's chain and the line says so. `--problems` hides the trusted ones.
 
 ### vault discard
 
@@ -1913,11 +1999,13 @@ faulttest vault suggest-update --series-id pbs_connection_remediate \
 # 3. Review what was proposed
 faulttest vault drafts --gateway $GW --api-key $KEY
 
-# 4. Diff against current active version (guidance, escalation, execution_mode)
-faulttest vault diff pb_new_draft --gateway $GW --api-key $KEY
+# 4. Diff against current active version (guidance, escalation, execution_mode); --judge
+#    stores a verdict on the draft, which vault activate requires (APPROVE) unless --force
+faulttest vault diff pb_new_draft --judge --gateway $GW --api-key $KEY
 
-# 5. Activate
-faulttest vault activate pb_new_draft --gateway $GW --api-key $KEY
+# 5. Activate (--certify runs the stability batch on a test database and compares with the
+#    version before; --baseline first certifies the version being replaced)
+faulttest vault activate pb_new_draft --reason "why" --gateway $GW --api-key $KEY
 
 # 6. Confirm active state
 faulttest vault active --gateway $GW --api-key $KEY

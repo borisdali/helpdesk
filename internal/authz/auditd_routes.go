@@ -54,6 +54,10 @@ var DefaultAuditdPermissions = map[string]Permission{
 	"PUT /v1/fleet/playbooks/{playbookID}":           {AdminBypass: true},
 	"DELETE /v1/fleet/playbooks/{playbookID}":        {AdminBypass: true},
 	"POST /v1/fleet/playbooks/{playbookID}/activate": {AdminBypass: true},
+	"POST /v1/fleet/playbooks/{playbookID}/rollback": {AdminBypass: true},
+
+	// What a certification batch cost (read; the cost is written by the cert upsert itself).
+	"GET /v1/fleet/fault-stability/{faultID}/cost": {AdminBypass: true},
 
 	// Playbook run tracking (recording called by gateway service account; reads open to any authenticated user)
 	"POST /v1/fleet/playbooks/{playbookID}/runs": {ServiceOnly: true, AdminBypass: true},

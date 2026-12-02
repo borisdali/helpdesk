@@ -45,6 +45,10 @@ func ComputeEventHash(event *Event) string {
 		// query path, this event is the authority on what was verified.
 		// Omitted when nil, so no existing event's hash changes.
 		RestoreDrill *DrillRecord `json:"restore_drill,omitempty"`
+		// PlaybookActivation is covered because it is the record of who changed which
+		// playbook version was live, and why: editing it afterwards must break the
+		// chain. Omitted when nil, so no existing event's hash changes.
+		PlaybookActivation *PlaybookActivation `json:"playbook_activation,omitempty"`
 	}{
 		EventID:     event.EventID,
 		Timestamp:   event.Timestamp.Format("2006-01-02T15:04:05.999999999Z07:00"),
@@ -61,8 +65,9 @@ func ComputeEventHash(event *Event) string {
 		Decision:    event.Decision,
 		Outcome:     event.Outcome,
 
-		RecoveryDecision: event.RecoveryDecision,
-		RestoreDrill:     event.RestoreDrill,
+		RecoveryDecision:   event.RecoveryDecision,
+		RestoreDrill:       event.RestoreDrill,
+		PlaybookActivation: event.PlaybookActivation,
 	}
 
 	data, err := json.Marshal(hashInput)

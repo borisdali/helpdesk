@@ -151,7 +151,7 @@ keyed by that hop's own series (a synthetic `fault_id` like
 `<entry-point-fault-id>::hop:<series-id>` distinguishes it from the entry point's own cert; the
 primary key is `(fault_id, diagnosis_model)`, not `playbook_series_id`, so multiple certs
 correctly share a series exactly the way `trustNotYetEarnedForceGate` already expected). A hop
-"passes" a rep when it reaches a valid non-error outcome (resolved, escalated, or transitioned —
+"passes" a rep when it reaches a valid non-error outcome (resolved, escalated or transitioned —
 not stuck/unknown/abandoned); reps where a *different*, legitimate gate paused the chain
 (`gate_pending`) don't count either way. Attribution consistency for a hop is code-derived, not
 LLM-classified: did it hand off to the same next target across every rep (or, for the terminal
@@ -225,7 +225,7 @@ Three additional columns capture a fourth, independent axis — whether any run 
 |-------|------|-------------|
 | `warning_count` | int | Number of the cert's N runs that tripped a verified warning signal |
 | `is_clean` | bool | `true` only when `warning_count == 0` — zero-tolerance, no percentage threshold |
-| `warning_distribution` | JSON object | Per-type run count, mirroring `attribution_distribution`'s shape: `{"objective_evidence:pod_restarted": 1, "protocol_violation": 2, "target_drift": 1, "mismatch": 1, "evidence_coverage_gap": 1, "evidence_unconfirmed": 1, "unverified_evidence": 1}`. The `objective_evidence` bucket is signal-keyed when the response carries `objective_evidence_signals`, falling back to the flat `objective_evidence` bucket for older responses; `mismatch` stays a flat bucket always (arbitrary tool names, not a small fixed vocabulary). `evidence_coverage_gap`/`evidence_unconfirmed` (v0.28.0) are the fault catalog's own declared-signal check, split into "never fired" vs. "fired but unconfirmed" — distinct from the `objective_evidence` bucket above, which tracks the production force-gate instead. `unverified_evidence` (v0.28.0, content-provenance — [AIGOVERNANCE.md §1.1's Layer 3](AIGOVERNANCE.md#layer-3--content-provenance-verification)) is different again: applies to any run, not just faulttest catalog faults, and checks a quote is real rather than a value is correct; scoped to the report's primary/root-cause hypothesis specifically (see below). Shown via `vault accuracy`'s `Signal types:` line; not shown in `vault list`. A sibling bucket, `unverified_evidence_secondary` (same v0.28.0 pass), tracks the identical check for hypotheses the model itself *rejected* — visible in this same distribution, but deliberately does **not** count toward `warning_count`/`is_clean`: found live, a rejected hypothesis's invented detail was permanently withholding CLEAN from an otherwise correctly-attributed, STABLE diagnosis. |
+| `warning_distribution` | JSON object | Per-type run count, mirroring `attribution_distribution`'s shape: `{"objective_evidence:pod_restarted": 1, "protocol_violation": 2, "target_drift": 1, "mismatch": 1, "evidence_coverage_gap": 1, "evidence_unconfirmed": 1, "unverified_evidence": 1}`. The `objective_evidence` bucket is signal-keyed when the response carries `objective_evidence_signals`, falling back to the flat `objective_evidence` bucket for older responses; `mismatch` stays a flat bucket always (arbitrary tool names, not a small fixed vocabulary). `evidence_coverage_gap`/`evidence_unconfirmed` (v0.28.0) are the fault catalog's own declared-signal check, split into "never fired" vs. "fired but unconfirmed" — distinct from the `objective_evidence` bucket above, which tracks the production force-gate instead. `unverified_evidence` (v0.28.0, content-provenance — [AIGOVERNANCE.md §1.1's Layer 3](AIGOVERNANCE.md#layer-3--content-provenance-verification)) is different again: applies to any run, not just faulttest catalog faults and checks a quote is real rather than a value is correct; scoped to the report's primary/root-cause hypothesis specifically (see below). Shown via `vault accuracy`'s `Signal types:` line; not shown in `vault list`. A sibling bucket, `unverified_evidence_secondary` (same v0.28.0 pass), tracks the identical check for hypotheses the model itself *rejected* — visible in this same distribution, but deliberately does **not** count toward `warning_count`/`is_clean`: found live, a rejected hypothesis's invented detail was permanently withholding CLEAN from an otherwise correctly-attributed, STABLE diagnosis. |
 
 `is_stable` and `is_clean` are independent booleans on the same row — a cert can be any combination of the two. This axis also has a second purpose the other three don't: `cmd/gateway/playbooks.go`'s `trustNotYetEarnedForceGate` requires `is_stable`, `is_clean`, *and* `attribution_consistent` (§3) across every cert for a playbook series before a real (non-faulttest) run of that series is allowed to auto-chain unattended — the same three-condition bar is exposed as `FaultStabilityCert.EarnsTrust()` so both the gateway's real-time gate and the cert store's own regression detection (below) read the identical fact, not two independently-maintained copies of it.
 
@@ -239,8 +239,8 @@ Three additional columns capture a fourth, independent axis — whether any run 
 
 Answers a question a snapshot cert alone can't: *does a certified playbook still hold a month
 later?* Two new columns plus one new table close the two real gaps this required — a playbook
-being edited out from under an existing cert with nothing to flag it, and a cert's trend over
-time being invisible (only "what does it say right now," never "did it change, and when").
+being edited out from under an existing cert with nothing to flag it and a cert's trend over
+time being invisible (only "what does it say right now," never "did it change and when").
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -280,7 +280,7 @@ the same way by `(fault_id, diagnosis_model)`, queried via `GET
 in `vault accuracy`.
 
 **Regression detection.** `Upsert` is transactional: it reads the fault+model's prior cert (if
-any) before writing the new one, and reports whether the pair straddled a transition from
+any) before writing the new one and reports whether the pair straddled a transition from
 `EarnsTrust()==true` to `EarnsTrust()==false` — i.e. whether this specific recertification is the
 moment a playbook stopped meeting the STABLE+CLEAN+attribution-consistent bar it previously met.
 Never having earned trust isn't a regression *from* trust (there's no prior state to fall from),
@@ -711,7 +711,7 @@ Cert history (last 3)
 
 Most recent first. Each row's `↳` line (when present) reports *why* it differs from the row below
 it — stability/clean/attribution-consistency flips, `warning_distribution` and
-`confirmed_distribution` deltas, and `playbook_version`/`taxonomy_version` changes — computed
+`confirmed_distribution` deltas and `playbook_version`/`taxonomy_version` changes — computed
 client-side from the full cert rows the history endpoint already returns, not a separate lookup. A row with no `↳` line held steady
 against the one before it. A single row (a fault certified exactly once so far) is a normal
 state, not shown as a section — there's no trend yet to display. Query it directly without going
@@ -724,7 +724,7 @@ curl "$GW/api/v1/fleet/fault-stability/k8s-oomkilled/history?diagnosis_model=cla
 
 **Regression alerts.** When a `faulttest run --repeat N` recertification is the moment a
 fault+model transitions from earning trust to not (see
-[Versioning & history fields](#versioning--history-fields-v0250) above), and `--notify-url` is
+[Versioning & history fields](#versioning--history-fields-v0250) above) and `--notify-url` is
 set, faulttest POSTs immediately — not waiting for the rest of the batch:
 
 ```json
@@ -759,10 +759,10 @@ following changes should trigger a re-certification run:
 | Trigger | Why |
 |---------|-----|
 | **Model upgrade** | Different model weights produce different output distributions. A playbook STABLE under `claude-sonnet-4-6` may be UNSTABLE under a newer release — or may become more stable. The cert records the `diagnosis_model` field so `vault accuracy` can surface that a cert was issued against a different model than the one currently in use. |
-| **Significant playbook edit** | Adding or removing hypothesis format fields, changing escalation conditions, or rewording diagnostic guidance can shift confidence and pass rates materially. As of v0.25.0 this is no longer purely a judgment call: `vault accuracy` compares the cert's stored `playbook_version` against the playbook's live current version and warns automatically when they diverge — see [Versioning & history fields](#versioning--history-fields-v0250). |
+| **Significant playbook edit** | Adding or removing hypothesis format fields, changing escalation conditions or rewording diagnostic guidance can shift confidence and pass rates materially. As of v0.25.0 this is no longer purely a judgment call: `vault accuracy` compares the cert's stored `playbook_version` against the playbook's live current version and warns automatically when they diverge — see [Versioning & history fields](#versioning--history-fields-v0250). |
 | **Significant infrastructure change** | If the agent's tool catalog changes (new tools added, existing tools removed) or the database configuration drifts significantly from the state at certification time, prior certs may no longer reflect real-world behaviour. |
 | **Cert age > 30 days** | Shown as a warning in `vault accuracy`. Not a hard expiry — a STABLE cert doesn't automatically become invalid — but a prompt to re-verify on a realistic schedule. |
-| **Taxonomy major bump** | Classes in `root_cause_classes` were split, merged, or renamed (version bumped from 1.x to 2.0). Attribution from prior certs is non-comparable under the new taxonomy. Re-run the cert suite under the new taxonomy before using attribution columns for model gating. |
+| **Taxonomy major bump** | Classes in `root_cause_classes` were split, merged or renamed (version bumped from 1.x to 2.0). Attribution from prior certs is non-comparable under the new taxonomy. Re-run the cert suite under the new taxonomy before using attribution columns for model gating. |
 | **Cert regression alert fired** | A recertification detected the fault+model transitioning from earning trust to not — see [Cert history and regression alerts](#73-cert-history-and-regression-alerts). Not a "should I" — this is the flywheel's own signal that something already changed for the worse; investigate before the next real incident hits this playbook unattended. |
 
 The recommended cadence for established deployments is a weekly CronJob (see [Kubernetes](#54-kubernetes-helm))
@@ -772,6 +772,25 @@ covering all external-compatible faults (`faulttest list --external`). At 5 runs
 
 For rapid iteration during playbook development, use a single-fault run with `--repeat 3` as a
 fast feedback loop before committing and run the full `--repeat 5` certification before activating.
+
+### A new version is a trigger and what enforces it
+
+Only a **model change** is enforced today: the trust gate looks certs up by series and the current
+model, so a new model finds none and gates. A playbook version change is a recommendation that
+`vault accuracy` and `vault activate` make visible (the cert's `playbook_version` against the active
+one); the gate does not compare versions, so activating a new version leaves the trust earned by the
+old one in place until someone recertifies. [`vault uncertified`](VAULT.md#vault-uncertified) lists
+every active version with no cert that covers it, worst first.
+
+`faulttest vault certify <series-id>` does the recertification for a series and, because a cert says
+whether a version is *consistent* and not whether it is *better*, also records what the batch cost
+(average steps and work time) and sets it against the version before:  
+
+[`vault certify`](VAULT.md#vault-certify). `vault activate <id> --certify` runs it straight after the
+switch, with `--baseline` certifying the version being replaced first, since a chain's later hops are
+resolved by series (active version only) and a draft therefore cannot be certified before it is
+activated. The batch injects faults, so it needs a clone or a test database; without one, a new
+version's evidence comes from real incidents (`vault learning --series`, `--origin real`), more slowly.
 
 ---
 
@@ -783,7 +802,7 @@ are complementary, not redundant.
 | Signal | Question answered | When it runs |
 |--------|-------------------|--------------|
 | **Consistency cert** (this doc) | Is this playbook stable enough to trust in production? | Pre-promotion gate; re-run on model/playbook change |
-| **[Attribution certs](ATTRIBUTION_CERTS.md)** | Is the agent reaching the same conclusion each time, or just passing? | After each certification run (requires `HELPDESK_API_KEY` and `root_cause_classes`) |
+| **[Attribution certs](ATTRIBUTION_CERTS.md)** | Is the agent reaching the same conclusion each time or just passing? | After each certification run (requires `HELPDESK_API_KEY` and `root_cause_classes`) |
 | **[Benchmarking](BENCHMARKING.md)** | How much does aiHelpDesk's scaffolding improve over a bare LLM? | One-time or after major scaffolding changes |
 | **[LLM-as-judge](LLM_AS_JUDGE.md)** | Is the diagnosis semantically correct on this specific run? | During faulttest runs (opt-in `--judge`) |
 | **[Vault calibration](VAULT.md#vault-calibration)** | When the agent says 90%, is it right 90% of the time? | After accumulating ≥10 runs with operator feedback |

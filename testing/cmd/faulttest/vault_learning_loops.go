@@ -118,8 +118,16 @@ func assessPlaybookLoop(seriesID string, vs []versionStats) playbookLoop {
 		points("remediation score", b.AvgRemediationScore, n.AvgRemediationScore)
 	}
 
+	l.Verdict = verdictOf(l.Changes)
+	return l
+}
+
+// verdictOf is the one rule that turns a set of measured changes into a verdict: improving
+// when something got better and nothing got worse, worse the other way round, mixed when
+// both happened, flat otherwise. The playbook loop and a version certification use it.
+func verdictOf(changes []metricChange) string {
 	better, worse := 0, 0
-	for _, c := range l.Changes {
+	for _, c := range changes {
 		switch c.Direction {
 		case "better":
 			better++
@@ -129,15 +137,13 @@ func assessPlaybookLoop(seriesID string, vs []versionStats) playbookLoop {
 	}
 	switch {
 	case better > 0 && worse > 0:
-		l.Verdict = playbookMixed
+		return playbookMixed
 	case better > 0:
-		l.Verdict = learningImproving
+		return learningImproving
 	case worse > 0:
-		l.Verdict = learningWorse
-	default:
-		l.Verdict = learningFlat
+		return learningWorse
 	}
-	return l
+	return learningFlat
 }
 
 // changeSummary groups the measured changes by direction: "Better: success. Same: steps,

@@ -352,7 +352,13 @@ func printExternalDefaultHint(cat *Catalog, cfg *HarnessConfig) {
 func cmdRun(args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	cfg := loadConfig(fs, args)
+	runFaults(cfg)
+}
 
+// runFaults runs the faults cfg selects, as `faulttest run` does once its flags are
+// parsed. It is split from cmdRun so a command that prepares the configuration itself
+// (vault certify) runs exactly the same cycle.
+func runFaults(cfg *HarnessConfig) {
 	cat, err := loadActiveCatalog(cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)

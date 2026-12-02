@@ -656,6 +656,65 @@ func formatNullableTime(t time.Time) string {
 	return t.UTC().Format("2006-01-02 15:04:05")
 }
 
+// RunCost is the average work of a number of runs of one playbook version.
+type RunCost struct {
+	Runs        int     // runs measured
+	AvgSteps    float64 // mean steps per run
+	AvgWorkSecs float64 // mean seconds from a run's start to its completion, over the runs that completed
+}
+
+// RecentCost measures the n most recent runs of one playbook version (by its pb_ ID): their
+// steps and the time each took. It is what a certification batch of n runs cost, read from
+// the runs the batch itself made, since the batch is the most recent thing the version did.
+// Runs still in progress count for their steps and not for a time. Zero runs is a zero
+// RunCost, not an error.
+func (s *PlaybookRunStore) RecentCost(ctx context.Context, playbookID string, n int) (RunCost, error) {
+	if playbookID == "" || n <= 0 {
+		return RunCost{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx, rebind(s.isPostgres, `
+		SELECT r.started_at, r.completed_at, COALESCE(sc.cnt, 0) AS step_count
+		FROM playbook_runs r
+		LEFT JOIN (
+		    SELECT run_id, COUNT(*) AS cnt FROM playbook_run_steps GROUP BY run_id
+		) sc ON sc.run_id = r.run_id
+		WHERE r.playbook_id = ?
+		ORDER BY r.started_at DESC
+		LIMIT ?`), playbookID, n)
+	if err != nil {
+		return RunCost{}, err
+	}
+	defer rows.Close()
+
+	var c RunCost
+	var stepSum, secSum float64
+	var timed int
+	for rows.Next() {
+		var startedStr, completedStr string
+		var steps int
+		if err := rows.Scan(&startedStr, &completedStr, &steps); err != nil {
+			return RunCost{}, err
+		}
+		c.Runs++
+		stepSum += float64(steps)
+		started, completed := parseFlexTime(startedStr), parseFlexTime(completedStr)
+		if !started.IsZero() && !completed.IsZero() && completed.After(started) {
+			secSum += completed.Sub(started).Seconds()
+			timed++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return RunCost{}, err
+	}
+	if c.Runs > 0 {
+		c.AvgSteps = stepSum / float64(c.Runs)
+	}
+	if timed > 0 {
+		c.AvgWorkSecs = secSum / float64(timed)
+	}
+	return c, nil
+}
+
 // augmentEfficiencyStats fills AvgStepCount and AvgRecoverySecs on a map of stats
 // by running a single row-scan query across all the given series IDs.
 // Errors are silently ignored — callers get zero values rather than a partial failure.

@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
+	"time"
 
 	"helpdesk/internal/audit"
 )
@@ -16,6 +18,9 @@ type playbookServer struct {
 	store         *audit.PlaybookStore
 	runStore      *audit.PlaybookRunStore
 	feedbackStore *audit.RunFeedbackStore
+	// auditStore receives the playbook_activated events. Nil (the tests that do not
+	// care) records none.
+	auditStore *audit.Store
 }
 
 func (s *playbookServer) handleCreate(w http.ResponseWriter, r *http.Request) {
@@ -237,13 +242,22 @@ func (s *playbookServer) handleActivate(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "missing playbook ID", http.StatusBadRequest)
 		return
 	}
+	reason, ok := readActivationReason(w, r)
+	if !ok {
+		return
+	}
+	// The store reports what was active before through activate's result; Activate
+	// itself keeps its error-only signature for its other callers, so the previous
+	// version is read first.
+	before := s.activeBefore(r, id)
 	if err := s.store.Activate(r.Context(), id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			http.Error(w, "playbook not found", http.StatusNotFound)
 			return
 		}
 		if errors.Is(err, audit.ErrSystemPlaybook) {
-			http.Error(w, "system playbooks cannot be activated via API — managed by system seeder", http.StatusBadRequest)
+			http.Error(w, "system playbooks cannot be activated via API — managed by system seeder. "+
+				"To put a system version back, use rollback with a reason", http.StatusBadRequest)
 			return
 		}
 		slog.Error("failed to activate playbook", "id", id, "err", err)
@@ -256,6 +270,116 @@ func (s *playbookServer) handleActivate(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "activation succeeded but failed to fetch result", http.StatusInternalServerError)
 		return
 	}
+	s.recordActivation(r, audit.ActivationPromote, pb, before, reason)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(pb) //nolint:errcheck
+}
+
+// handleRollback puts an earlier version of a series back as the active one, a system
+// version included, which activate refuses. A reason is required: it is the record of
+// why the version that was live is no longer.
+func (s *playbookServer) handleRollback(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("playbookID")
+	if id == "" {
+		http.Error(w, "missing playbook ID", http.StatusBadRequest)
+		return
+	}
+	reason, ok := readActivationReason(w, r)
+	if !ok {
+		return
+	}
+	if reason == "" {
+		http.Error(w, `a reason is required to roll back: {"reason": "..."}`, http.StatusBadRequest)
+		return
+	}
+	act, err := s.store.Rollback(r.Context(), id)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		http.Error(w, "playbook not found", http.StatusNotFound)
+		return
+	case errors.Is(err, audit.ErrAlreadyActive):
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	case errors.Is(err, audit.ErrNotARollbackTarget):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	case err != nil:
+		slog.Error("failed to roll back playbook", "id", id, "err", err)
+		http.Error(w, "failed to roll back playbook", http.StatusInternalServerError)
+		return
+	}
+	pb, err := s.store.Get(r.Context(), id)
+	if err != nil {
+		slog.Error("failed to re-fetch playbook after rollback", "id", id, "err", err)
+		http.Error(w, "rollback succeeded but failed to fetch result", http.StatusInternalServerError)
+		return
+	}
+	s.recordActivation(r, audit.ActivationRollback, pb, previousOf{ID: act.PreviousPlaybookID, Version: act.PreviousVersion}, reason)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(pb) //nolint:errcheck
+}
+
+// previousOf is the version that was active before an activation.
+type previousOf struct{ ID, Version string }
+
+// activeBefore reads the active version of the series the playbook belongs to, other
+// than the playbook itself. Empty when it cannot be read: the event then says so and
+// the activation is not held up by it.
+func (s *playbookServer) activeBefore(r *http.Request, id string) previousOf {
+	pb, err := s.store.Get(r.Context(), id)
+	if err != nil {
+		return previousOf{}
+	}
+	active, err := s.store.List(r.Context(), audit.PlaybookListQuery{SeriesID: pb.SeriesID, ActiveOnly: true, IncludeSystem: true})
+	if err != nil {
+		return previousOf{}
+	}
+	for _, a := range active {
+		if a.PlaybookID != id {
+			return previousOf{ID: a.PlaybookID, Version: a.Version}
+		}
+	}
+	return previousOf{}
+}
+
+// readActivationReason reads the optional {"reason": "..."} body of an activation. An
+// absent body is no reason; a body that is not JSON is refused.
+func readActivationReason(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if r.Body == nil {
+		return "", true
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	if err != nil {
+		http.Error(w, "failed to read body", http.StatusBadRequest)
+		return "", false
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return "", true
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
+		return "", false
+	}
+	return strings.TrimSpace(body.Reason), true
+}
+
+// recordActivation writes the playbook_activated audit event. It is best effort in the
+// sense that the activation has already happened: a failure is logged loudly, not
+// turned into an error that would suggest nothing changed.
+func (s *playbookServer) recordActivation(r *http.Request, kind string, pb *audit.Playbook, before previousOf, reason string) {
+	if s.auditStore == nil {
+		return
+	}
+	ev := audit.NewPlaybookActivationEvent(audit.PlaybookActivation{
+		Kind: kind, PlaybookID: pb.PlaybookID, SeriesID: pb.SeriesID, Version: pb.Version, Name: pb.Name, Source: pb.Source,
+		PreviousPlaybookID: before.ID, PreviousVersion: before.Version,
+		By: r.Header.Get("X-User"), Reason: reason, JudgeVerdict: pb.JudgeVerdict, ActivatedAt: time.Now().UTC(),
+	})
+	if err := s.auditStore.Record(r.Context(), ev); err != nil {
+		slog.Error("playbook activated but its audit event could not be recorded",
+			"playbook", pb.PlaybookID, "series", pb.SeriesID, "kind", kind, "err", err)
+	}
 }

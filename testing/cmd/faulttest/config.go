@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"sort"
 	"strings"
 
 	"helpdesk/internal/infra"
@@ -229,6 +230,62 @@ func checkTargetSafety(infraConfigPath, connStr string) error {
 	// One or more entries matched but none had test/chaos tag.
 	return fmt.Errorf("target host %q (server(s) %v) does not have a 'test' or 'chaos' tag — "+
 		"refusing to inject faults. Add tag in infrastructure.json to opt-in", targetHost, matched)
+}
+
+// prodEnvironmentNames are the environment names treated as production. Environments
+// are free-form (infrastructure.json declares them), so this is a naming convention,
+// not a property the config can state: a production environment called something else
+// is not caught, and the tag check in checkTargetSafety still applies.
+var prodEnvironmentNames = []string{"prod", "production", "prd"}
+
+func isProdEnvironment(name string) bool {
+	for _, p := range prodEnvironmentNames {
+		if strings.EqualFold(strings.TrimSpace(name), p) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkTargetEnvironment refuses a target whose database sits in a production
+// environment (infrastructure.json "environment": "prod"), unless allowProd is set.
+// It complements checkTargetSafety, which asks for a test or chaos tag: a database can
+// carry that tag and still belong to a production environment (a clone kept there).
+//
+// The target is found as checkTargetSafety finds it, by infrastructure key or endpoint,
+// then by host. When several entries share the host the check refuses if ANY of them is
+// in a production environment: the caller cannot tell which entry the host stands for,
+// and a refusal is recoverable where an injected fault is not.
+//
+// An empty infraConfigPath or connStr skips the check, as checkTargetSafety does; the
+// commands that must not run without it (vault certify) require the path themselves.
+func checkTargetEnvironment(infraConfigPath, connStr string, allowProd bool) error {
+	if infraConfigPath == "" || connStr == "" {
+		return nil
+	}
+	cfg, err := infra.Load(infraConfigPath)
+	if err != nil {
+		return fmt.Errorf("reading infra config: %v", err)
+	}
+	var prod []string
+	if srv, key, ok := cfg.FindDBByConnStr(connStr); ok {
+		if isProdEnvironment(srv.Environment) {
+			prod = append(prod, fmt.Sprintf("%s (environment %q)", key, srv.Environment))
+		}
+	} else if host := connStrHost(connStr); host != "" {
+		for key, srv := range cfg.DBServers {
+			if connStrHost(srv.ConnectionString) == host && isProdEnvironment(srv.Environment) {
+				prod = append(prod, fmt.Sprintf("%s (environment %q)", key, srv.Environment))
+			}
+		}
+		sort.Strings(prod)
+	}
+	if len(prod) == 0 || allowProd {
+		return nil
+	}
+	return fmt.Errorf("target is in a production environment: %s: refusing to inject faults. "+
+		"Run against a clone or a test database; --allow-prod-environment overrides this "+
+		"for a target that is labelled production but is not", strings.Join(prod, ", "))
 }
 
 // connStrHost extracts the hostname from a libpq connection string (DSN or URL).

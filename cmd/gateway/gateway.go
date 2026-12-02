@@ -405,6 +405,7 @@ func (g *Gateway) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/v1/fleet/playbooks/{playbookID}", auth("PUT /api/v1/fleet/playbooks/{playbookID}", g.handlePlaybookUpdate))
 	mux.HandleFunc("DELETE /api/v1/fleet/playbooks/{playbookID}", auth("DELETE /api/v1/fleet/playbooks/{playbookID}", g.handlePlaybookDelete))
 	mux.HandleFunc("POST /api/v1/fleet/playbooks/{playbookID}/activate", auth("POST /api/v1/fleet/playbooks/{playbookID}/activate", g.handlePlaybookActivate))
+	mux.HandleFunc("POST /api/v1/fleet/playbooks/{playbookID}/rollback", auth("POST /api/v1/fleet/playbooks/{playbookID}/rollback", g.handlePlaybookRollback))
 	mux.HandleFunc("POST /api/v1/fleet/playbooks/{playbookID}/judge-verdict", auth("POST /api/v1/fleet/playbooks/{playbookID}/judge-verdict", g.handlePlaybookSetJudgeVerdict))
 	mux.HandleFunc("POST /api/v1/fleet/playbooks/{playbookID}/run", auth("POST /api/v1/fleet/playbooks/{playbookID}/run", g.handlePlaybookRun))
 	mux.HandleFunc("GET /api/v1/fleet/playbooks/{playbookID}/runs", auth("GET /api/v1/fleet/playbooks/{playbookID}/runs", func(w http.ResponseWriter, r *http.Request) {
@@ -485,6 +486,9 @@ func (g *Gateway) RegisterRoutes(mux *http.ServeMux) {
 	}))
 	mux.HandleFunc("GET /api/v1/fleet/fault-stability/{faultID}/history", auth("GET /api/v1/fleet/fault-stability/{faultID}/history", func(w http.ResponseWriter, r *http.Request) {
 		g.proxyToAuditd(w, r, "/v1/fleet/fault-stability/"+r.PathValue("faultID")+"/history")
+	}))
+	mux.HandleFunc("GET /api/v1/fleet/fault-stability/{faultID}/cost", auth("GET /api/v1/fleet/fault-stability/{faultID}/cost", func(w http.ResponseWriter, r *http.Request) {
+		g.proxyToAuditd(w, r, "/v1/fleet/fault-stability/"+r.PathValue("faultID")+"/cost")
 	}))
 
 	// Decision Hub — unified view and resolution across all decision types.

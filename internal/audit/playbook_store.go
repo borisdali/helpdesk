@@ -456,25 +456,76 @@ func (s *PlaybookStore) SetJudgeVerdict(ctx context.Context, playbookID, verdict
 // Returns sql.ErrNoRows if the playbook does not exist.
 // Returns ErrSystemPlaybook if the playbook is system-managed.
 func (s *PlaybookStore) Activate(ctx context.Context, playbookID string) error {
+	_, err := s.activate(ctx, playbookID, false)
+	return err
+}
+
+// ErrAlreadyActive is returned by Rollback when the version asked for is the active one.
+var ErrAlreadyActive = errors.New("that version is already the active one")
+
+// ErrNotARollbackTarget is returned by Rollback for a version that is a draft with no
+// version number: it has never been a release, so it is promoted, not rolled back to.
+var ErrNotARollbackTarget = errors.New("a draft with no version cannot be rolled back to: activate it")
+
+// Activation says what an activation changed: the series, and what was active before.
+type Activation struct {
+	SeriesID           string
+	PreviousPlaybookID string // empty when the series had no active version
+	PreviousVersion    string
+}
+
+// Rollback makes an earlier version of a series the active one again, a system version
+// included: the one switch Activate refuses, because a system playbook is managed by
+// the seeder and nobody may edit or promote one. Putting back what shipped is not an
+// edit, and without it a version that turned out worse could never be undone.
+//
+// The version must exist (sql.ErrNoRows), must not already be active
+// (ErrAlreadyActive) and must have a version number (ErrNotARollbackTarget). The
+// seeder will not undo it: it skips a (series, version) that already exists, and only
+// re-activates a system version when nothing else in the series is active. A newer
+// system version shipped later is still activated on seeding, as before.
+func (s *PlaybookStore) Rollback(ctx context.Context, playbookID string) (*Activation, error) {
+	return s.activate(ctx, playbookID, true)
+}
+
+// activate is Activate and Rollback. rollback allows a system version and refuses one
+// that is already active or has no version number.
+func (s *PlaybookStore) activate(ctx context.Context, playbookID string, rollback bool) (*Activation, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck
 
 	var seriesID string
-	var isSystem int
+	var isSystem, isActive int
+	var version string
 	err = tx.QueryRowContext(ctx,
-		`SELECT series_id, is_system FROM playbooks WHERE playbook_id = ?`, playbookID).
-		Scan(&seriesID, &isSystem)
+		`SELECT series_id, is_system, is_active, version FROM playbooks WHERE playbook_id = ?`, playbookID).
+		Scan(&seriesID, &isSystem, &isActive, &version)
 	if err == sql.ErrNoRows {
-		return sql.ErrNoRows
+		return nil, sql.ErrNoRows
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if isSystem != 0 {
-		return ErrSystemPlaybook
+	if isSystem != 0 && !rollback {
+		return nil, ErrSystemPlaybook
+	}
+	if rollback {
+		if isActive != 0 {
+			return nil, ErrAlreadyActive
+		}
+		if version == "" {
+			return nil, ErrNotARollbackTarget
+		}
+	}
+	act := &Activation{SeriesID: seriesID}
+	// What was active before, read before the deactivation below.
+	if err = tx.QueryRowContext(ctx,
+		`SELECT playbook_id, version FROM playbooks WHERE series_id = ? AND is_active = 1 AND playbook_id != ? LIMIT 1`,
+		seriesID, playbookID).Scan(&act.PreviousPlaybookID, &act.PreviousVersion); err != nil && err != sql.ErrNoRows {
+		return nil, err
 	}
 
 	// If the draft has no version, auto-assign the next one from the current active.
@@ -482,7 +533,7 @@ func (s *PlaybookStore) Activate(ctx context.Context, playbookID string) error {
 	if err = tx.QueryRowContext(ctx,
 		`SELECT version FROM playbooks WHERE playbook_id = ?`, playbookID).
 		Scan(&draftVersion); err != nil {
-		return err
+		return nil, err
 	}
 	if draftVersion == "" {
 		var currentVersion string
@@ -492,7 +543,7 @@ func (s *PlaybookStore) Activate(ctx context.Context, playbookID string) error {
 		if next := nextVersion(currentVersion); next != "" {
 			if _, err = tx.ExecContext(ctx,
 				`UPDATE playbooks SET version = ? WHERE playbook_id = ?`, next, playbookID); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
@@ -505,21 +556,21 @@ func (s *PlaybookStore) Activate(ctx context.Context, playbookID string) error {
 	var rawTaxonomy string
 	if err = tx.QueryRowContext(ctx,
 		`SELECT root_cause_classes FROM playbooks WHERE playbook_id = ?`, playbookID).Scan(&rawTaxonomy); err != nil {
-		return err
+		return nil, err
 	}
 	if parseTaxonomy(rawTaxonomy) == nil {
 		inherited, err := seriesTaxonomy(ctx, tx, seriesID, playbookID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if inherited != nil {
 			b, err := json.Marshal(inherited)
 			if err != nil {
-				return fmt.Errorf("marshal root_cause_classes: %w", err)
+				return nil, fmt.Errorf("marshal root_cause_classes: %w", err)
 			}
 			if _, err = tx.ExecContext(ctx,
 				`UPDATE playbooks SET root_cause_classes = ? WHERE playbook_id = ?`, string(b), playbookID); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
@@ -528,15 +579,18 @@ func (s *PlaybookStore) Activate(ctx context.Context, playbookID string) error {
 	if _, err = tx.ExecContext(ctx,
 		`UPDATE playbooks SET is_active=0 WHERE series_id=? AND playbook_id != ?`,
 		seriesID, playbookID); err != nil {
-		return err
+		return nil, err
 	}
 	// Activate the target.
 	if _, err = tx.ExecContext(ctx,
 		`UPDATE playbooks SET is_active=1 WHERE playbook_id=?`, playbookID); err != nil {
-		return err
+		return nil, err
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return act, nil
 }
 
 // rowQuerier is what a *sql.DB and a *sql.Tx both offer.

@@ -276,14 +276,19 @@ func main() {
 	govbotSrv := &govbotServer{store: govbotStore}
 	drillSrv := &restoreDrillServer{store: restoreDrillStore, auditStore: store}
 	fleetSrv := &fleetServer{store: fleetStore, approvalStore: approvalStore}
-	playbookSrv := &playbookServer{store: playbookStore, runStore: playbookRunStore, feedbackStore: runFeedbackStore}
+	playbookSrv := &playbookServer{store: playbookStore, runStore: playbookRunStore, feedbackStore: runFeedbackStore, auditStore: store}
 	uploadSrv := &uploadServer{store: uploadStore}
 	toolResultSrv := &toolResultServer{store: toolResultStore}
 	playbookRunSrv := &playbookRunServer{store: playbookRunStore, playbookStore: playbookStore, feedbackStore: runFeedbackStore, evaluationStore: runEvaluationStore}
 	incidentSrv := &incidentServer{store: incidentStore, runs: playbookRunStore}
 	playbookRunStepSrv := &playbookRunStepServer{store: playbookRunStepStore}
 	rollbackSrv := &rollbackServer{store: rollbackStore, auditStore: store, fleetStore: fleetStore, approvalStore: approvalStore}
-	faultStabilitySrv := &faultStabilityServer{store: faultStabilityStore}
+	certCostStore, err := audit.NewCertCostStore(store.DB(), store.IsPostgres())
+	if err != nil {
+		slog.Error("failed to create cert cost store", "err", err)
+		os.Exit(1)
+	}
+	faultStabilitySrv := &faultStabilityServer{store: faultStabilityStore, runs: playbookRunStore, costs: certCostStore}
 
 	mux := http.NewServeMux()
 
@@ -342,6 +347,7 @@ func main() {
 	mux.HandleFunc("PUT /v1/fleet/playbooks/{playbookID}", auth("PUT /v1/fleet/playbooks/{playbookID}", playbookSrv.handleUpdate))
 	mux.HandleFunc("DELETE /v1/fleet/playbooks/{playbookID}", auth("DELETE /v1/fleet/playbooks/{playbookID}", playbookSrv.handleDelete))
 	mux.HandleFunc("POST /v1/fleet/playbooks/{playbookID}/activate", auth("POST /v1/fleet/playbooks/{playbookID}/activate", playbookSrv.handleActivate))
+	mux.HandleFunc("POST /v1/fleet/playbooks/{playbookID}/rollback", auth("POST /v1/fleet/playbooks/{playbookID}/rollback", playbookSrv.handleRollback))
 	mux.HandleFunc("POST /v1/fleet/playbooks/{playbookID}/judge-verdict", auth("POST /v1/fleet/playbooks/{playbookID}/judge-verdict", playbookSrv.handleSetJudgeVerdict))
 	mux.HandleFunc("POST /v1/fleet/playbooks/{playbookID}/runs", auth("POST /v1/fleet/playbooks/{playbookID}/runs", playbookRunSrv.handleRecord))
 	mux.HandleFunc("PATCH /v1/fleet/playbook-runs/{runID}", auth("PATCH /v1/fleet/playbook-runs/{runID}", playbookRunSrv.handleUpdate))
@@ -373,6 +379,7 @@ func main() {
 	mux.HandleFunc("GET /v1/fleet/fault-stability", auth("GET /v1/fleet/fault-stability", faultStabilitySrv.handleList))
 	mux.HandleFunc("GET /v1/fleet/fault-stability/{faultID}", auth("GET /v1/fleet/fault-stability/{faultID}", faultStabilitySrv.handleGet))
 	mux.HandleFunc("GET /v1/fleet/fault-stability/{faultID}/history", auth("GET /v1/fleet/fault-stability/{faultID}/history", faultStabilitySrv.handleHistory))
+	mux.HandleFunc("GET /v1/fleet/fault-stability/{faultID}/cost", auth("GET /v1/fleet/fault-stability/{faultID}/cost", faultStabilitySrv.handleCost))
 
 	// Playbook run step endpoints (agent_approve mode)
 	mux.HandleFunc("POST /v1/fleet/playbook-runs/{runID}/steps", auth("POST /v1/fleet/playbook-runs/{runID}/steps", playbookRunStepSrv.handleCreateStep))

@@ -506,6 +506,7 @@ type Event struct {
 	ObjectiveEvidence      *ObjectiveEvidence      `json:"objective_evidence,omitempty"`
 	RecoveryDecision       *RecoveryDecision       `json:"recovery_decision,omitempty"`
 	RestoreDrill           *DrillRecord            `json:"restore_drill,omitempty"`
+	PlaybookActivation     *PlaybookActivation     `json:"playbook_activation,omitempty"`
 }
 
 // MarshalJSON returns the JSON encoding of the event.

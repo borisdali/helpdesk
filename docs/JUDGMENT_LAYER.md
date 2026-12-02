@@ -291,7 +291,8 @@ faulttest vault diff $PLAYBOOK_ID \
   --gateway $GW --api-key $KEY
 ```
 
-If you want the judge's assessment of your own edit:
+Run the judge on your own edit too: it stores its verdict on the draft, and `vault activate` (Step 6)
+refuses a version with no `APPROVE` verdict unless you pass `--force`:
 
 ```bash
 faulttest vault diff $PLAYBOOK_ID \

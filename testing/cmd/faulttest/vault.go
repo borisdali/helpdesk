@@ -159,7 +159,10 @@ func cmdVault(args []string) {
 		fmt.Fprintln(os.Stderr, "  suggest-update  Show proposed update for an existing playbook from a trace")
 		fmt.Fprintln(os.Stderr, "  drafts          List inactive (draft) playbooks awaiting activation")
 		fmt.Fprintln(os.Stderr, "  diff            Show field-by-field diff between two playbook versions")
-		fmt.Fprintln(os.Stderr, "  activate        Promote a draft playbook to active status")
+		fmt.Fprintln(os.Stderr, "  activate        Promote a draft playbook to active status (the judge must have approved it, or --force)")
+		fmt.Fprintln(os.Stderr, "  rollback        Put an earlier version of a series back as the active one, a system version included")
+		fmt.Fprintln(os.Stderr, "  certify         Run a series' faults N times against a test database, record the certs and what the batch cost, compare with the version before")
+		fmt.Fprintln(os.Stderr, "  uncertified     List the series whose active version has no cert that covers it")
 		fmt.Fprintln(os.Stderr, "  discard         Delete a draft playbook")
 		fmt.Fprintln(os.Stderr, "  import          Import a local YAML playbook file as a draft (and optionally activate)")
 		os.Exit(1)
@@ -210,6 +213,12 @@ func cmdVault(args []string) {
 		vaultActive(args[1:])
 	case "activate":
 		vaultActivate(args[1:])
+	case "rollback":
+		vaultRollback(args[1:])
+	case "certify":
+		vaultCertify(args[1:])
+	case "uncertified":
+		vaultUncertified(args[1:])
 	case "diff":
 		vaultDiff(args[1:])
 	case "history":
@@ -5986,59 +5995,9 @@ func vaultHistory(args []string) {
 
 // ── vault activate ────────────────────────────────────────────────────────
 
-// vaultActivate promotes a draft playbook to active status in its series.
-func vaultActivate(args []string) {
-	fs := flag.NewFlagSet("vault activate", flag.ExitOnError)
-	var gatewayURL, apiKey string
-	fs.StringVar(&gatewayURL, "gateway", "http://localhost:8080", "Gateway base URL")
-	fs.StringVar(&apiKey, "api-key", os.Getenv("HELPDESK_CLIENT_API_KEY"), "Gateway API key")
-	if err := fs.Parse(reorderArgs(fs, args)); err != nil {
-		os.Exit(1)
-	}
-	if fs.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault activate <draft-id> [--gateway ...] [--api-key ...]")
-		fmt.Fprintln(os.Stderr, "  Run 'faulttest vault drafts' to list pending draft IDs.")
-		os.Exit(1)
-	}
-	draftID := fs.Arg(0)
-
-	url := strings.TrimSuffix(gatewayURL, "/") + "/api/v1/fleet/playbooks/" + draftID + "/activate"
-	req, err := http.NewRequest(http.MethodPost, url, nil)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		fmt.Fprintf(os.Stderr, "Gateway returned %d: %s\n", resp.StatusCode, body)
-		os.Exit(1)
-	}
-
-	var pb struct {
-		PlaybookID string `json:"playbook_id"`
-		SeriesID   string `json:"series_id"`
-		Version    string `json:"version"`
-		Name       string `json:"name"`
-		IsActive   bool   `json:"is_active"`
-	}
-	if err := json.Unmarshal(body, &pb); err != nil {
-		fmt.Fprintf(os.Stderr, "Error decoding response: %v\n", err)
-		os.Exit(1)
-	}
-
-	fmt.Printf("Activated: %s  v%s  %s\n", pb.PlaybookID, pb.Version, pb.Name)
-	fmt.Printf("Series:    %s\n", pb.SeriesID)
-	fmt.Printf("\nfaulttest vault active --gateway %s --api-key <key>\n", strings.TrimSuffix(gatewayURL, "/"))
-}
+// vaultActivate and vaultRollback are in vault_activation.go: the judge's verdict is
+// checked before a draft goes live, an activation carries a reason and an operator
+// into the audit trail, and a version put back by rollback is recorded the same way.
 
 // ── vault diff ────────────────────────────────────────────────────────────
 

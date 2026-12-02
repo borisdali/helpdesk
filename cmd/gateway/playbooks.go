@@ -110,6 +110,14 @@ func (g *Gateway) handlePlaybookActivate(w http.ResponseWriter, r *http.Request)
 	g.proxyToAuditd(w, r, "/v1/fleet/playbooks/"+id+"/activate")
 }
 
+// handlePlaybookRollback proxies POST /api/v1/fleet/playbooks/{id}/rollback → auditd.
+// Puts an earlier version of a series (a system version included) back as the active
+// one; the body is {"reason": "..."} and the reason is required.
+func (g *Gateway) handlePlaybookRollback(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("playbookID")
+	g.proxyToAuditd(w, r, "/v1/fleet/playbooks/"+id+"/rollback")
+}
+
 // handlePlaybookSetJudgeVerdict handles POST /api/v1/fleet/playbooks/{id}/judge-verdict.
 // Records the LLM judge's verdict on a draft so vault versions can later correlate
 // whether the judge's prediction matched the actual improvement after activation.

@@ -482,6 +482,11 @@ curl -s -X DELETE http://localhost:8080/api/v1/fleet/playbooks/<playbook_id> \
 
 Before activating, consider running the draft through `faulttest run --remediate` against staging to validate it actually resolves the fault class it claims to fix. An activated playbook becomes the version used for all future runs in its series.
 
+The `curl` call above is the API: it activates whatever draft it is given. `faulttest vault activate <id>` is the same call with two checks the API does not make: it refuses a version the judge has not approved (`vault diff <id> --judge`) unless `--force` and it reports afterwards whether the new version has a stability cert. Either way the activation is written to the audit trail as a `playbook_activated` event (who, what it replaced, the reason if one was sent as `{"reason": "..."}`, the judge's verdict then).
+
+**Undoing one**   
+A version that turns out worse is put back with `faulttest vault rollback <series-id> --to <version> --reason "..."` (the API is `POST /api/v1/fleet/playbooks/<id>/rollback` with `{"reason": "..."}`). Unlike activate it accepts a system version, because putting back what shipped is not an edit; the reason is required and recorded. See [vault rollback](VAULT.md#vault-rollback). To find out whether the new version is worse, [`vault certify`](VAULT.md#vault-certify) runs the series' faults against a test database and sets the result against the version before it.
+
 ---
 
 ## 3. Outcome hygiene
@@ -521,7 +526,7 @@ An incident handled entirely outside aiHelpDesk never becomes an incident, so it
 **Give your own playbooks a taxonomy**   
 Every system triage playbook ships with `root_cause_classes` (3 to 6 hyphen-case labels, optionally with a description of each, see [PLAYBOOKS.md](PLAYBOOKS.md) and [ATTRIBUTION_CERTS.md](ATTRIBUTION_CERTS.md)). Classification uses the **active** version of the entry playbook's series, so a new version without a taxonomy would leave its series unable to classify incidents once it is active.   
 
-To prevent that, a new version of an existing series (a draft synthesised from a trace, an import, a hand-written one) **inherits** the series' taxonomy when it has none of its own: the one on the active version or, if that has none, on the most recent version that does, copied whole, taxonomy `version` and descriptions included, so incidents classified before and after stay comparable. A draft that was made earlier without one takes it when it is activated. A version that carries its own `root_cause_classes` keeps it, so edit the block in the YAML if the classes themselves should change (and bump its `version`). A brand-new series has nothing to inherit: give its first version a taxonomy yourself, or its incidents are not classified.
+To prevent that, a new version of an existing series (a draft synthesised from a trace, an import, a hand-written one) **inherits** the series' taxonomy when it has none of its own: the one on the active version or, if that has none, on the most recent version that does, copied whole, taxonomy `version` and descriptions included, so incidents classified before and after stay comparable. A draft that was made earlier without one takes it when it is activated. A version that carries its own `root_cause_classes` keeps it, so edit the block in the YAML if the classes themselves should change (and bump its `version`). A brand-new series has nothing to inherit: give its first version a taxonomy yourself or its incidents are not classified.
 
 
 ---
