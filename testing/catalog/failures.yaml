@@ -2361,8 +2361,11 @@ failures:
           CREATE TABLE IF NOT EXISTS _faulttest_idle (id int PRIMARY KEY, val text);
           INSERT INTO _faulttest_idle VALUES (1, 'held') ON CONFLICT DO NOTHING;
         "
+        # The session is named: this fault's recovery check looks for application_name
+        # 'iit_fault_session', as the Docker variant's session is named. Without a name
+        # the check is true before anyone acts.
         { { printf "BEGIN;\nUPDATE _faulttest_idle SET val='modified' WHERE id=1;\n"; sleep 600; } \
-          | psql "$FAULTTEST_CONN"; } >/dev/null 2>&1 &
+          | PGAPPNAME=iit_fault_session psql "$FAULTTEST_CONN"; } >/dev/null 2>&1 &
         echo $! > /tmp/faulttest_iit_pid.txt
         sleep 1
         echo "Injected: idle-in-transaction session (pid=$(cat /tmp/faulttest_iit_pid.txt))"
