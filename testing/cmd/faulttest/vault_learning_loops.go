@@ -79,8 +79,8 @@ func assessPlaybookLoop(seriesID string, vs []versionStats) playbookLoop {
 	l.Baseline, l.Latest = &l.Versions[eligible[0]], &l.Versions[eligible[len(eligible)-1]]
 	b, n := *l.Baseline, *l.Latest
 
-	pct := func(f float64) string { return fmt.Sprintf("%.0f%%", f*100) }
-	secs := func(f float64) string { return rdSpan(int64(f + 0.5)) }
+	pct := pctText
+	secs := formatDuration
 	steps := func(f float64) string { return fmt.Sprintf("%.1f", f) }
 	// points judges a rate or a score, where higher is better; relative judges a
 	// count or a time, where lower is better.
@@ -140,6 +140,22 @@ func assessPlaybookLoop(seriesID string, vs []versionStats) playbookLoop {
 	return l
 }
 
+// changeSummary groups the measured changes by direction: "Better: success. Same: steps,
+// run time." An empty group is left out.
+func changeSummary(changes []metricChange) string {
+	groups := map[string][]string{}
+	for _, c := range changes {
+		groups[c.Direction] = append(groups[c.Direction], c.Name)
+	}
+	var parts []string
+	for _, d := range []struct{ key, label string }{{"better", "Better"}, {"worse", "Worse"}, {"same", "Same"}} {
+		if names := groups[d.key]; len(names) > 0 {
+			parts = append(parts, d.label+": "+strings.Join(names, ", ")+".")
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
 func formatPlaybookLoop(l playbookLoop) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Playbook loop: %s\n", l.SeriesID)
@@ -158,7 +174,7 @@ func formatPlaybookLoop(l playbookLoop) string {
 			steps = fmt.Sprintf("%.1f", v.AvgStepCount)
 		}
 		if v.AvgRecoverySecs > 0 {
-			took = rdSpan(int64(v.AvgRecoverySecs + 0.5))
+			took = formatDuration(v.AvgRecoverySecs)
 		}
 		note := ""
 		switch {
@@ -169,7 +185,7 @@ func formatPlaybookLoop(l playbookLoop) string {
 		case v.TotalRuns < playbookMinRuns:
 			note = fmt.Sprintf("  (under %d runs, not judged)", playbookMinRuns)
 		}
-		fmt.Fprintf(&b, "  %-10s %5d  %7.0f%%  %9s  %9s%s\n", name, v.TotalRuns, successRate(v)*100, steps, took, note)
+		fmt.Fprintf(&b, "  %-10s %5d  %8s  %9s  %9s%s\n", name, v.TotalRuns, pctText(successRate(v)), steps, took, note)
 	}
 	b.WriteString("  * = the active version   SUCCESS = resolved + transitioned\n")
 
@@ -183,7 +199,14 @@ func formatPlaybookLoop(l playbookLoop) string {
 		fmt.Fprintf(&b, "    %-18s %8s → %-8s %s\n", c.Name, c.From, c.To, c.Direction)
 	}
 	fmt.Fprintf(&b, "\n  %s.\n", strings.ToUpper(l.Verdict[:1])+l.Verdict[1:])
+	// Say what the verdict rests on: a verdict resting on one rate while the steps and
+	// the time did not move reads very differently from one that moved all three.
+	if line := changeSummary(l.Changes); line != "" {
+		b.WriteString("  " + line + "\n")
+	}
 	b.WriteString("  The runs include fault-injection runs, which is where most of a version's evidence comes from.\n")
+	b.WriteString("  Every run of a version counts, including ones that failed for a reason outside the playbook\n")
+	b.WriteString("  (a broken fault, an unreachable database): a version's figures are only as clean as its runs.\n")
 	return b.String()
 }
 

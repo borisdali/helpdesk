@@ -1083,10 +1083,10 @@ func vaultList(args []string) {
 				}
 				fbStr := ""
 				if vs.RemFeedbackCount > 0 {
-					fbStr = fmt.Sprintf("  %.0f%% approach OK", vs.RemFeedbackRate*100)
+					fbStr = fmt.Sprintf("  %s approach OK", pctText(vs.RemFeedbackRate))
 				}
-				fmt.Printf("    %s%-5s%s  %dr  %.0f%%%s%s\n",
-					label, vs.Version, active, vs.TotalRuns, (vs.ResolutionRate+vs.TransitionRate)*100, effStr, fbStr)
+				fmt.Printf("    %s%-5s%s  %dr  %s%s%s\n",
+					label, vs.Version, active, vs.TotalRuns, pctText(vs.ResolutionRate+vs.TransitionRate), effStr, fbStr)
 			}
 			if len(versions) > 2 {
 				fmt.Printf("    %s→ vault versions %s\n", label, seriesID)
@@ -4219,12 +4219,21 @@ func fetchVersionStats(gatewayURL, apiKey, seriesID string) ([]versionStats, err
 	return versions, nil
 }
 
-// formatDuration formats seconds as a compact string: 42s / 1m23s / 1h5m.
+// pctText formats a rate (0 to 1) as a whole percent, rounded to the nearest. Every
+// command that shows a version's rates uses it, so one number reads the same in all
+// of them (a truncating int(rate*100) showed 76.9% as 76% in one and 77% in another).
+func pctText(rate float64) string {
+	return fmt.Sprintf("%.0f%%", rate*100)
+}
+
+// formatDuration formats seconds as a compact string: 42s / 1m23s / 1h5m. It rounds
+// to the nearest second, as the learning view does, so an average reads the same in
+// every command.
 func formatDuration(secs float64) string {
 	if secs <= 0 {
 		return "–"
 	}
-	d := time.Duration(secs * float64(time.Second))
+	d := time.Duration(math.Round(secs)) * time.Second
 	h := int(d.Hours())
 	m := int(d.Minutes()) % 60
 	s := int(d.Seconds()) % 60
@@ -4272,8 +4281,7 @@ func printVersionTable(label string, versions []versionStats) {
 		if v.TotalRuns > 0 {
 			// SUCCESS% = resolved + transitioned: covers both "fixed it" (remediation)
 			// and "handed off successfully" (triage) in one metric.
-			rate := v.ResolutionRate + v.TransitionRate
-			successStr = fmt.Sprintf("%d%%", int(rate*100))
+			successStr = pctText(v.ResolutionRate + v.TransitionRate)
 		}
 
 		stepsStr := "–"
@@ -4285,17 +4293,17 @@ func printVersionTable(label string, versions []versionStats) {
 
 		diagStr := "–"
 		if v.DiagEvalCount > 0 {
-			diagStr = fmt.Sprintf("%d%%", int(v.AvgDiagnosisScore*100))
+			diagStr = pctText(v.AvgDiagnosisScore)
 		}
 
 		remedStr := "–"
 		if v.RemedEvalCount > 0 {
-			remedStr = fmt.Sprintf("%d%%", int(v.AvgRemediationScore*100))
+			remedStr = pctText(v.AvgRemediationScore)
 		}
 
 		approachStr := "–"
 		if v.RemFeedbackCount > 0 {
-			approachStr = fmt.Sprintf("%d%%", int(v.RemFeedbackRate*100))
+			approachStr = pctText(v.RemFeedbackRate)
 		}
 
 		judgeStr := "–"
@@ -4598,8 +4606,8 @@ func vaultJudgeAccuracy(args []string) {
 		resolvedStr := "–"
 		escalatedStr := "–"
 		if r.TotalRuns > 0 {
-			resolvedStr = fmt.Sprintf("%d%%", int(r.ResolvedRate*100))
-			escalatedStr = fmt.Sprintf("%d%%", int(r.EscalatedRate*100))
+			resolvedStr = pctText(r.ResolvedRate)
+			escalatedStr = pctText(r.EscalatedRate)
 		}
 		series := r.SeriesID
 		if len(series) > colSeries {

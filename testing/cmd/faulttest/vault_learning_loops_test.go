@@ -339,3 +339,58 @@ func TestLearningReport_IncludesTheRecurrenceLoop(t *testing.T) {
 		}
 	}
 }
+
+// A rate and an average read the same wherever a version's stats are shown: the
+// versions table, the list sub-rows' helper and the playbook loop all round to the
+// nearest, none truncates (76.9% was 76% in one and 77% in another).
+func TestVersionStatsFormattingAgrees(t *testing.T) {
+	if got := pctText(0.769); got != "77%" {
+		t.Errorf("pctText(0.769) = %q, want 77%%", got)
+	}
+	if got := pctText(1); got != "100%" {
+		t.Errorf("pctText(1) = %q", got)
+	}
+	if got := formatDuration(28.6); got != "29s" {
+		t.Errorf("formatDuration(28.6) = %q, want 29s (rounded, not truncated)", got)
+	}
+	if got := formatDuration(59.6); got != "1m0s" {
+		t.Errorf("formatDuration(59.6) = %q, want 1m0s", got)
+	}
+
+	vs := []versionStats{
+		{Version: "1.5", TotalRuns: 13, ResolutionRate: 0.769, AvgStepCount: 5, AvgRecoverySecs: 28.6},
+		{Version: "1.6", TotalRuns: 6, ResolutionRate: 1, AvgStepCount: 5.5, AvgRecoverySecs: 33.6, IsActive: true},
+	}
+	table := captureStdout(func() { printVersionTable("", vs) })
+	loop := formatPlaybookLoop(assessPlaybookLoop("pbs_x", vs))
+	for _, want := range []string{"77%", "29s", "34s"} {
+		if !strings.Contains(table, want) {
+			t.Errorf("the versions table lacks %q:\n%s", want, table)
+		}
+		if !strings.Contains(loop, want) {
+			t.Errorf("the playbook loop lacks %q:\n%s", want, loop)
+		}
+	}
+	if strings.Contains(table, "76%") || strings.Contains(table, "28s") {
+		t.Errorf("the versions table truncates:\n%s", table)
+	}
+}
+
+// The verdict is followed by what it rests on, so "Improving" from one rate while the
+// steps and the time did not move cannot be read as more than it is.
+func TestFormatPlaybookLoop_SaysWhatTheVerdictRestsOn(t *testing.T) {
+	base := version("1.0", 13, 0.77, 5.0, 29)
+	next := version("1.1", 6, 1.0, 5.5, 34)
+	out := formatPlaybookLoop(assessPlaybookLoop("pbs_x", []versionStats{base, next}))
+	for _, want := range []string{"Improving.", "Better: success. Same: steps, run time.", "a version's figures are only as clean as its runs"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if got := changeSummary(nil); got != "" {
+		t.Errorf("no changes, no summary, got %q", got)
+	}
+	if got := changeSummary([]metricChange{{Name: "steps", Direction: "worse"}, {Name: "success", Direction: "better"}}); got != "Better: success. Worse: steps." {
+		t.Errorf("changeSummary = %q", got)
+	}
+}
