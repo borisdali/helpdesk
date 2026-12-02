@@ -169,11 +169,9 @@ func vaultUncertified(args []string) {
 }
 
 func printUncertified(out io.Writer, cfg *HarnessConfig, problemsOnly bool) error {
-	var active struct {
-		Playbooks []playbookRef `json:"playbooks"`
-	}
-	if err := getJSON(cfg.GatewayURL, cfg.GatewayAPIKey, "/api/v1/fleet/playbooks?active_only=true&include_system=true", &active); err != nil {
-		return fmt.Errorf("reading the active playbooks: %w", err)
+	active, err := fetchActivePlaybooks(cfg.GatewayURL, cfg.GatewayAPIKey)
+	if err != nil {
+		return err
 	}
 	certs, err := fetchAllCerts(cfg.GatewayURL, cfg.GatewayAPIKey)
 	if err != nil {
@@ -184,6 +182,6 @@ func printUncertified(out io.Writer, cfg *HarnessConfig, problemsOnly bool) erro
 		fmt.Fprintf(out, "(the fault catalog could not be read, so the faults column is empty: %v)\n\n", err)
 		cat = nil
 	}
-	fmt.Fprint(out, formatSeriesCerts(assessSeriesCerts(active.Playbooks, certs, cat, cfg.DiagnosisModel), cfg.DiagnosisModel, problemsOnly))
+	fmt.Fprint(out, formatSeriesCerts(assessSeriesCerts(active, certs, cat, cfg.DiagnosisModel), cfg.DiagnosisModel, problemsOnly))
 	return nil
 }

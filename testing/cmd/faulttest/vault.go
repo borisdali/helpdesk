@@ -139,7 +139,7 @@ func loadHistory() ([]historyRun, error) {
 
 func cmdVault(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault <list|status|drift|accuracy|incidents|budget|drills|learning|journey|versions|calibration|judge-accuracy|cert-compare|hop-certs|suggest|suggest-update|drafts|activate|diff|discard|import>")
+		fmt.Fprintln(os.Stderr, "Usage: faulttest vault <list|status|drift|accuracy|incidents|budget|drills|learning|journey|versions|calibration|judge-accuracy|cert-compare|hop-certs|suggest|suggest-update|drafts|activate|rollback|certify|uncertified|playbook-compare|diff|discard|import>")
 		fmt.Fprintln(os.Stderr, "")
 		fmt.Fprintln(os.Stderr, "  list            Show fault↔playbook pairings and last-run status")
 		fmt.Fprintln(os.Stderr, "  status          Show pass rate trends from run history")
@@ -163,6 +163,7 @@ func cmdVault(args []string) {
 		fmt.Fprintln(os.Stderr, "  rollback        Put an earlier version of a series back as the active one, a system version included")
 		fmt.Fprintln(os.Stderr, "  certify         Run a series' faults N times against a test database, record the certs and what the batch cost, compare with the version before")
 		fmt.Fprintln(os.Stderr, "  uncertified     List the series whose active version has no cert that covers it")
+		fmt.Fprintln(os.Stderr, "  playbook-compare  Set a playbook version against another by certification batches: every series, or one in detail")
 		fmt.Fprintln(os.Stderr, "  discard         Delete a draft playbook")
 		fmt.Fprintln(os.Stderr, "  import          Import a local YAML playbook file as a draft (and optionally activate)")
 		os.Exit(1)
@@ -219,6 +220,8 @@ func cmdVault(args []string) {
 		vaultCertify(args[1:])
 	case "uncertified":
 		vaultUncertified(args[1:])
+	case "playbook-compare":
+		vaultPlaybookCompare(args[1:])
 	case "diff":
 		vaultDiff(args[1:])
 	case "history":
@@ -4380,6 +4383,7 @@ func vaultVersions(args []string) {
 		printVersionTable("", versions)
 		fmt.Println("* = currently active   SUCCESS% = resolved + transitioned")
 		fmt.Println("id/from lines show playbook_id and the run that generated that version")
+		fmt.Println(versionsCompareHint)
 		return
 	}
 
@@ -4440,8 +4444,15 @@ func vaultVersions(args []string) {
 	if hasAny {
 		fmt.Println("* = currently active   SUCCESS% = resolved + transitioned")
 		fmt.Println("id/from lines show playbook_id and the run that generated that version")
+		fmt.Println(versionsCompareHint)
 	}
 }
+
+// versionsCompareHint closes the per-version table. These figures cover every run a version
+// has had, broken ones included, so they are for watching; whether a version is better than
+// the one before it is judged on clean certification batches by `vault playbook-compare`.
+const versionsCompareHint = "These figures cover every run of each version. To judge one version against another on\n" +
+	"certification batches: faulttest vault playbook-compare <series-id>"
 
 // ── vault judge-accuracy ───────────────────────────────────────────────────
 

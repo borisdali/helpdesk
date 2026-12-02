@@ -38,6 +38,7 @@ The Vault is the library where these Playbooks live. Tracked, versioned and cont
    - [vault rollback](#vault-rollback)
    - [vault certify](#vault-certify)
    - [vault uncertified](#vault-uncertified)
+   - [vault playbook-compare](#vault-playbook-compare)
    - [vault discard](#vault-discard)
    - [vault import](#vault-import)
    - [vault judge-accuracy](#vault-judge-accuracy)
@@ -1477,7 +1478,7 @@ Certification of pbs_connection_remediate 1.6 (model claude-haiku-4-5)
     Flat.
 ```
 
-Steps and work time are judged by a fifth, the pass rate by ten points (the playbook loop's own thresholds, fixed in code) and a change in whether the cert earns the gate's trust counts on its own: a version that loses it is worse however fast it is. The verdict is the playbook loop's (improving, worse, mixed, flat). A worse or mixed verdict prints the rollback command and runs nothing.
+Steps and work time are judged by a fifth, the pass rate by ten points (the playbook loop's own thresholds, fixed in code) and a change in whether the cert earns the gate's trust counts on its own: a version that loses it is worse however fast it is. The verdict is the playbook loop's (improving, worse, mixed, flat). A worse or mixed verdict prints the rollback command and runs nothing. [`vault playbook-compare`](#vault-playbook-compare) prints the same comparison, through the same code, for every series or one pair at any time afterwards.
 
 - **Runs per fault: 5 by default**, the cert's own default, the playbook loop's minimum per version and four of five for STABLE. `--repeat` can lower it; under 5 the comparison says "not enough". The plan printed first says about how long to expect (two minutes a run).
 - **It injects faults, so the target is checked** before anything runs: `--infra-config` is required, the target must carry the `test` or `chaos` tag and its `environment` in `infrastructure.json` must not be `prod`, `production` or `prd`. A clone or a test database labelled production by mistake is let through with `--allow-prod-environment`; that is a statement that the label is wrong, so it is a flag and not a prompt. A production environment under another name is not caught: the tag check is the other half. Never point it at a production database.
@@ -1503,6 +1504,54 @@ Lists every active playbook version and whether the certs on record **cover it**
 | `TRUSTED` | every cert on this version earns the gate's trust |
 
 The second column lists the catalog faults that name the series. A series no fault names can be certified only as a hop of another fault's chain and the line says so. `--problems` hides the trusted ones.
+
+### vault playbook-compare
+
+```bash
+faulttest vault playbook-compare [--problems] [--all]                     # every series
+faulttest vault playbook-compare <series-id> [--from 1.5] [--to 1.6]      # one pair, in detail
+```
+
+[`vault cert-compare`](#vault-cert-compare) sets two diagnosis **models** against each other; this sets a playbook **version** against another. It is the question after a release ships new playbook versions or after `vault activate`: did any series get worse?
+
+**Fleet mode** (no series)   
+Takes every active playbook version against the last *other* version of that series that was certified, worst first:
+
+```
+Playbook versions compared by certification batches (model claude-haiku-4-5)
+Each active version against the last other version that was certified.
+
+SERIES                                   ACTIVE   AGAINST  VERDICT       CERT
+pbs_connection_remediate                 1.6      1.5      WORSE         TRUSTED
+    db-idle-in-transaction::hop:pbs_connection_remediate: steps 5.0 → 8.0 worse
+    to put 1.5 back: faulttest vault rollback pbs_connection_remediate --to 1.5 --reason "..."
+pbs_connection_triage                    1.7      1.6      FLAT          TRUSTED
+
+2 series compared: 1 worse, 0 mixed, 0 improving, 1 flat.
+44 have no comparison yet (--all lists them): `faulttest vault uncertified` says what each lacks and
+`faulttest vault certify <series>` (or `vault activate --certify --baseline`) makes one.
+A worse or mixed series is a reason to look before it goes on, not an instruction: nothing was rolled back.
+```
+
+The CERT column is the status [`vault uncertified`](#vault-uncertified) gives the active version (`TRUSTED`, `STALE`, ...). A series with no certification batch for both versions is `NOT COMPARED`, with the reason; those rows are hidden unless `--all` and `--problems` keeps only the worse and the mixed. A series that was certified through several faults is judged across all of them by the one rule: improving when something got better and nothing got worse, worse the other way round, mixed when both happened, flat otherwise.
+
+**Series mode**   
+Adds, for one pair (`--to` defaults to the active version, `--from` to the last other version that was certified): what changed in the text (lines of guidance added and removed, symptoms and escalation conditions added and removed and a flag if an operational field such as the execution or approval mode moved, with the `vault diff` command for the full text), the judge's verdict, the certification batches with their verdict and the run statistics of both versions as numbers. When the judge approved a version the batches say is worse, it says so: the judge sees the two texts and not how the playbook performs.
+
+**One verdict, from batches**   
+The verdict rests on certification batches only, the clean N-run batches [`vault certify`](#vault-certify) records, through the same read-back `vault certify` prints after a batch, with the same thresholds (a fifth for steps and work time, ten points for the pass rate and a version that loses the gate's trust is worse however fast it is). So `vault certify` and `vault playbook-compare` cannot disagree about a pair. The run statistics in series mode are shown beside it and never judged, because they come from a different place:
+
+| Command | Reads | Judges? |
+|---|---|---|
+| `vault certify`, `vault playbook-compare` | the certification batches of each version | **yes**, one verdict per pair |
+| `vault versions` | every run each version has had, broken ones included | no: numbers |
+| `vault learning --series` | the same runs, first against last version with 5 runs | a verdict **for watching**: it can say "improving" because a version's early runs were broken |
+| `vault judge-accuracy` | the judge's verdict against each version's run outcomes | no: it measures the judge |
+| `vault diff` | the text of two versions | no: text |
+
+Use `playbook-compare` for "is this version better?" and `vault learning` for "how are the runs going?". Both views of the runs point to `playbook-compare`.
+
+It only reads. A series that has not been certified on both versions is `NOT COMPARED`: certify the version in place first (`vault activate --certify --baseline` does it before the switch), because once the new version is active the old one cannot be run.
 
 ### vault discard
 

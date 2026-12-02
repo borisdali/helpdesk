@@ -203,35 +203,83 @@ func certForVersion(history []audit.FaultStabilityCert, version string) *audit.F
 	return nil
 }
 
+// costOfVersion is the newest batch a fault's cost history holds for a version.
+func costOfVersion(costs []*audit.CertCost, version string) *audit.CertCost {
+	for _, c := range costs {
+		if c.PlaybookVersion == version {
+			return c
+		}
+	}
+	return nil
+}
+
+// faultCertification is one certification (a fault's cert ID) of a version, read back from
+// the gateway and set against another version's.
+type faultCertification struct {
+	FaultID string
+	Cmp     certComparison
+	// CurCert is the cert earned on the version, nil when none is on record.
+	CurCert *audit.FaultStabilityCert
+	Err     error
+}
+
+// readFaultCertification reads, for one cert ID and a version, what its batch cost, the
+// certs earned on it and on the version it is set against, and compares them. against is
+// the other version, or "" for the most recent other version that was certified.
+//
+// This is the one place a version is set against another: `vault certify` prints it after
+// a batch and `vault playbook-compare` after the fact, so the two cannot say different
+// things about the same pair. The thresholds and the verdict rule are compareCerts's.
+func readFaultCertification(gatewayURL, apiKey, faultID, model, version, against string) faultCertification {
+	fc := faultCertification{FaultID: faultID}
+	costs, err := fetchCertCosts(gatewayURL, apiKey, faultID, model)
+	if err != nil {
+		fc.Err = err
+		return fc
+	}
+	var cur, prev *audit.CertCost
+	if against == "" {
+		cur, prev = pickCostPair(costs, version)
+	} else {
+		cur, prev = costOfVersion(costs, version), costOfVersion(costs, against)
+	}
+	history := fetchCertHistory(gatewayURL, apiKey, faultID, model, 10)
+	fc.CurCert = certForVersion(history, version)
+	var prevCert *audit.FaultStabilityCert
+	if prev != nil {
+		prevCert = certForVersion(history, prev.PlaybookVersion)
+	}
+	fc.Cmp = compareCerts(faultID, cur, prev, fc.CurCert, prevCert)
+	return fc
+}
+
+// certVerdictLine says what a cert on a version is: stable, clean, attribution, gate trust.
+func certVerdictLine(id string, c *audit.FaultStabilityCert) string {
+	trust := "NOT EARNED"
+	if c.EarnsTrust() {
+		trust = "EARNED"
+	}
+	return fmt.Sprintf("  %s: %s, %s, attribution %s; gate trust %s\n", id,
+		map[bool]string{true: "STABLE", false: "UNSTABLE"}[c.IsStable],
+		map[bool]string{true: "CLEAN", false: "DIRTY"}[c.IsClean],
+		map[bool]string{true: "consistent", false: "inconsistent"}[c.AttributionConsistent], trust)
+}
+
 // printCertification reads back what a batch recorded for a series and prints it, version
 // against version, for every fault the series was certified through.
 func printCertification(out io.Writer, cfg *HarnessConfig, series, version string, faults []Failure) {
 	fmt.Fprintf(out, "\nCertification of %s %s (model %s)\n\n", series, version, cfg.DiagnosisModel)
 	for _, f := range faults {
 		id := certFaultID(f, series)
-		costs, err := fetchCertCosts(cfg.GatewayURL, cfg.GatewayAPIKey, id, cfg.DiagnosisModel)
-		if err != nil {
-			fmt.Fprintf(out, "  %s\n    could not read what the batch cost: %v\n", id, err)
+		fc := readFaultCertification(cfg.GatewayURL, cfg.GatewayAPIKey, id, cfg.DiagnosisModel, version, "")
+		if fc.Err != nil {
+			fmt.Fprintf(out, "  %s\n    could not read what the batch cost: %v\n", id, fc.Err)
 			continue
 		}
-		cur, prev := pickCostPair(costs, version)
-		history := fetchCertHistory(cfg.GatewayURL, cfg.GatewayAPIKey, id, cfg.DiagnosisModel, 10)
-		var curCert, prevCert *audit.FaultStabilityCert
-		curCert = certForVersion(history, version)
-		if prev != nil {
-			prevCert = certForVersion(history, prev.PlaybookVersion)
+		if fc.CurCert != nil {
+			fmt.Fprint(out, certVerdictLine(id, fc.CurCert))
 		}
-		if curCert != nil {
-			trust := "NOT EARNED"
-			if curCert.EarnsTrust() {
-				trust = "EARNED"
-			}
-			fmt.Fprintf(out, "  %s: %s, %s, attribution %s; gate trust %s\n", id,
-				map[bool]string{true: "STABLE", false: "UNSTABLE"}[curCert.IsStable],
-				map[bool]string{true: "CLEAN", false: "DIRTY"}[curCert.IsClean],
-				map[bool]string{true: "consistent", false: "inconsistent"}[curCert.AttributionConsistent], trust)
-		}
-		fmt.Fprint(out, formatCertComparison(compareCerts(id, cur, prev, curCert, prevCert), series))
+		fmt.Fprint(out, formatCertComparison(fc.Cmp, series))
 	}
 }
 

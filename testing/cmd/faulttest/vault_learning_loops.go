@@ -213,6 +213,8 @@ func formatPlaybookLoop(l playbookLoop) string {
 	b.WriteString("  The runs include fault-injection runs, which is where most of a version's evidence comes from.\n")
 	b.WriteString("  Every run of a version counts, including ones that failed for a reason outside the playbook\n")
 	b.WriteString("  (a broken fault, an unreachable database): a version's figures are only as clean as its runs.\n")
+	b.WriteString("  To judge a version against another on clean certification batches instead:\n")
+	fmt.Fprintf(&b, "  faulttest vault playbook-compare %s\n", l.SeriesID)
 	return b.String()
 }
 

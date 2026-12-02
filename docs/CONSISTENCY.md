@@ -779,7 +779,9 @@ Only a **model change** is enforced today: the trust gate looks certs up by seri
 model, so a new model finds none and gates. A playbook version change is a recommendation that
 `vault accuracy` and `vault activate` make visible (the cert's `playbook_version` against the active
 one); the gate does not compare versions, so activating a new version leaves the trust earned by the
-old one in place until someone recertifies. [`vault uncertified`](VAULT.md#vault-uncertified) lists
+old one in place until someone recertifies. [`vault playbook-compare`](VAULT.md#vault-playbook-compare)
+sets each active version against the last other certified one, series by series, the playbook
+counterpart of [`vault cert-compare`](VAULT.md#vault-cert-compare) for models. [`vault uncertified`](VAULT.md#vault-uncertified) lists
 every active version with no cert that covers it, worst first.
 
 `faulttest vault certify <series-id>` does the recertification for a series and, because a cert says
