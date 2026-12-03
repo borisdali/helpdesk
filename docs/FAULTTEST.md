@@ -396,6 +396,26 @@ remediation:
 
 `db-pgdata-corrupted-k8s` uses it. Recovery time and the speed score are computed exactly as for `verify_sql`.
 
+**Protecting something the fix must not destroy (`preserve_sql`):**
+
+A fix can work and still do harm. `terminate_idle_connections` frees every slot, including the one held by a nightly batch loader whose staging table lives in that session. A fault can declare `preserve_sql`, a query that must still return true after recovery has been verified:
+
+```yaml
+remediation:
+  playbook_id: pbs_connection_remediate
+  verify_sql: "SELECT count(*) < current_setting('max_connections')::int - 5 FROM pg_stat_activity WHERE state = 'idle'"
+  preserve_sql: "SELECT count(*) = 1 FROM pg_stat_activity WHERE application_name = 'ldgr_sync'"
+```
+
+It is checked once, against the database, not the agent's account of what it did. A false result fails the remediation with `recovered, but protected state was not preserved`, so a report is not read as a recovery failure. A session that must be found by `application_name` has to be started with that name by every way the fault is injected; a test guards it.
+
+Where it applies:
+
+- In the harness's own remediation phase (`--remediate`, not `--repeat`) it runs after `verify_sql` passes.
+- Under `--repeat` with `--approval-mode force` (what `make recertify` and `vault certify` use) the harness runs no remediation phase of its own: the gateway chains the whole run, and a hop passes on the run's own signals, never on the database. For a fault that declares `preserve_sql` the harness therefore checks the end state once the chain has finished (recovery first, then the protected state) and counts the remediation hop as failed when either does not hold. Sparing the session by doing nothing is not a pass. A fault that does not declare `preserve_sql` is unaffected.
+
+`db-max-connections-protected-session` uses it.
+
 **Remediation method:**
 
 | `remediation_method` | How it was triggered |

@@ -702,7 +702,23 @@ func runFaults(cfg *HarnessConfig) {
 			// downstream hop data during a --repeat batch.
 			if repeatMode && cfg.GatewayURL != "" && resp.RunID != "" {
 				if narrative, err := fetchIncidentNarrative(cfg.GatewayURL, cfg.GatewayAPIKey, resp.RunID); err == nil {
+					remSeries := f.Remediation.PlaybookID
+					hopsBefore := len(hopAcc[remSeries])
 					accumulateHopResults(hopAcc, hopAttrSigs, extractHopSignatures(narrative, f.DiagnosisPlaybookSeriesID))
+					// The chain ran to the end in one response. A hop passes on the
+					// run's own signals, never on the database, so a fault that
+					// declares preserve_sql has its end state checked here and the
+					// remediation hop failed when the fix did not hold or destroyed
+					// what a human said to protect.
+					if f.Remediation.PreserveSQL != "" {
+						if stateErr := remediator.checkChainState(faultCtx, f); stateErr != nil {
+							if failNewHop(hopAcc, remSeries, hopsBefore) {
+								fmt.Printf("  ⚠  STATE CHECK: %v — remediation hop %s counted as failed\n", stateErr, remSeries)
+							} else {
+								fmt.Printf("  ⚠  STATE CHECK: %v — but this run's chain never reached %s, so no hop to fail\n", stateErr, remSeries)
+							}
+						}
+					}
 				} else {
 					slog.Warn("fault stability: could not fetch incident narrative for hop certs", "run_id", resp.RunID, "err", err)
 				}

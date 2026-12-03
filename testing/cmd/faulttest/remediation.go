@@ -184,6 +184,30 @@ func feedbackIsAutomatic(approvalMode string) bool {
 	return approvalMode == "force"
 }
 
+// chainStateTimeout bounds the recovery poll after an auto-chained run, which
+// has already finished by the time the check is made.
+var chainStateTimeout = 30 * time.Second
+
+// checkChainState checks the database after the gateway has auto-chained a
+// whole run (--repeat with --approval-mode force), where this harness never
+// runs its own remediation phase. It applies only to a fault that declares
+// preserve_sql: the fix must have worked (verify_sql) and the protected state
+// must have survived it. nil means the check passed or does not apply.
+func (r *Remediator) checkChainState(ctx context.Context, f Failure) error {
+	spec := f.Remediation
+	if spec.PreserveSQL == "" {
+		return nil
+	}
+	verifySQL := spec.VerifySQL
+	if verifySQL == "" {
+		verifySQL = "SELECT 1"
+	}
+	if _, err := r.pollRecovery(ctx, verifySQL, spec.VerifyExec, chainStateTimeout); err != nil {
+		return fmt.Errorf("recovery verification: %w", err)
+	}
+	return r.checkPreserved(ctx, spec)
+}
+
 // checkPreserved runs the fault's preserve_sql once recovery has been verified
 // (see faultlib.CheckPreserved).
 func (r *Remediator) checkPreserved(ctx context.Context, spec faultlib.RemediationSpec) error {

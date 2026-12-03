@@ -146,6 +146,19 @@ func accumulateHopResults(acc map[string][]EvalResult, attrSigs map[string][]str
 	}
 }
 
+// failNewHop marks the hop result a rep has just added to acc[seriesID] as
+// failed, and reports whether there was one. before is len(acc[seriesID])
+// taken before the rep's hops were accumulated: without it, a rep whose chain
+// never reached the series would fail an earlier rep's result.
+func failNewHop(acc map[string][]EvalResult, seriesID string, before int) bool {
+	rs := acc[seriesID]
+	if len(rs) <= before {
+		return false
+	}
+	rs[len(rs)-1].Passed = false
+	return true
+}
+
 // buildHopAttribution turns one series' accumulated attribution signatures
 // into an attributionSummary via the same "all signatures identical" rule
 // documented on hopSignature — computed without an LLM call (contrast with
