@@ -184,6 +184,40 @@ func feedbackIsAutomatic(approvalMode string) bool {
 	return approvalMode == "force"
 }
 
+// fixtureCheckRunner asks a fault that declares preserve_sql whether the thing
+// it protects exists before the agent is asked anything. A check that is false
+// before anyone acts fails every run for a reason that has nothing to do with
+// the agent, the mirror of a recovery check that is true before anyone acts, so
+// the run is reported as an invalid fixture rather than as an agent failure.
+type fixtureCheckRunner struct {
+	faultlib.FaultRunner
+	check func(ctx context.Context, f Failure) error
+}
+
+func (r fixtureCheckRunner) Run(ctx context.Context, f Failure) testutil.AgentResponse {
+	if err := r.check(ctx, f); err != nil {
+		return testutil.AgentResponse{Error: fmt.Errorf("fixture invalid: %w", err)}
+	}
+	return r.FaultRunner.Run(ctx, f)
+}
+
+// fixtureCheckTimeout bounds the wait for the protected state to appear after
+// injection: the session is started in the background, so it can lag a moment.
+var fixtureCheckTimeout = 15 * time.Second
+
+// checkFixture verifies, right after injection and before the agent runs, that
+// the state a fault's preserve_sql protects is there. It applies only to a fault
+// that declares preserve_sql.
+func (r *Remediator) checkFixture(ctx context.Context, f Failure) error {
+	if f.Remediation.PreserveSQL == "" {
+		return nil
+	}
+	if _, err := faultlib.PollRecovery(ctx, r.resolvedConnStr(), f.Remediation.PreserveSQL, fixtureCheckTimeout); err != nil {
+		return fmt.Errorf("the protected state is absent right after injection, before the agent acted (preserve_sql is false), so no result from this run would mean anything")
+	}
+	return nil
+}
+
 // chainStateTimeout bounds the recovery poll after an auto-chained run, which
 // has already finished by the time the check is made.
 var chainStateTimeout = 30 * time.Second

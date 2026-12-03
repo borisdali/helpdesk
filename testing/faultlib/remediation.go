@@ -922,7 +922,12 @@ func CheckPreserved(ctx context.Context, connStr string, spec RemediationSpec) e
 		return nil
 	}
 	if _, err := PollRecovery(ctx, connStr, spec.PreserveSQL, preserveCheckTimeout); err != nil {
-		return fmt.Errorf("recovered, but protected state was not preserved: %w", err)
+		// err is pollUntil's "recovery timed out", which would read as the recovery
+		// having failed; it is the preserve check that never turned true.
+		if ctx.Err() != nil {
+			return fmt.Errorf("protected state check interrupted: %w", ctx.Err())
+		}
+		return fmt.Errorf("recovered, but protected state was not preserved (preserve_sql was still false after %s)", preserveCheckTimeout)
 	}
 	return nil
 }

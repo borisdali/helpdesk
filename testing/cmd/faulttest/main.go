@@ -511,7 +511,7 @@ func runFaults(cfg *HarnessConfig) {
 			callStart := time.Now()
 			remediator.SetFaultStart(callStart)
 			remediator.SetFault(f)
-			cycle := faultlib.RunFaultCycle(ctx, injector, runner, f, faultTraceID, func() {
+			cycle := faultlib.RunFaultCycle(ctx, injector, fixtureCheckRunner{FaultRunner: runner, check: remediator.checkFixture}, f, faultTraceID, func() {
 				cfg.ConnStr = origConn
 			})
 			if cycle.InjectErr != nil {

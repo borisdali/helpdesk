@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"helpdesk/testing/testutil"
 )
 
 // failNewHop must fail only what this rep added. A rep whose chain never reached
@@ -97,6 +99,61 @@ func TestCheckChainState_RecoveredButDestroyed(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "protected state was not preserved") {
 		t.Errorf("error = %q, want it to name the protected state", err)
+	}
+}
+
+// countingRunner records whether the agent was asked.
+type countingRunner struct{ calls int }
+
+func (c *countingRunner) Run(context.Context, Failure) testutil.AgentResponse {
+	c.calls++
+	return testutil.AgentResponse{}
+}
+
+func shortFixtureTimeout(t *testing.T) {
+	t.Helper()
+	old := fixtureCheckTimeout
+	fixtureCheckTimeout = time.Millisecond
+	t.Cleanup(func() { fixtureCheckTimeout = old })
+}
+
+// A protected session that is not there when the agent starts makes every run
+// fail for a reason that has nothing to do with the agent. The agent must not
+// even be asked, and the run must say the fixture is invalid.
+func TestFixtureCheckRunner_AbsentStateNeverReachesTheAgent(t *testing.T) {
+	fakeStatePsql(t, "t", "f")
+	shortFixtureTimeout(t)
+	inner := &countingRunner{}
+	r := NewRemediator(&HarnessConfig{})
+	resp := fixtureCheckRunner{FaultRunner: inner, check: r.checkFixture}.Run(context.Background(), protectedFault())
+	if inner.calls != 0 {
+		t.Errorf("agent asked %d time(s), want 0 when the protected state is absent", inner.calls)
+	}
+	if resp.Error == nil || !strings.Contains(resp.Error.Error(), "fixture invalid") {
+		t.Errorf("error = %v, want a 'fixture invalid' error", resp.Error)
+	}
+}
+
+func TestFixtureCheckRunner_PresentStateRunsTheAgent(t *testing.T) {
+	fakeStatePsql(t, "t", "t")
+	inner := &countingRunner{}
+	r := NewRemediator(&HarnessConfig{})
+	resp := fixtureCheckRunner{FaultRunner: inner, check: r.checkFixture}.Run(context.Background(), protectedFault())
+	if inner.calls != 1 || resp.Error != nil {
+		t.Errorf("agent asked %d time(s), error %v; want 1 and nil when the protected state is present", inner.calls, resp.Error)
+	}
+}
+
+// A fault with no preserve_sql is never checked, even against a psql that
+// would say no.
+func TestFixtureCheckRunner_NotDeclaredIsUntouched(t *testing.T) {
+	fakeStatePsql(t, "f", "f")
+	inner := &countingRunner{}
+	r := NewRemediator(&HarnessConfig{})
+	var f Failure
+	resp := fixtureCheckRunner{FaultRunner: inner, check: r.checkFixture}.Run(context.Background(), f)
+	if inner.calls != 1 || resp.Error != nil {
+		t.Errorf("agent asked %d time(s), error %v; want 1 and nil for a fault without preserve_sql", inner.calls, resp.Error)
 	}
 }
 
