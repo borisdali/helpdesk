@@ -482,6 +482,92 @@ func TestSiteNoteHandlers_ListFiltersAndEligible(t *testing.T) {
 	}
 }
 
+// The change stands when its audit event cannot be written, as it does for an activation: the
+// failure is logged loudly, and the caller is not told nothing happened.
+func TestSiteNoteHandlers_ChangeStandsWhenTheAuditEventCannotBeWritten(t *testing.T) {
+	s := noteServer(t, true)
+	dead, err := audit.NewStore(audit.StoreConfig{DBPath: filepath.Join(t.TempDir(), "dead.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead.Close()
+	s.auditStore = dead
+
+	w := noteCall(t, s.handleCreate, "POST", "/x", protectLoader, alice)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create with a dead audit store: %d %s, want the note recorded", w.Code, w.Body)
+	}
+	n := decodeNote(t, w)
+	if got, err := s.store.Get(context.Background(), n.NoteID); err != nil || got.Status != audit.NoteConfirmed {
+		t.Errorf("the note was not stored: %+v %v", got, err)
+	}
+	for name, h := range map[string]struct {
+		fn   http.HandlerFunc
+		body string
+	}{
+		"retire": {s.handleRetire, `{"reason":"gone"}`},
+		"redact": {s.handleRedact, `{"reason":"r"}`},
+	} {
+		if w := noteCall(t, h.fn, "POST", "/x", h.body, root, "noteID", n.NoteID); w.Code != http.StatusOK {
+			t.Errorf("%s with a dead audit store: %d %s, want it to stand", name, w.Code, w.Body)
+		}
+	}
+}
+
+// With no audit store configured nothing is recorded and nothing breaks.
+func TestSiteNoteHandlers_NoAuditStoreOrAuthorizerStillWorks(t *testing.T) {
+	s := noteServer(t, true)
+	s.auditStore = nil
+	s.authorizer = nil // no authorizer: everyone may confirm, as with authorization not enforcing
+	w := noteCall(t, s.handleCreate, "POST", "/x", protectLoader, oncall)
+	if w.Code != http.StatusCreated || decodeNote(t, w).Status != audit.NoteConfirmed {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	id := decodeNote(t, w).NoteID
+	if w := noteCall(t, s.handleRedact, "POST", "/x", `{"reason":"r"}`, oncall, "noteID", id); w.Code != http.StatusOK {
+		t.Errorf("redact with no authorizer: %d %s", w.Code, w.Body)
+	}
+}
+
+// A failure of the database is the service's, not the caller's: 500, and not the SQL error.
+func TestSiteNoteHandlers_DatabaseFailureIsA500WithoutLeakingTheError(t *testing.T) {
+	s := noteServer(t, true)
+	created := decodeNote(t, noteCall(t, s.handleCreate, "POST", "/x", protectLoader, alice))
+	s.auditStore.Close() // the same database underneath the note store
+
+	cases := map[string]*httptest.ResponseRecorder{
+		"create":  noteCall(t, s.handleCreate, "POST", "/x", protectLoader, alice),
+		"list":    noteCall(t, s.handleList, "GET", "/x?series_id=pbs_x", "", alice),
+		"get":     noteCall(t, s.handleGet, "GET", "/x", "", alice, "noteID", created.NoteID),
+		"confirm": noteCall(t, s.handleConfirm, "POST", "/x", "", alice, "noteID", created.NoteID),
+		"retire":  noteCall(t, s.handleRetire, "POST", "/x", `{"reason":"r"}`, alice, "noteID", created.NoteID),
+		"redact":  noteCall(t, s.handleRedact, "POST", "/x", `{"reason":"r"}`, root, "noteID", created.NoteID),
+		"use":     noteCall(t, s.handleRecordUse, "POST", "/x", `{"playbook_id":"pb_1"}`, alice, "noteID", created.NoteID),
+	}
+	for name, w := range cases {
+		if w.Code != http.StatusInternalServerError {
+			t.Errorf("%s: %d %q, want 500", name, w.Code, w.Body)
+		}
+		if body := strings.ToLower(w.Body.String()); strings.Contains(body, "sql") || strings.Contains(body, "closed") {
+			t.Errorf("%s: the database error reached the caller: %q", name, w.Body)
+		}
+	}
+}
+
+func TestSiteNoteHandlers_BadBodiesAreTheCallersToFix(t *testing.T) {
+	s := noteServer(t, true)
+	n := decodeNote(t, noteCall(t, s.handleCreate, "POST", "/x", protectLoader, alice))
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"retire, not json": noteCall(t, s.handleRetire, "POST", "/x", `{`, alice, "noteID", n.NoteID),
+		"redact, not json": noteCall(t, s.handleRedact, "POST", "/x", `nope`, root, "noteID", n.NoteID),
+		"use, not json":    noteCall(t, s.handleRecordUse, "POST", "/x", `[`, alice, "noteID", n.NoteID),
+	} {
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %q, want 400", name, w.Code, w.Body)
+		}
+	}
+}
+
 // "What was this version told": list with used_by returns the notes a draft was built with,
 // whatever their status is now, and nothing for a draft built with none.
 func TestSiteNoteHandlers_ListUsedBy(t *testing.T) {

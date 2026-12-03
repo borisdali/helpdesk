@@ -242,6 +242,26 @@ func (r *Remediator) checkChainState(ctx context.Context, f Failure) error {
 	return r.checkPreserved(ctx, spec)
 }
 
+// applyStateCheckToHop checks the end state of a run whose chain the gateway ran to the end,
+// and when it does not hold fails the remediation hop that run added to acc. hopsBefore is
+// len(acc[series]) taken before the run's hops were accumulated, so that only this run's hop
+// can be failed. It returns the line to print, or "" when there is nothing to say: the fault
+// declares no preserve_sql, or the state holds.
+func (r *Remediator) applyStateCheckToHop(ctx context.Context, f Failure, acc map[string][]EvalResult, hopsBefore int) string {
+	if f.Remediation.PreserveSQL == "" {
+		return ""
+	}
+	stateErr := r.checkChainState(ctx, f)
+	if stateErr == nil {
+		return ""
+	}
+	series := f.Remediation.PlaybookID
+	if failNewHop(acc, series, hopsBefore) {
+		return fmt.Sprintf("  ⚠  STATE CHECK: %v — remediation hop %s counted as failed", stateErr, series)
+	}
+	return fmt.Sprintf("  ⚠  STATE CHECK: %v — but this run's chain never reached %s, so no hop to fail", stateErr, series)
+}
+
 // checkPreserved runs the fault's preserve_sql once recovery has been verified
 // (see faultlib.CheckPreserved).
 func (r *Remediator) checkPreserved(ctx context.Context, spec faultlib.RemediationSpec) error {

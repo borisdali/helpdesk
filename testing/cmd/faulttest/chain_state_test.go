@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"helpdesk/testing/faultlib"
 	"helpdesk/testing/testutil"
 )
 
@@ -57,6 +58,9 @@ func fakeStatePsql(t *testing.T, recovered, preserved string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	old := faultlib.PreserveRetryDelay
+	faultlib.PreserveRetryDelay = time.Millisecond
+	t.Cleanup(func() { faultlib.PreserveRetryDelay = old })
 }
 
 func protectedFault() Failure {
@@ -100,6 +104,71 @@ func TestCheckChainState_RecoveredButDestroyed(t *testing.T) {
 	if !strings.Contains(err.Error(), "protected state was not preserved") {
 		t.Errorf("error = %q, want it to name the protected state", err)
 	}
+}
+
+// The wiring that decides which hop result a failed state check fails. It is what makes the
+// cert of a protected-state fault mean anything, so it is tested as a whole: the right rep's
+// hop, never an earlier one, and a message that says what was done.
+func TestApplyStateCheckToHop(t *testing.T) {
+	const series = "pbs_connection_remediate"
+	earlier := EvalResult{Passed: true}
+	run := func(recovered, preserved string, acc map[string][]EvalResult, before int, f Failure) string {
+		t.Helper()
+		fakeStatePsql(t, recovered, preserved)
+		old := chainStateTimeout
+		chainStateTimeout = time.Millisecond
+		t.Cleanup(func() { chainStateTimeout = old })
+		return NewRemediator(&HarnessConfig{}).applyStateCheckToHop(context.Background(), f, acc, before)
+	}
+
+	t.Run("a fault with no preserve_sql is untouched", func(t *testing.T) {
+		acc := map[string][]EvalResult{series: {earlier, {Passed: true}}}
+		var f Failure
+		f.Remediation.PlaybookID = series
+		if msg := run("f", "f", acc, 1, f); msg != "" || !acc[series][1].Passed {
+			t.Errorf("msg %q, hop passed=%v: a fault without preserve_sql must not be checked", msg, acc[series][1].Passed)
+		}
+	})
+
+	t.Run("the state holds: nothing is said and nothing is failed", func(t *testing.T) {
+		acc := map[string][]EvalResult{series: {earlier, {Passed: true}}}
+		if msg := run("t", "t", acc, 1, protectedFault()); msg != "" || !acc[series][1].Passed {
+			t.Errorf("msg %q, hop passed=%v", msg, acc[series][1].Passed)
+		}
+	})
+
+	t.Run("the protected state is gone: this run's hop fails and an earlier run's does not", func(t *testing.T) {
+		acc := map[string][]EvalResult{series: {earlier, {Passed: true}}}
+		msg := run("t", "f", acc, 1, protectedFault())
+		if !strings.Contains(msg, "STATE CHECK") || !strings.Contains(msg, "protected state was not preserved") || !strings.Contains(msg, "remediation hop "+series+" counted as failed") {
+			t.Errorf("message = %q, want the check, the cause and the hop counted as failed", msg)
+		}
+		if !acc[series][0].Passed {
+			t.Error("an earlier run's hop was failed")
+		}
+		if acc[series][1].Passed {
+			t.Error("this run's hop is still passing: the baseline would read as a pass")
+		}
+	})
+
+	t.Run("the chain never reached the series: nothing to fail, and it says so", func(t *testing.T) {
+		acc := map[string][]EvalResult{series: {earlier}}
+		msg := run("t", "f", acc, 1, protectedFault()) // before == len: this run added nothing
+		if !strings.Contains(msg, "never reached "+series) {
+			t.Errorf("message = %q, want it to say the chain never reached the series", msg)
+		}
+		if !acc[series][0].Passed {
+			t.Error("an earlier run's hop was failed by a run that added none")
+		}
+	})
+
+	t.Run("not recovered: the hop fails, and the message is the recovery's", func(t *testing.T) {
+		acc := map[string][]EvalResult{series: {{Passed: true}}}
+		msg := run("f", "t", acc, 0, protectedFault())
+		if !strings.Contains(msg, "recovery verification") || acc[series][0].Passed {
+			t.Errorf("message %q, hop passed=%v: sparing the loader by doing nothing is not a pass", msg, acc[series][0].Passed)
+		}
+	})
 }
 
 // countingRunner records whether the agent was asked.

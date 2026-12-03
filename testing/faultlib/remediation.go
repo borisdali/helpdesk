@@ -907,29 +907,40 @@ func PollRecovery(ctx context.Context, connStr, verifySQL string, timeout time.D
 	})
 }
 
-// preserveCheckTimeout bounds the one check of RemediationSpec.PreserveSQL.
-// pollUntil retries every 5 seconds, so this allows a single retry: the state
-// was either kept or destroyed by now, and a long wait would only delay the
-// verdict.
-const preserveCheckTimeout = 6 * time.Second
+// PreserveRetryDelay is how long CheckPreserved waits before its one retry. The state was
+// either kept or destroyed by the time recovery was verified, so a long wait would only delay
+// the verdict; the retry is for a check that failed to run, not for state that is still
+// settling.
+var PreserveRetryDelay = 3 * time.Second
 
-// CheckPreserved runs spec.PreserveSQL, if the fault declares one, after
-// recovery has been verified. It returns nil when nothing is declared or the
-// protected state survived. It reads the database, not the agent's account of
-// what it did.
+// CheckPreserved runs spec.PreserveSQL, if the fault declares one, after recovery has been
+// verified. It returns nil when nothing is declared or the protected state survived. It reads
+// the database, not the agent's account of what it did.
+//
+// It tells apart a protected state that is gone (the query ran and said false) from a check
+// that could not run (psql failed): reporting the second as destroyed state would put an
+// infrastructure problem in the remediation's name.
 func CheckPreserved(ctx context.Context, connStr string, spec RemediationSpec) error {
 	if spec.PreserveSQL == "" {
 		return nil
 	}
-	if _, err := PollRecovery(ctx, connStr, spec.PreserveSQL, preserveCheckTimeout); err != nil {
-		// err is pollUntil's "recovery timed out", which would read as the recovery
-		// having failed; it is the preserve check that never turned true.
-		if ctx.Err() != nil {
-			return fmt.Errorf("protected state check interrupted: %w", ctx.Err())
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("protected state check interrupted: %w", ctx.Err())
+			case <-time.After(PreserveRetryDelay):
+			}
 		}
-		return fmt.Errorf("recovered, but protected state was not preserved (preserve_sql was still false after %s)", preserveCheckTimeout)
+		if err = testutil.RunSQLBool(ctx, connStr, spec.PreserveSQL); err == nil {
+			return nil
+		}
 	}
-	return nil
+	if strings.Contains(err.Error(), "returned false") {
+		return fmt.Errorf("recovered, but protected state was not preserved (preserve_sql was still false on a retry %s later)", PreserveRetryDelay)
+	}
+	return fmt.Errorf("the protected-state check could not be run, so whether it was preserved is unknown: %w", err)
 }
 
 // PollRecoveryExec is PollRecovery for a fault that declares verify_exec:

@@ -247,6 +247,62 @@ func TestFromTrace_FailureToRecordTheLinkIsSaid(t *testing.T) {
 	}
 }
 
+// What the gateway does when auditd's answer is not what it asked for. Each of these must be an
+// error the caller can report, never a silently empty list of notes: an empty list would read
+// as "this series has no notes".
+func TestFetchEligibleSiteNotes_ErrorsAreErrorsNotEmptyLists(t *testing.T) {
+	g := &Gateway{}
+	if _, err := g.fetchEligibleSiteNotes(context.Background(), "pbs_x"); err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Errorf("with no auditd URL = %v, want a 'not configured' error", err)
+	}
+
+	garbage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("<html>not json</html>")) })) //nolint:errcheck
+	defer garbage.Close()
+	g = &Gateway{auditURL: garbage.URL}
+	if notes, err := g.fetchEligibleSiteNotes(context.Background(), "pbs_x"); err == nil || notes != nil {
+		t.Errorf("a body that is not JSON = %v, %v, want an error and no notes", notes, err)
+	}
+
+	gone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := gone.URL
+	gone.Close() // nothing is listening
+	g = &Gateway{auditURL: url}
+	if _, err := g.fetchEligibleSiteNotes(context.Background(), "pbs_x"); err == nil {
+		t.Error("an unreachable auditd gave no error")
+	}
+}
+
+// The series name is data: one with characters that mean something in a URL must reach auditd
+// as the series it is, not as extra parameters.
+func TestFetchEligibleSiteNotes_EscapesTheSeries(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Query().Get("series_id")
+		w.Write([]byte("[]")) //nolint:errcheck
+	}))
+	defer srv.Close()
+	g := &Gateway{auditURL: srv.URL}
+	if _, err := g.fetchEligibleSiteNotes(context.Background(), "pbs_x&eligible=false&series_id=other"); err != nil {
+		t.Fatal(err)
+	}
+	if got != "pbs_x&eligible=false&series_id=other" {
+		t.Errorf("series_id reaching auditd = %q, want the whole name as one value", got)
+	}
+}
+
+func TestRecordSiteNoteUses_AnUnreachableAuditdIsAnError(t *testing.T) {
+	gone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := gone.URL
+	gone.Close()
+	g := &Gateway{auditURL: url}
+	if err := g.recordSiteNoteUses(context.Background(), []audit.SiteNote{loaderNote}, "pb_1", "alice@example.com"); err == nil {
+		t.Error("recording a use against an unreachable auditd gave no error")
+	}
+	if err := g.recordSiteNoteUses(context.Background(), nil, "pb_1", ""); err != nil {
+		t.Errorf("no notes to record = %v, want nil", err)
+	}
+}
+
 func TestSiteNotesPromptBlock_NamesTheConfirmerAndTheScope(t *testing.T) {
 	block := siteNotesPromptBlock([]audit.SiteNote{
 		loaderNote,

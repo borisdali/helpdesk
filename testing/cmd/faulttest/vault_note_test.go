@@ -645,6 +645,40 @@ func TestNoteShow_ConfirmedAndNotBuiltIntoAnything(t *testing.T) {
 	}
 }
 
+// When the gateway cannot be reached, or answers with something that is not what the command
+// asked for, the command says so. It must not print "No site notes." for a list it could not read.
+func TestNoteCommands_GatewayProblemsAreErrorsNotEmptyAnswers(t *testing.T) {
+	gone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := gone.URL
+	gone.Close()
+	run := func(base string, sub string, args ...string) (string, error) {
+		var out bytes.Buffer
+		err := runNoteCommand(&out, sub, append([]string{"--gateway", base, "--operator", lead}, args...), time.Now())
+		return out.String(), err
+	}
+	for _, c := range []struct {
+		sub  string
+		args []string
+	}{{"list", nil}, {"show", []string{"note_1"}}, {"add", []string{"pbs_x", "text"}}, {"confirm", []string{"note_1"}}} {
+		out, err := run(url, c.sub, c.args...)
+		if err == nil {
+			t.Errorf("%s against an unreachable gateway gave no error", c.sub)
+		}
+		if strings.Contains(out, "No site notes") {
+			t.Errorf("%s printed an empty answer for a gateway it could not reach:\n%s", c.sub, out)
+		}
+	}
+
+	garbage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("not json")) })) //nolint:errcheck
+	defer garbage.Close()
+	if _, err := run(garbage.URL, "list"); err == nil || !strings.Contains(err.Error(), "decoding") {
+		t.Errorf("list against a gateway that answers garbage = %v, want a decoding error", err)
+	}
+	if _, err := run(garbage.URL, "add", "pbs_x", "text"); err == nil || !strings.Contains(err.Error(), "decoding") {
+		t.Errorf("add against a gateway that answers garbage = %v, want a decoding error", err)
+	}
+}
+
 func TestNoteCommand_UnknownSubcommandAndMissingArguments(t *testing.T) {
 	g := newNotesGateway(t)
 	if _, err := g.run(lead, "frobnicate"); err == nil || !strings.Contains(err.Error(), "unknown note subcommand") {

@@ -151,6 +151,26 @@ func TestSiteNote_TransitionsAreStrict(t *testing.T) {
 	}
 }
 
+// Confirming and retiring are acts of a person: with nobody named they are refused as the
+// caller's to fix, and nothing changes.
+func TestSiteNote_ConfirmAndRetireNeedANamedPerson(t *testing.T) {
+	ctx := context.Background()
+	s := siteNoteTestStore(t)
+	n := &SiteNote{SeriesID: "pbs_x", Text: "k", Source: NoteGateFlag, Status: NoteProposed, RunID: "plr_1", CreatedBy: "oncall@example.com"}
+	if err := s.Create(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Confirm(ctx, n.NoteID, ""); !errors.Is(err, ErrNoteInvalid) {
+		t.Errorf("confirm by nobody = %v, want ErrNoteInvalid", err)
+	}
+	if _, err := s.Retire(ctx, n.NoteID, "", "a reason"); !errors.Is(err, ErrNoteInvalid) {
+		t.Errorf("retire by nobody = %v, want ErrNoteInvalid", err)
+	}
+	if got, _ := s.Get(ctx, n.NoteID); got.Status != NoteProposed {
+		t.Errorf("status = %q after refused transitions, want proposed", got.Status)
+	}
+}
+
 // A proposal can be turned down without ever having been confirmed.
 func TestSiteNote_AProposalCanBeRetired(t *testing.T) {
 	ctx := context.Background()

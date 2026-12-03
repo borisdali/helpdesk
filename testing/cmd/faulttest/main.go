@@ -710,14 +710,8 @@ func runFaults(cfg *HarnessConfig) {
 					// declares preserve_sql has its end state checked here and the
 					// remediation hop failed when the fix did not hold or destroyed
 					// what a human said to protect.
-					if f.Remediation.PreserveSQL != "" {
-						if stateErr := remediator.checkChainState(faultCtx, f); stateErr != nil {
-							if failNewHop(hopAcc, remSeries, hopsBefore) {
-								fmt.Printf("  ⚠  STATE CHECK: %v — remediation hop %s counted as failed\n", stateErr, remSeries)
-							} else {
-								fmt.Printf("  ⚠  STATE CHECK: %v — but this run's chain never reached %s, so no hop to fail\n", stateErr, remSeries)
-							}
-						}
+					if msg := remediator.applyStateCheckToHop(faultCtx, f, hopAcc, hopsBefore); msg != "" {
+						fmt.Println(msg)
 					}
 				} else {
 					slog.Warn("fault stability: could not fetch incident narrative for hop certs", "run_id", resp.RunID, "err", err)
