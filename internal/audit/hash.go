@@ -49,6 +49,11 @@ func ComputeEventHash(event *Event) string {
 		// playbook version was live, and why: editing it afterwards must break the
 		// chain. Omitted when nil, so no existing event's hash changes.
 		PlaybookActivation *PlaybookActivation `json:"playbook_activation,omitempty"`
+		// SiteNoteChange is covered because a site note changes what a playbook says: who put
+		// the knowledge in, who confirmed it and which draft it shaped must not be editable
+		// afterwards. It holds a digest of the note's content, not the text, so a redaction
+		// does not break the chain. Omitted when nil, so no existing event's hash changes.
+		SiteNoteChange *SiteNoteChange `json:"site_note_change,omitempty"`
 	}{
 		EventID:     event.EventID,
 		Timestamp:   event.Timestamp.Format("2006-01-02T15:04:05.999999999Z07:00"),
@@ -68,6 +73,7 @@ func ComputeEventHash(event *Event) string {
 		RecoveryDecision:   event.RecoveryDecision,
 		RestoreDrill:       event.RestoreDrill,
 		PlaybookActivation: event.PlaybookActivation,
+		SiteNoteChange:     event.SiteNoteChange,
 	}
 
 	data, err := json.Marshal(hashInput)

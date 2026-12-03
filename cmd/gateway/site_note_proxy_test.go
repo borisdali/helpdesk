@@ -20,6 +20,7 @@ func TestProxy_SiteNotesForwardPathBodyQueryAndCaller(t *testing.T) {
 		{"get", "GET", "/api/v1/fleet/site-notes/note_ab12", "", "/v1/fleet/site-notes/note_ab12", ""},
 		{"confirm", "POST", "/api/v1/fleet/site-notes/note_ab12/confirm", "", "/v1/fleet/site-notes/note_ab12/confirm", ""},
 		{"retire", "POST", "/api/v1/fleet/site-notes/note_ab12/retire", `{"reason":"gone"}`, "/v1/fleet/site-notes/note_ab12/retire", ""},
+		{"redact", "POST", "/api/v1/fleet/site-notes/note_ab12/redact", `{"reason":"a password was pasted"}`, "/v1/fleet/site-notes/note_ab12/redact", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -53,6 +54,7 @@ func TestProxy_SiteNotesPassRefusalsThrough(t *testing.T) {
 		reply              string
 	}{
 		{"not the confirming role", "POST", "/api/v1/fleet/site-notes/note_1/confirm", http.StatusForbidden, "confirming a site note takes the dba_lead role"},
+		{"not the admin role", "POST", "/api/v1/fleet/site-notes/note_1/redact", http.StatusForbidden, "redacting a site note takes the admin role"},
 		{"already confirmed", "POST", "/api/v1/fleet/site-notes/note_1/confirm", http.StatusConflict, "site note: transition not allowed from its current status"},
 		{"no such note", "GET", "/api/v1/fleet/site-notes/note_nope", http.StatusNotFound, "site note not found"},
 		{"invalid", "POST", "/api/v1/fleet/site-notes", http.StatusBadRequest, "site note: text is required"},

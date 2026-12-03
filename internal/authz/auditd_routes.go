@@ -41,6 +41,7 @@ var DefaultAuditdPermissions = map[string]Permission{
 	"GET /v1/fleet/site-notes/{noteID}":          {AdminBypass: true},
 	"POST /v1/fleet/site-notes/{noteID}/confirm": {RequireRoles: []string{"dba_lead"}, AdminBypass: true},
 	"POST /v1/fleet/site-notes/{noteID}/retire":  {RequireRoles: []string{"dba_lead"}, AdminBypass: true},
+	"POST /v1/fleet/site-notes/{noteID}/redact":  {RequireRoles: []string{"admin"}, AdminBypass: true},
 	"POST /v1/fleet/site-notes/{noteID}/uses":    {AdminBypass: true},
 
 	// ── Service-only writes: machine-to-machine paths ─────────────────────────

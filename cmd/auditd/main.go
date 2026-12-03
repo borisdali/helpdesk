@@ -294,7 +294,7 @@ func main() {
 		slog.Error("failed to create site note store", "err", err)
 		os.Exit(1)
 	}
-	siteNoteSrv := &siteNoteServer{store: siteNoteStore, authorizer: authzr}
+	siteNoteSrv := &siteNoteServer{store: siteNoteStore, authorizer: authzr, auditStore: store, playbooks: playbookStore}
 
 	mux := http.NewServeMux()
 
@@ -393,6 +393,7 @@ func main() {
 	mux.HandleFunc("GET /v1/fleet/site-notes/{noteID}", auth("GET /v1/fleet/site-notes/{noteID}", siteNoteSrv.handleGet))
 	mux.HandleFunc("POST /v1/fleet/site-notes/{noteID}/confirm", auth("POST /v1/fleet/site-notes/{noteID}/confirm", siteNoteSrv.handleConfirm))
 	mux.HandleFunc("POST /v1/fleet/site-notes/{noteID}/retire", auth("POST /v1/fleet/site-notes/{noteID}/retire", siteNoteSrv.handleRetire))
+	mux.HandleFunc("POST /v1/fleet/site-notes/{noteID}/redact", auth("POST /v1/fleet/site-notes/{noteID}/redact", siteNoteSrv.handleRedact))
 	mux.HandleFunc("POST /v1/fleet/site-notes/{noteID}/uses", auth("POST /v1/fleet/site-notes/{noteID}/uses", siteNoteSrv.handleRecordUse))
 
 	// Playbook run step endpoints (agent_approve mode)

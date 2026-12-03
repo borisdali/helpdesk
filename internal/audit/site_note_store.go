@@ -74,7 +74,18 @@ type SiteNote struct {
 	RetiredBy     string    `json:"retired_by,omitempty"`
 	RetiredAt     time.Time `json:"retired_at,omitzero"`
 	RetiredReason string    `json:"retired_reason,omitempty"`
+	// RedactedAt is set when the note's text was removed (see Redact). The row, its status and
+	// its links stay; the words do not.
+	RedactedBy     string    `json:"redacted_by,omitempty"`
+	RedactedAt     time.Time `json:"redacted_at,omitzero"`
+	RedactedReason string    `json:"redacted_reason,omitempty"`
 }
+
+// Redacted reports whether the note's text has been removed.
+func (n *SiteNote) Redacted() bool { return !n.RedactedAt.IsZero() }
+
+// redactedText is what a redacted note's text becomes.
+const redactedText = "[redacted]"
 
 // Expired reports whether the note's validity window has closed at now. An expired
 // note is not incorporated into new versions; a version that already embeds it
@@ -130,7 +141,10 @@ func NewSiteNoteStore(db *rebindDB, isPostgres bool) (*SiteNoteStore, error) {
     review_by      TEXT NOT NULL DEFAULT '',
     retired_by     TEXT NOT NULL DEFAULT '',
     retired_at     TEXT NOT NULL DEFAULT '',
-    retired_reason TEXT NOT NULL DEFAULT ''
+    retired_reason TEXT NOT NULL DEFAULT '',
+    redacted_by     TEXT NOT NULL DEFAULT '',
+    redacted_at     TEXT NOT NULL DEFAULT '',
+    redacted_reason TEXT NOT NULL DEFAULT ''
 )`,
 		`CREATE INDEX IF NOT EXISTS idx_site_notes_series ON site_notes (series_id, status)`,
 		`CREATE TABLE IF NOT EXISTS site_note_uses (
@@ -142,6 +156,17 @@ func NewSiteNoteStore(db *rebindDB, isPostgres bool) (*SiteNoteStore, error) {
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			return nil, fmt.Errorf("create site notes schema: %w", err)
+		}
+	}
+	// A database created before redaction existed has the table without these columns, and
+	// CREATE TABLE IF NOT EXISTS leaves it as it was.
+	for _, col := range []string{"redacted_by", "redacted_at", "redacted_reason"} {
+		stmt := `ALTER TABLE site_notes ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`
+		if isPostgres {
+			stmt = `ALTER TABLE site_notes ADD COLUMN IF NOT EXISTS ` + col + ` TEXT NOT NULL DEFAULT ''`
+		}
+		if _, err := db.Exec(stmt); err != nil && !containsAny(err.Error(), "duplicate column", "already exists") {
+			return nil, fmt.Errorf("site notes migrate: %s: %w", stmt, err)
 		}
 	}
 	return s, nil
@@ -198,15 +223,17 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 }
 
 const siteNoteColumns = `note_id, series_id, text, applies_to, status, source, run_id, created_by, created_at,
-    confirmed_by, confirmed_at, valid_until, review_by, retired_by, retired_at, retired_reason`
+    confirmed_by, confirmed_at, valid_until, review_by, retired_by, retired_at, retired_reason,
+    redacted_by, redacted_at, redacted_reason`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanSiteNote(r rowScanner) (*SiteNote, error) {
 	var n SiteNote
-	var created, confirmed, validUntil, reviewBy, retired string
+	var created, confirmed, validUntil, reviewBy, retired, redacted string
 	if err := r.Scan(&n.NoteID, &n.SeriesID, &n.Text, &n.AppliesTo, &n.Status, &n.Source, &n.RunID, &n.CreatedBy, &created,
-		&n.ConfirmedBy, &confirmed, &validUntil, &reviewBy, &n.RetiredBy, &retired, &n.RetiredReason); err != nil {
+		&n.ConfirmedBy, &confirmed, &validUntil, &reviewBy, &n.RetiredBy, &retired, &n.RetiredReason,
+		&n.RedactedBy, &redacted, &n.RedactedReason); err != nil {
 		return nil, err
 	}
 	n.CreatedAt = parseNoteTime(created)
@@ -214,6 +241,7 @@ func scanSiteNote(r rowScanner) (*SiteNote, error) {
 	n.ValidUntil = parseNoteTime(validUntil)
 	n.ReviewBy = parseNoteTime(reviewBy)
 	n.RetiredAt = parseNoteTime(retired)
+	n.RedactedAt = parseNoteTime(redacted)
 	return &n, nil
 }
 
@@ -303,6 +331,59 @@ func (s *SiteNoteStore) Retire(ctx context.Context, id, by, reason string) (*Sit
 		return nil, fmt.Errorf("retire site note: %w", err)
 	}
 	return s.afterTransition(ctx, id, res)
+}
+
+// Redact removes a note's text and scope, the one way words leave the system. It is for
+// something that should never have been stored (a hostname, a credential, a name): free
+// text from people will have some. The row stays, with its status, its dates and its links
+// to the drafts built with it, and it is retired if it was not already, because a rule whose
+// words are gone cannot be put into a new version. It returns the note as it now is and the
+// digest of the content that was removed, which the audit event carries so the trail still
+// says which content went.
+//
+// Redaction does not reach into a version that already embeds the rule: that is a playbook,
+// and its text is a version's to replace.
+func (s *SiteNoteStore) Redact(ctx context.Context, id, by, reason string) (*SiteNote, string, error) {
+	reason = strings.TrimSpace(reason)
+	if by == "" {
+		return nil, "", invalidNote("redacting needs a named person")
+	}
+	if reason == "" {
+		return nil, "", invalidNote("a reason is required to redact a note (say why, not what: the reason is recorded in the clear)")
+	}
+	before, err := s.Get(ctx, id)
+	if err != nil {
+		return nil, "", err
+	}
+	if before.Redacted() {
+		return nil, "", ErrNoteState
+	}
+	digest := before.Digest()
+	now := fmtNoteTime(time.Now().UTC())
+	// The retire columns are filled only when this redaction is what retires the note.
+	res, err := s.db.ExecContext(ctx, rebind(s.isPostgres, `
+UPDATE site_notes SET
+    text = ?, applies_to = '',
+    retired_by     = CASE WHEN status = ? THEN retired_by ELSE ? END,
+    retired_at     = CASE WHEN status = ? THEN retired_at ELSE ? END,
+    retired_reason = CASE WHEN status = ? THEN retired_reason ELSE ? END,
+    status = ?,
+    redacted_by = ?, redacted_at = ?, redacted_reason = ?
+WHERE note_id = ? AND redacted_at = ''`),
+		redactedText,
+		NoteRetired, by,
+		NoteRetired, now,
+		NoteRetired, "text redacted: "+reason,
+		NoteRetired,
+		by, now, reason, id)
+	if err != nil {
+		return nil, "", fmt.Errorf("redact site note: %w", err)
+	}
+	after, err := s.afterTransition(ctx, id, res)
+	if err != nil {
+		return nil, "", err
+	}
+	return after, digest, nil
 }
 
 // afterTransition distinguishes "no such note" from "not in a state this applies

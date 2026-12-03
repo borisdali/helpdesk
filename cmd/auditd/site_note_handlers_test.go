@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -28,7 +29,36 @@ func noteServer(t *testing.T, enforcing bool) *siteNoteServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &siteNoteServer{store: ns, authorizer: authz.NewAuthorizer(authz.DefaultAuditdPermissions, enforcing)}
+	ps, err := audit.NewPlaybookStore(store.DB(), store.IsPostgres())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The series the notes in these tests name exist, so a note on them draws no warning.
+	for _, series := range []string{"pbs_connection_remediate", "pbs_connection_triage", "pbs_x", "pbs_other"} {
+		pb := &audit.Playbook{Name: series, SeriesID: series, Version: "1.0", Source: "system", IsSystem: true, IsActive: true,
+			ExecutionMode: "agent", ProblemClass: "test"}
+		if err := ps.Create(context.Background(), pb); err != nil {
+			t.Fatalf("seed %s: %v", series, err)
+		}
+	}
+	return &siteNoteServer{store: ns, authorizer: authz.NewAuthorizer(authz.DefaultAuditdPermissions, enforcing), auditStore: store, playbooks: ps}
+}
+
+// noteChanges reads the site_note events recorded so far, oldest first.
+func noteChanges(t *testing.T, s *siteNoteServer) []*audit.SiteNoteChange {
+	t.Helper()
+	evs, err := s.auditStore.Query(context.Background(), audit.QueryOptions{EventType: audit.EventTypeSiteNote, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []*audit.SiteNoteChange
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].SiteNoteChange == nil {
+			t.Fatalf("a site_note event without its payload: %+v", evs[i])
+		}
+		out = append(out, evs[i].SiteNoteChange)
+	}
+	return out
 }
 
 // who is a caller: the operator behind the gateway's service key, as in production.
@@ -39,6 +69,7 @@ func who(id string, roles ...string) identity.ResolvedPrincipal {
 var (
 	alice  = who("alice@example.com", "dba", "dba_lead") // may confirm
 	oncall = who("oncall@example.com", "sre", "oncall")  // may not
+	root   = who("root@example.com", "admin")            // may redact
 )
 
 func noteCall(t *testing.T, h http.HandlerFunc, method, target, body string, p identity.ResolvedPrincipal, pathValues ...string) *httptest.ResponseRecorder {
@@ -149,6 +180,182 @@ func TestSiteNoteHandlers_RetireTakesTheRoleAndAReason(t *testing.T) {
 	}
 }
 
+// A note on a series nothing belongs to is recorded, with a warning: knowledge can be written
+// ahead of a playbook, but a typo would otherwise record fine and reach nothing.
+func TestSiteNoteHandlers_WarnsOnASeriesThatDoesNotExist(t *testing.T) {
+	s := noteServer(t, true)
+	create := func(series string) (int, map[string]any) {
+		t.Helper()
+		w := noteCall(t, s.handleCreate, "POST", "/x", `{"series_id":"`+series+`","text":"a thing"}`, alice)
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return w.Code, out
+	}
+	warnings := func(out map[string]any) []string {
+		var ws []string
+		if raw, ok := out["warnings"].([]any); ok {
+			for _, w := range raw {
+				ws = append(ws, w.(string))
+			}
+		}
+		return ws
+	}
+
+	code, out := create("pbs_connection_remediate")
+	if code != http.StatusCreated || warnings(out) != nil || out["note_id"] == nil {
+		t.Errorf("a series that exists: %d %v, want a recorded note and no warnings key", code, out)
+	}
+
+	code, out = create("pbs_connection_remediat") // a typo
+	ws := warnings(out)
+	if code != http.StatusCreated || out["note_id"] == nil {
+		t.Fatalf("a warning must not stop the note being recorded: %d %v", code, out)
+	}
+	if len(ws) != 1 || !strings.Contains(ws[0], `no playbook series "pbs_connection_remediat" exists`) || !strings.Contains(ws[0], "Did you mean pbs_connection_remediate") {
+		t.Errorf("typo warning = %q, want it to name the series and suggest the close one", ws)
+	}
+
+	// A forgotten suffix finds every series the name is a prefix of.
+	_, out = create("pbs_connection")
+	if ws = warnings(out); len(ws) != 1 || !strings.Contains(ws[0], "pbs_connection_remediate") || !strings.Contains(ws[0], "pbs_connection_triage") {
+		t.Errorf("forgotten-suffix warning = %q, want both pbs_connection_ series suggested", ws)
+	}
+
+	// Nothing close: say it reaches nothing, and do not invent a suggestion.
+	_, out = create("zz_something_else_entirely")
+	if ws = warnings(out); len(ws) != 1 || strings.Contains(ws[0], "Did you mean") || !strings.Contains(ws[0], "reaches nothing") {
+		t.Errorf("no-match warning = %q, want a warning with no suggestion", ws)
+	}
+}
+
+// With no playbook store to ask, no warning is made up.
+func TestSiteNoteHandlers_NoPlaybookStoreMeansNoWarning(t *testing.T) {
+	s := noteServer(t, true)
+	s.playbooks = nil
+	w := noteCall(t, s.handleCreate, "POST", "/x", `{"series_id":"pbs_nonexistent","text":"a thing"}`, alice)
+	if w.Code != http.StatusCreated || strings.Contains(w.Body.String(), "warnings") {
+		t.Errorf("%d %s, want a recorded note and no warnings", w.Code, w.Body)
+	}
+}
+
+func TestClosestSeries(t *testing.T) {
+	names := []string{"pbs_connection_remediate", "pbs_connection_triage", "pbs_slow_query_triage", "pbs_vacuum_triage"}
+	cases := []struct {
+		series string
+		n      int
+		want   []string
+	}{
+		{"pbs_connection_remediat", 3, []string{"pbs_connection_remediate"}},
+		{"pbs_vaccum_triage", 3, []string{"pbs_vacuum_triage"}},
+		{"pbs_connection", 3, []string{"pbs_connection_triage", "pbs_connection_remediate"}}, // fewer characters to add comes first
+		{"pbs_connection", 1, []string{"pbs_connection_triage"}},                             // limited to the nearest
+		{"nothing_alike_at_all", 3, nil},
+		{"", 3, nil},
+	}
+	for _, c := range cases {
+		got := closestSeries(c.series, names, c.n)
+		if strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("closestSeries(%q, %d) = %v, want %v", c.series, c.n, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		a, b string
+		want int
+	}{{"", "", 0}, {"abc", "abc", 0}, {"abc", "abd", 1}, {"abc", "", 3}, {"kitten", "sitting", 3}, {"flaw", "lawn", 2}} {
+		if got := editDistance(c.a, c.b); got != c.want {
+			t.Errorf("editDistance(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+// Every change leaves a site_note event: who, what happened, the note's status after, and a
+// digest of the content: never the text, so a later redaction cannot break the chain.
+func TestSiteNoteHandlers_EveryChangeIsAuditedWithoutTheText(t *testing.T) {
+	s := noteServer(t, true)
+	created := decodeNote(t, noteCall(t, s.handleCreate, "POST", "/x", protectLoader, oncall))
+	noteCall(t, s.handleConfirm, "POST", "/x", "", alice, "noteID", created.NoteID)
+	noteCall(t, s.handleRecordUse, "POST", "/x", `{"playbook_id":"pb_draft1"}`, alice, "noteID", created.NoteID)
+	noteCall(t, s.handleRetire, "POST", "/x", `{"reason":"loader decommissioned"}`, alice, "noteID", created.NoteID)
+
+	got := noteChanges(t, s)
+	type want struct{ kind, status, by, reason, playbook string }
+	wants := []want{
+		{audit.NoteChangeRecorded, audit.NoteProposed, "oncall@example.com", "", ""},
+		{audit.NoteChangeConfirmed, audit.NoteConfirmed, "alice@example.com", "", ""},
+		{audit.NoteChangeUsed, audit.NoteConfirmed, "alice@example.com", "", "pb_draft1"},
+		{audit.NoteChangeRetired, audit.NoteRetired, "alice@example.com", "loader decommissioned", ""},
+	}
+	if len(got) != len(wants) {
+		t.Fatalf("%d site_note events, want %d: %+v", len(got), len(wants), got)
+	}
+	digest := audit.DigestSiteNoteContent(created.Text, created.AppliesTo)
+	for i, w := range wants {
+		c := got[i]
+		if c.Kind != w.kind || c.Status != w.status || c.By != w.by || c.Reason != w.reason || c.PlaybookID != w.playbook {
+			t.Errorf("event %d = %+v, want %+v", i, c, w)
+		}
+		if c.NoteID != created.NoteID || c.SeriesID != "pbs_connection_remediate" || c.Source != audit.NotePreRegistered {
+			t.Errorf("event %d identifies the wrong note: %+v", i, c)
+		}
+		if c.ContentDigest != digest {
+			t.Errorf("event %d digest = %q, want %q", i, c.ContentDigest, digest)
+		}
+	}
+	raw, _ := json.Marshal(got)
+	if strings.Contains(string(raw), "ldgr_sync") || strings.Contains(string(raw), "ledger-db") {
+		t.Errorf("the note's words are in the audit events: %s", raw)
+	}
+}
+
+// A refused or invalid request changes nothing and so records nothing.
+func TestSiteNoteHandlers_RefusalsLeaveNoEvent(t *testing.T) {
+	s := noteServer(t, true)
+	created := decodeNote(t, noteCall(t, s.handleCreate, "POST", "/x", protectLoader, oncall))
+	before := len(noteChanges(t, s))
+	noteCall(t, s.handleConfirm, "POST", "/x", "", oncall, "noteID", created.NoteID)               // 403
+	noteCall(t, s.handleRetire, "POST", "/x", `{}`, alice, "noteID", created.NoteID)               // 400
+	noteCall(t, s.handleCreate, "POST", "/x", `{"series_id":"pbs_x"}`, alice)                      // 400
+	noteCall(t, s.handleRecordUse, "POST", "/x", `{"playbook_id":"p"}`, alice, "noteID", "note_x") // 404
+	noteCall(t, s.handleRedact, "POST", "/x", `{"reason":"r"}`, alice, "noteID", created.NoteID)   // 403
+	if after := len(noteChanges(t, s)); after != before {
+		t.Errorf("%d event(s) recorded by refused requests", after-before)
+	}
+}
+
+func TestSiteNoteHandlers_RedactIsAdminOnlyAndKeepsTheDigest(t *testing.T) {
+	s := noteServer(t, true)
+	created := decodeNote(t, noteCall(t, s.handleCreate, "POST", "/x", protectLoader, alice))
+
+	if w := noteCall(t, s.handleRedact, "POST", "/x", `{"reason":"a password was pasted"}`, alice, "noteID", created.NoteID); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "admin") {
+		t.Errorf("redact by a dba_lead: %d %q, want 403 naming the admin role: it is not the confirming role's to do", w.Code, w.Body)
+	}
+	if w := noteCall(t, s.handleRedact, "POST", "/x", `{}`, root, "noteID", created.NoteID); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "reason") {
+		t.Errorf("redact without a reason: %d %q, want 400 naming the reason", w.Code, w.Body)
+	}
+	w := noteCall(t, s.handleRedact, "POST", "/x", `{"reason":"a password was pasted"}`, root, "noteID", created.NoteID)
+	if w.Code != http.StatusOK {
+		t.Fatalf("redact by an admin: %d %s", w.Code, w.Body)
+	}
+	n := decodeNote(t, w)
+	if n.Text != "[redacted]" || n.Status != audit.NoteRetired || n.RedactedBy != "root@example.com" || n.RedactedAt.IsZero() {
+		t.Errorf("after redact: %+v", n)
+	}
+	changes := noteChanges(t, s)
+	last := changes[len(changes)-1]
+	if last.Kind != audit.NoteChangeRedacted || last.Status != audit.NoteRetired || last.By != "root@example.com" ||
+		last.ContentDigest != audit.DigestSiteNoteContent(created.Text, created.AppliesTo) {
+		t.Errorf("redaction event = %+v, want one carrying the digest of the content that was removed", last)
+	}
+	if w := noteCall(t, s.handleRedact, "POST", "/x", `{"reason":"again"}`, root, "noteID", created.NoteID); w.Code != http.StatusConflict {
+		t.Errorf("redacting twice: %d, want 409", w.Code)
+	}
+	if w := noteCall(t, s.handleRedact, "POST", "/x", `{"reason":"r"}`, root, "noteID", "note_missing"); w.Code != http.StatusNotFound {
+		t.Errorf("redacting a missing note: %d, want 404", w.Code)
+	}
+}
+
 // The route table says the same as the handlers: confirm and retire take dba_lead,
 // writing and reading a note take any authenticated caller.
 func TestSiteNoteRoutes_AuthzTable(t *testing.T) {
@@ -160,6 +367,15 @@ func TestSiteNoteRoutes_AuthzTable(t *testing.T) {
 		if err := a.Authorize(route, alice); err != nil {
 			t.Errorf("%s: a dba_lead was refused: %v", route, err)
 		}
+	}
+	// Redacting is the admin's alone: a dba_lead may confirm what the system will do, not
+	// remove what it was told.
+	const redact = "POST /v1/fleet/site-notes/{noteID}/redact"
+	if err := a.Authorize(redact, alice); err == nil {
+		t.Errorf("%s: a dba_lead was allowed, want admin only", redact)
+	}
+	if err := a.Authorize(redact, root); err != nil {
+		t.Errorf("%s: an admin was refused: %v", redact, err)
 	}
 	for _, route := range []string{"POST /v1/fleet/site-notes", "GET /v1/fleet/site-notes", "GET /v1/fleet/site-notes/{noteID}"} {
 		if err := a.Authorize(route, oncall); err != nil {

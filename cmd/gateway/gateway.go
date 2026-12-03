@@ -509,6 +509,9 @@ func (g *Gateway) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/fleet/site-notes/{noteID}/retire", auth("POST /api/v1/fleet/site-notes/{noteID}/retire", func(w http.ResponseWriter, r *http.Request) {
 		g.proxyToAuditd(w, r, "/v1/fleet/site-notes/"+r.PathValue("noteID")+"/retire")
 	}))
+	mux.HandleFunc("POST /api/v1/fleet/site-notes/{noteID}/redact", auth("POST /api/v1/fleet/site-notes/{noteID}/redact", func(w http.ResponseWriter, r *http.Request) {
+		g.proxyToAuditd(w, r, "/v1/fleet/site-notes/"+r.PathValue("noteID")+"/redact")
+	}))
 
 	// Decision Hub — unified view and resolution across all decision types.
 	mux.HandleFunc("GET /api/v1/decisions", auth("GET /api/v1/decisions", g.handleGetDecisions))

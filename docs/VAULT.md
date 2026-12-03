@@ -1613,6 +1613,7 @@ faulttest vault note list [--series <series-id>] [--status proposed|confirmed|re
 faulttest vault note show <note-id>
 faulttest vault note confirm <note-id> --operator WHO
 faulttest vault note retire <note-id> --reason "..." --operator WHO
+faulttest vault note redact <note-id> --reason "..." --operator WHO
 ```
 
 The database cannot tell the agent that one of its idle sessions is the nightly ledger loader and holds staging state between batches. A person can. A **site note** is that knowledge, recorded by a named person so that it outlives the incident that surfaced it.
@@ -1629,7 +1630,16 @@ The database cannot tell the agent that one of its idle sessions is the nightly 
 **Two ways in, one mechanism**   
 `add` is the main path: knowledge written ahead of time, in daytime and reviewed. It is born `confirmed` when the author holds the `dba_lead` role (the role that may already override an approval to force) and `proposed` otherwise. `flag` is the small path for the middle of an incident: one line from the on-call ("this was the ETL, don't kill it"), linked to the run. A flag is always `proposed`, whoever raises it. Nothing changes until someone with `dba_lead` runs `confirm`, which is a separate act made later and on purpose. Writing a note needs `--operator` (or `HELPDESK_OPERATOR`): a note has a named author and the role check is made against that person.
 
-`confirm` and `retire` take `dba_lead`. `retire` needs a reason, which is kept. Retiring keeps the row.
+`confirm` and `retire` take `dba_lead`. `retire` needs a reason, which is kept.
+
+**A note on a series that does not exist is recorded, with a warning**   
+Knowledge can be written ahead of a playbook that does not exist yet, so a note on an unknown series is not refused. But a typo would otherwise record fine and reach nothing, so the service warns and names the closest series (`Did you mean pbs_connection_remediate?`). `list` marks a live note whose series has no playbook version at all with `NO SUCH SERIES`. If the versions cannot be read it says nothing, rather than accuse a series of having none. Which real series a note belongs on is still the author's call: a rule about what a fix should not do belongs on the remediation series, not the triage one.
+
+**Notes are never deleted**   
+Retiring keeps the row, and a version built with a note is linked to it, so "why does 1.8 say never to kill `ldgr_sync`" always has an answer. The one exception is `redact`, for something that should never have been stored: free text from people will sometimes hold a hostname, a credential or a name. It takes the **`admin`** role, not `dba_lead`, and needs a reason (say why, not what: the reason is recorded in the clear). It replaces the note's text and scope with `[redacted]`, keeps the row, its dates and its links, and retires the note if it was not already, since a rule with no words cannot go into a version. It does not reach into a playbook version that already carries the rule: that text is a new version's to replace.
+
+**Every change is in the audit trail**   
+Recording, confirming, retiring, redacting and building a draft with a note each write a `site_note` event to the audit trail, hash-chained like the rest: who, what happened, the note's status after, the run a gate flag was raised on, and the draft a note was used for. The event carries a **digest of the note's content, not the content**. If the chain held the text, a redaction would break chain verification. With a digest the trail still proves that a note with that content was confirmed by a named person, and a redaction event carries the digest of what was removed. A refused request changes nothing and records nothing.
 
 **`list` shows what needs a person and what a note has already done**   
 Proposals come first, then confirmed notes, then retired ones. For each note it shows the playbook versions it was built into. A note that has been retired or has expired is not removed from a version that already carries its rule: the rule stays until the next version replaces it. `list` therefore says so, on a line starting `STALE` or `EXPIRED`, when an active version still has the rule and it shows `REVIEW DUE` once a note is past its review date.

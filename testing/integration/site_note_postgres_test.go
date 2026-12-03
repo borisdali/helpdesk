@@ -98,3 +98,105 @@ func TestSiteNotes_Postgres(t *testing.T) {
 		t.Errorf("Uses = %d, err %v, want 2", len(uses), err)
 	}
 }
+
+// Redaction, the migration that adds its columns to a table created without them, and the
+// hash chain with site_note events in it, on Postgres. The redaction is one UPDATE whose CASE
+// expressions keep an earlier retirement and fill the retire columns only when the redaction
+// is what retires the note: parameter typing in CASE is the part only Postgres can get wrong.
+func TestSiteNotesRedactionAndAudit_Postgres(t *testing.T) {
+	dsn := postgresTestDSN(t)
+	store, err := audit.NewStore(audit.StoreConfig{DSN: dsn})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+	if _, err := audit.NewSiteNoteStore(store.DB(), store.IsPostgres()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	// A database from before redaction existed: take the columns away, then open the store.
+	for _, col := range []string{"redacted_by", "redacted_at", "redacted_reason"} {
+		if _, err := store.DB().ExecContext(ctx, `ALTER TABLE site_notes DROP COLUMN IF EXISTS `+col); err != nil {
+			t.Fatalf("drop %s: %v", col, err)
+		}
+	}
+	notes, err := audit.NewSiteNoteStore(store.DB(), store.IsPostgres())
+	if err != nil {
+		t.Fatalf("migrating a table without the redaction columns: %v", err)
+	}
+	if _, err := audit.NewSiteNoteStore(store.DB(), store.IsPostgres()); err != nil {
+		t.Fatalf("migrating twice: %v", err)
+	}
+
+	series := "pbs_pg_redact_" + time.Now().Format("150405.000000")
+	live := &audit.SiteNote{SeriesID: series, Text: "connect with postgres://svc:hunter2@ledger-db", AppliesTo: "ledger-db",
+		Source: audit.NotePreRegistered, Status: audit.NoteConfirmed, CreatedBy: "alice@example.com"}
+	already := &audit.SiteNote{SeriesID: series, Text: "retired first", Source: audit.NotePreRegistered, Status: audit.NoteConfirmed, CreatedBy: "alice@example.com"}
+	for _, n := range []*audit.SiteNote{live, already} {
+		if err := notes.Create(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := notes.Retire(ctx, already.NoteID, "bob@example.com", "loader decommissioned"); err != nil {
+		t.Fatal(err)
+	}
+	liveDigest := live.Digest()
+
+	// A confirmed note: the redaction retires it and says why.
+	got, digest, err := notes.Redact(ctx, live.NoteID, "root@example.com", "a password was pasted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest != liveDigest || got.Text != "[redacted]" || got.AppliesTo != "" || got.Status != audit.NoteRetired || !got.Redacted() ||
+		got.RetiredBy != "root@example.com" || got.RetiredReason != "text redacted: a password was pasted" {
+		t.Errorf("redacting a confirmed note: digest %q, %+v", digest, got)
+	}
+	// A note already retired keeps who retired it and why.
+	got, _, err = notes.Redact(ctx, already.NoteID, "root@example.com", "oops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RetiredBy != "bob@example.com" || got.RetiredReason != "loader decommissioned" || got.RedactedBy != "root@example.com" {
+		t.Errorf("redacting a retired note rewrote its retirement: %+v", got)
+	}
+	if _, _, err := notes.Redact(ctx, live.NoteID, "root@example.com", "again"); !errors.Is(err, audit.ErrNoteState) {
+		t.Errorf("redacting twice = %v, want ErrNoteState", err)
+	}
+	if el, err := notes.Eligible(ctx, series, time.Now().UTC()); err != nil || len(el) != 0 {
+		t.Errorf("Eligible after redaction = %v, err %v, want none", el, err)
+	}
+
+	// The chain, with site_note events recorded around a redaction, still verifies, and the
+	// text is nowhere in it.
+	for _, e := range []*audit.Event{
+		audit.NewSiteNoteEvent(audit.SiteNoteChange{Kind: audit.NoteChangeRecorded, NoteID: live.NoteID, SeriesID: series, Status: audit.NoteConfirmed,
+			Source: audit.NotePreRegistered, ContentDigest: liveDigest, By: "alice@example.com"}),
+		audit.NewSiteNoteEvent(audit.SiteNoteChange{Kind: audit.NoteChangeRedacted, NoteID: live.NoteID, SeriesID: series, Status: audit.NoteRetired,
+			ContentDigest: digest, By: "root@example.com", Reason: "a password was pasted"}),
+	} {
+		if err := store.Record(ctx, e); err != nil {
+			t.Fatalf("Record %s: %v", e.SiteNoteChange.Kind, err)
+		}
+	}
+	if st, err := store.VerifyIntegrity(ctx); err != nil || !st.Valid {
+		t.Errorf("chain with site_note events on Postgres: %+v (%v)", st, err)
+	}
+	evs, err := store.Query(ctx, audit.QueryOptions{EventType: audit.EventTypeSiteNote, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, ev := range evs {
+		if ev.SiteNoteChange != nil && ev.SiteNoteChange.SeriesID == series {
+			found++
+			if ev.SiteNoteChange.ContentDigest != liveDigest {
+				t.Errorf("event digest = %q, want %q", ev.SiteNoteChange.ContentDigest, liveDigest)
+			}
+		}
+	}
+	if found != 2 {
+		t.Errorf("read back %d site_note events for the series, want 2", found)
+	}
+}

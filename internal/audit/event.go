@@ -507,6 +507,7 @@ type Event struct {
 	RecoveryDecision       *RecoveryDecision       `json:"recovery_decision,omitempty"`
 	RestoreDrill           *DrillRecord            `json:"restore_drill,omitempty"`
 	PlaybookActivation     *PlaybookActivation     `json:"playbook_activation,omitempty"`
+	SiteNoteChange         *SiteNoteChange         `json:"site_note_change,omitempty"`
 }
 
 // MarshalJSON returns the JSON encoding of the event.

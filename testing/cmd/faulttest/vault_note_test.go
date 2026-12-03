@@ -26,9 +26,12 @@ type notesGateway struct {
 	versions  map[string][]playbookRef // by series
 	runs      map[string]string        // run ID -> series
 	detailBad bool                     // GET one note fails
-	requests  []string                 // "METHOD path?query"
-	bodies    []string
-	users     []string
+	// versionsBad makes the playbook versions lookup fail, as opposed to finding none.
+	versionsBad    bool
+	createWarnings []string // what a create says besides recording the note
+	requests       []string // "METHOD path?query"
+	bodies         []string
+	users          []string
 }
 
 func newNotesGateway(t *testing.T) *notesGateway {
@@ -46,6 +49,7 @@ func newNotesGateway(t *testing.T) *notesGateway {
 	mux.HandleFunc("GET /api/v1/fleet/site-notes/{id}", g.get)
 	mux.HandleFunc("POST /api/v1/fleet/site-notes/{id}/confirm", g.confirm)
 	mux.HandleFunc("POST /api/v1/fleet/site-notes/{id}/retire", g.retire)
+	mux.HandleFunc("POST /api/v1/fleet/site-notes/{id}/redact", g.redact)
 	mux.HandleFunc("GET /api/v1/fleet/playbook-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		series, ok := g.runs[r.PathValue("id")]
 		if !ok {
@@ -55,6 +59,10 @@ func newNotesGateway(t *testing.T) *notesGateway {
 		g.reply(w, http.StatusOK, map[string]string{"series_id": series})
 	})
 	mux.HandleFunc("GET /api/v1/fleet/playbooks", func(w http.ResponseWriter, r *http.Request) {
+		if g.versionsBad {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
 		g.reply(w, http.StatusOK, map[string]any{"playbooks": g.versions[r.URL.Query().Get("series_id")]})
 	})
 	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -121,7 +129,10 @@ func (g *notesGateway) create(w http.ResponseWriter, r *http.Request) {
 		n.ReviewBy, _ = time.Parse("2006-01-02", req.ReviewBy)
 	}
 	g.notes = append(g.notes, n)
-	g.reply(w, http.StatusCreated, n)
+	g.reply(w, http.StatusCreated, struct {
+		audit.SiteNote
+		Warnings []string `json:"warnings,omitempty"`
+	}{n, g.createWarnings})
 }
 
 func (g *notesGateway) list(w http.ResponseWriter, r *http.Request) {
@@ -185,6 +196,22 @@ func (g *notesGateway) retire(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (g *notesGateway) redact(w http.ResponseWriter, r *http.Request) {
+	n := g.find(r.PathValue("id"))
+	var body struct{ Reason string }
+	json.NewDecoder(r.Body).Decode(&body) //nolint:errcheck
+	switch {
+	case r.Header.Get("X-User") != "root@example.com":
+		http.Error(w, "redacting a site note takes the admin role", http.StatusForbidden)
+	case n == nil:
+		http.Error(w, "site note not found", http.StatusNotFound)
+	default:
+		n.Text, n.AppliesTo, n.Status = "[redacted]", "", audit.NoteRetired
+		n.RedactedBy, n.RedactedReason, n.RedactedAt = r.Header.Get("X-User"), body.Reason, time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC)
+		g.reply(w, http.StatusOK, n)
+	}
+}
+
 // run is runNoteCommand against the fake, as operator.
 func (g *notesGateway) run(operator, sub string, args ...string) (string, error) {
 	g.t.Helper()
@@ -244,6 +271,34 @@ func TestNoteAdd_BornConfirmedForADBALead(t *testing.T) {
 	}
 }
 
+// What the service says about a note besides recording it reaches the person, and the note is
+// recorded all the same.
+func TestNoteAddAndFlag_PrintTheServicesWarnings(t *testing.T) {
+	g := newNotesGateway(t)
+	g.createWarnings = []string{`no playbook series "pbs_connection_remediat" exists, so this note reaches nothing until one does. Did you mean pbs_connection_remediate?`}
+	g.runs["plr_abc"] = "pbs_connection_remediat"
+
+	out := g.must(lead, "add", "pbs_connection_remediat", "a thing")
+	for _, want := range []string{"Recorded note_0001", `Warning: no playbook series "pbs_connection_remediat" exists`, "Did you mean pbs_connection_remediate?"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("add output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "?.") {
+		t.Errorf("a warning ending in ? gained a full stop:\n%s", out)
+	}
+	out = g.must(other, "flag", "plr_abc", "a flagged thing")
+	if !strings.Contains(out, "Warning: no playbook series") {
+		t.Errorf("flag output has no warning:\n%s", out)
+	}
+
+	// With nothing to say, nothing is printed.
+	g.createWarnings = nil
+	if out = g.must(lead, "add", "pbs_x", "fine"); strings.Contains(out, "Warning") {
+		t.Errorf("a warning was printed for a clean add:\n%s", out)
+	}
+}
+
 func TestNoteAdd_ProposedForAnyoneElseAndSaysWhatNext(t *testing.T) {
 	g := newNotesGateway(t)
 	out, err := g.run(other, "add", "pbs_x", "a thing")
@@ -275,6 +330,8 @@ func TestNoteWrites_RefusedBeforeAnythingIsSent(t *testing.T) {
 		{"confirm without an operator", "", "confirm", []string{"note_1"}, "--operator"},
 		{"retire without a reason", lead, "retire", []string{"note_1"}, "--reason"},
 		{"retire without an operator", "", "retire", []string{"note_1", "--reason", "x"}, "--operator"},
+		{"redact without a reason", "root@example.com", "redact", []string{"note_1"}, "--reason"},
+		{"redact without an operator", "", "redact", []string{"note_1", "--reason", "x"}, "--operator"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -378,6 +435,36 @@ func TestNoteRetire_SaysWhatItDoesNotUndo(t *testing.T) {
 	}
 }
 
+func TestNoteRedact_AdminOnlyAndSaysWhatItLeavesBehind(t *testing.T) {
+	g := newNotesGateway(t)
+	g.must(lead, "add", "pbs_x", "connect with postgres://svc:hunter2@ledger-db")
+	g.uses["note_0001"] = []audit.SiteNoteUse{{NoteID: "note_0001", PlaybookID: "pb_one"}}
+
+	if _, err := g.run(lead, "redact", "note_0001", "--reason", "a password was pasted"); err == nil || !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), "admin") {
+		t.Errorf("redact by a dba_lead = %v, want the gateway's 403 naming the admin role", err)
+	}
+	out, err := g.run("root@example.com", "redact", "note_0001", "--reason", "a password was pasted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Redacted note_0001: its text is gone, and the note is retired", "digest of the content that was removed", "still carries the rule"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "hunter2") {
+		t.Errorf("the redacted text was echoed:\n%s", out)
+	}
+
+	shown, err := g.run("", "show", "note_0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(shown, "text redacted by root@example.com on 2026-12-11: a password was pasted") || strings.Contains(shown, "hunter2") {
+		t.Errorf("show of a redacted note:\n%s", shown)
+	}
+}
+
 // What `list` shows: proposals first, the versions each note is built into, and the stale
 // debt (a note that is gone but whose rule an active version still carries).
 func TestNoteList_ProposalsFirstAndStaleDebtVisible(t *testing.T) {
@@ -431,6 +518,32 @@ func TestNoteList_ExpiredNoteStillInAnActiveVersion(t *testing.T) {
 	}
 }
 
+// A note whose series has no playbook version reaches nothing, and `list` says so. A series
+// whose versions could not be read is not accused of having none, and a retired note is not
+// called a problem.
+func TestNoteList_FlagsANoteOnASeriesWithNoVersions(t *testing.T) {
+	g := newNotesGateway(t)
+	g.versions["pbs_real"] = []playbookRef{{PlaybookID: "pb_1", SeriesID: "pbs_real", Version: "1.0", IsActive: true}}
+	g.must(lead, "add", "pbs_real", "on a real series")
+	g.must(lead, "add", "pbs_typo", "on a series that is not there")
+	g.must(lead, "add", "pbs_gone", "retired before it mattered")
+	g.must(lead, "retire", "note_0003", "--reason", "wrong series")
+
+	out := g.must("", "list")
+	if got := strings.Count(out, "NO SUCH SERIES"); got != 1 {
+		t.Errorf("%d NO SUCH SERIES line(s), want 1 (only the live note on the missing series):\n%s", got, out)
+	}
+	if !strings.Contains(out, "NO SUCH SERIES: no playbook version belongs to pbs_typo, so this note reaches nothing") {
+		t.Errorf("the line does not name the series:\n%s", out)
+	}
+
+	g.versionsBad = true
+	out = g.must("", "list")
+	if strings.Contains(out, "NO SUCH SERIES") {
+		t.Errorf("a series whose versions could not be read was reported as missing:\n%s", out)
+	}
+}
+
 func TestNoteList_FiltersAndRefusesAnUnknownStatus(t *testing.T) {
 	g := newNotesGateway(t)
 	g.must(lead, "add", "pbs_a", "one")
@@ -444,7 +557,7 @@ func TestNoteList_FiltersAndRefusesAnUnknownStatus(t *testing.T) {
 	if !strings.Contains(g.requests[0], "series_id=pbs_b") || !strings.Contains(g.requests[0], "status=proposed") {
 		t.Errorf("request = %q, want both filters sent", g.requests[0])
 	}
-	if strings.Contains(out, "one") || !strings.Contains(out, "two") {
+	if strings.Contains(out, "note_0001") || !strings.Contains(out, "note_0002") {
 		t.Errorf("filtered output:\n%s", out)
 	}
 	if _, err := g.run("", "list", "--status", "bogus"); err == nil || !strings.Contains(err.Error(), "proposed, confirmed, retired") {
@@ -526,6 +639,8 @@ func TestNoteWarnings_Rules(t *testing.T) {
 		{"past review", noteRow{Note: audit.SiteNote{Status: audit.NoteConfirmed, ReviewBy: past}}, []string{"REVIEW DUE"}},
 		{"a retired note is not due for review", noteRow{Note: audit.SiteNote{Status: audit.NoteRetired, ReviewBy: past}}, nil},
 		{"uses unreadable", noteRow{Note: audit.SiteNote{Status: audit.NoteConfirmed}, UsesErr: true}, []string{"could not read"}},
+		{"series missing", noteRow{Note: audit.SiteNote{Status: audit.NoteProposed, SeriesID: "pbs_typo"}, NoSeries: true}, []string{"NO SUCH SERIES"}},
+		{"series missing but the note is retired", noteRow{Note: audit.SiteNote{Status: audit.NoteRetired, SeriesID: "pbs_typo"}, NoSeries: true}, nil},
 	}
 	for _, c := range cases {
 		got := noteWarnings(c.row, now)
