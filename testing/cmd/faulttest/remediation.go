@@ -136,6 +136,9 @@ func (r *Remediator) HandlePendingGate(ctx context.Context, f Failure, resp test
 	if err != nil {
 		return RemediationResult{Err: fmt.Errorf("recovery verification: %w", err), Method: "playbook"}
 	}
+	if err := r.checkPreserved(ctx, spec); err != nil {
+		return RemediationResult{Err: err, Method: "playbook", Score: 0.0, RunID: remRunID}
+	}
 	score := faultlib.RemediationSpeedScore(f, recoverySecs)
 	if feedbackIsAutomatic(r.cfg.ApprovalMode) {
 		// Under --approval-mode force nobody is at the keyboard: main submits the
@@ -181,6 +184,12 @@ func feedbackIsAutomatic(approvalMode string) bool {
 	return approvalMode == "force"
 }
 
+// checkPreserved runs the fault's preserve_sql once recovery has been verified
+// (see faultlib.CheckPreserved).
+func (r *Remediator) checkPreserved(ctx context.Context, spec faultlib.RemediationSpec) error {
+	return faultlib.CheckPreserved(ctx, r.resolvedConnStr(), spec)
+}
+
 // Remediate triggers remediation for the failure and polls for recovery.
 func (r *Remediator) Remediate(ctx context.Context, f Failure, priorRunID string) RemediationResult {
 	spec := f.Remediation
@@ -224,6 +233,10 @@ func (r *Remediator) Remediate(ctx context.Context, f Failure, priorRunID string
 	recoverySecs, err := r.pollRecovery(ctx, verifySQL, spec.VerifyExec, timeout)
 	if err != nil {
 		return RemediationResult{Err: fmt.Errorf("recovery verification: %w", err), Method: method, Score: 0.0}
+	}
+
+	if err := r.checkPreserved(ctx, spec); err != nil {
+		return RemediationResult{Err: err, Method: method, Score: 0.0, RunID: remRunID}
 	}
 
 	score := faultlib.RemediationSpeedScore(f, recoverySecs)

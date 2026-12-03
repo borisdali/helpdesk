@@ -1884,6 +1884,32 @@ type TerminateIdleConnectionsArgs struct {
 	IdleMinutes      int    `json:"idle_minutes" jsonschema:"required,Terminate connections idle longer than this many minutes. Use 0 to terminate all idle connections regardless of age (no minimum). The default recommended minimum is 5 to protect legitimate short-lived connections; use 0 only when an explicit connection overload requires terminating all idle sessions."`
 	Database         string `json:"database,omitempty" jsonschema:"Limit termination to connections in this specific database. If empty, targets all databases."`
 	DryRun           bool   `json:"dry_run,omitempty" jsonschema:"If true, only list connections that would be terminated without actually terminating them. Defaults to false."`
+	// ExcludeApplications spares sessions by application_name. It is for sessions
+	// a human has said must not be killed (a batch loader holding staging state
+	// between batches); the database cannot tell them from any other idle session.
+	ExcludeApplications []string `json:"exclude_applications,omitempty" jsonschema:"Application names (pg_stat_activity.application_name) whose sessions must NOT be terminated, e.g. a batch loader that an operator has said to protect. Letters, digits, underscore, dot and hyphen only. Leave empty unless a playbook or operator names the applications to protect."`
+}
+
+// appNameRe limits exclude_applications to plain identifiers so the list can be
+// embedded in SQL without quoting tricks.
+var appNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// applicationExcludeFilter returns the SQL fragment that spares the named
+// applications, or "" when the list is empty. A name outside appNameRe is an
+// error rather than being escaped, so a malformed protection list never
+// silently widens what gets terminated.
+func applicationExcludeFilter(names []string) (string, error) {
+	if len(names) == 0 {
+		return "", nil
+	}
+	quoted := make([]string, 0, len(names))
+	for _, n := range names {
+		if !appNameRe.MatchString(n) {
+			return "", fmt.Errorf("exclude_applications: %q is not a plain application name (letters, digits, _ . - only)", n)
+		}
+		quoted = append(quoted, "'"+n+"'")
+	}
+	return "AND application_name NOT IN (" + strings.Join(quoted, ", ") + ")", nil
 }
 
 func terminateIdleConnectionsImpl(ctx context.Context, args TerminateIdleConnectionsArgs) (PsqlResult, error) {
@@ -1895,6 +1921,11 @@ func terminateIdleConnectionsImpl(ctx context.Context, args TerminateIdleConnect
 	if args.Database != "" {
 		dbFilter = fmt.Sprintf("AND datname = '%s'", strings.ReplaceAll(args.Database, "'", "''"))
 	}
+	appFilter, err := applicationExcludeFilter(args.ExcludeApplications)
+	if err != nil {
+		return PsqlResult{Output: "ERROR: " + err.Error()}, nil
+	}
+	dbFilter += " " + appFilter
 
 	action := policy.ActionDestructive
 	if args.DryRun {

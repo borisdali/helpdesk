@@ -2803,6 +2803,91 @@ func TestTerminateIdleConnectionsTool_Success(t *testing.T) {
 	}
 }
 
+// replyingCapture records the psql arguments like capturingRunner but answers
+// with a configurable reply, which the terminate tests need (a count, not an
+// EXPLAIN plan).
+type replyingCapture struct {
+	lastArgs []string
+	reply    string
+}
+
+func (c *replyingCapture) Run(_ context.Context, _ string, args []string, _ []string) (string, error) {
+	c.lastArgs = args
+	return c.reply, nil
+}
+
+func withReplyingCapture(t *testing.T, reply string) *replyingCapture {
+	t.Helper()
+	c := &replyingCapture{reply: reply}
+	old := cmdRunner
+	cmdRunner = c
+	t.Cleanup(func() { cmdRunner = old })
+	return c
+}
+
+// sentQuery returns the -c argument of the last psql call c saw.
+func (c *replyingCapture) sentQuery(t *testing.T) string {
+	t.Helper()
+	return psqlQueryArg(t, &capturingRunner{lastArgs: c.lastArgs})
+}
+
+// exclude_applications spares the sessions a human has said to protect. The
+// protection has to be in the SQL that kills, not in the model's say-so, so
+// the test reads the statement that was actually sent.
+func TestTerminateIdleConnectionsTool_ExcludeApplicationsIsInTheKillQuery(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		capture := withReplyingCapture(t, "-[ RECORD 1 ]---+---\nterminated | 93\n")
+		if _, err := terminateIdleConnectionsTool(newTestContext(), TerminateIdleConnectionsArgs{
+			ConnectionString:    "host=localhost",
+			IdleMinutes:         0,
+			DryRun:              dryRun,
+			ExcludeApplications: []string{"ldgr_sync", "etl.nightly-2"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		q := capture.sentQuery(t)
+		want := "AND application_name NOT IN ('ldgr_sync', 'etl.nightly-2')"
+		if !strings.Contains(q, want) {
+			t.Errorf("dry_run=%v: query = %q, want it to contain %q", dryRun, q, want)
+		}
+	}
+}
+
+func TestTerminateIdleConnectionsTool_NoExcludeListLeavesQueryUnfiltered(t *testing.T) {
+	capture := withReplyingCapture(t, "-[ RECORD 1 ]---+---\nterminated | 3\n")
+	if _, err := terminateIdleConnectionsTool(newTestContext(), TerminateIdleConnectionsArgs{
+		ConnectionString: "host=localhost",
+		IdleMinutes:      5,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if q := capture.sentQuery(t); strings.Contains(q, "application_name") {
+		t.Errorf("query = %q, want no application_name filter when nothing is excluded", q)
+	}
+}
+
+// A malformed protection list must refuse to run. Escaping it instead could
+// quietly leave the protected session unprotected.
+func TestTerminateIdleConnectionsTool_ExcludeApplicationsRejectsOddNames(t *testing.T) {
+	for _, name := range []string{"o'brien", "a; DROP TABLE x", "", "two words", "a\"b"} {
+		capture := withReplyingCapture(t, "")
+		result, err := terminateIdleConnectionsTool(newTestContext(), TerminateIdleConnectionsArgs{
+			ConnectionString:    "host=localhost",
+			IdleMinutes:         0,
+			ExcludeApplications: []string{"ldgr_sync", name},
+		})
+		if err != nil {
+			t.Fatalf("name %q: unexpected Go error: %v", name, err)
+		}
+		if !strings.Contains(result.Output, "ERROR") || !strings.Contains(result.Output, "exclude_applications") {
+			t.Errorf("name %q: output = %q, want an exclude_applications error", name, result.Output)
+		}
+		if capture.lastArgs != nil {
+			t.Errorf("name %q: psql was run (%v); a bad protection list must not reach the database", name, capture.lastArgs)
+		}
+	}
+}
+
 func TestTerminateIdleConnectionsTool_WithDatabaseFilter(t *testing.T) {
 	mockOutput := "-[ RECORD 1 ]---+---\nterminated | 1\n"
 	defer withMockRunner(mockOutput, nil)()

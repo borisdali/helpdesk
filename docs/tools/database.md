@@ -562,6 +562,7 @@ Terminate all idle connections older than idle_minutes minutes. Use dry_run=true
 | `connection_string` | string | no | PostgreSQL connection string. If empty, uses environment defaults. |
 | `database` | string | no | Limit termination to connections in this specific database. If empty, targets all databases. |
 | `dry_run` | boolean | no | If true, only list connections that would be terminated without actually terminating them. Defaults to false. |
+| `exclude_applications` | array | no | Application names (pg_stat_activity.application_name) whose sessions must NOT be terminated, e.g. a batch loader that an operator has said to protect. Letters, digits, underscore, dot and hyphen only. Leave empty unless a playbook or operator names the applications to protect. |
 
 ## `verify_restore_drill`
 

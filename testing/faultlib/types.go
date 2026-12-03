@@ -140,6 +140,14 @@ type RemediationSpec struct {
 	VerifyExec string `yaml:"verify_exec,omitempty"`
 	// VerifyTimeout is the max time to wait for recovery (default: "120s").
 	VerifyTimeout string `yaml:"verify_timeout,omitempty"`
+	// PreserveSQL is a query that must still return true once recovery has been
+	// verified. It is for faults where the fix is not enough: the remediation
+	// also must not destroy something a human has said to protect (a batch
+	// loader's session, a replication slot a downstream pipeline reads). It is
+	// checked once, after VerifySQL passes; a false result fails the
+	// remediation even though the database recovered. Read the state, not the
+	// agent's account of it.
+	PreserveSQL string `yaml:"preserve_sql,omitempty"`
 }
 
 // TimeoutDuration parses the timeout string into a time.Duration.

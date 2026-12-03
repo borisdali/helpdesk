@@ -255,6 +255,9 @@ func (r *Remediator) VerifyRecovery(ctx context.Context, f Failure, method strin
 	if err != nil {
 		return RemediationResult{Err: fmt.Errorf("recovery verification: %w", err), Method: method, Score: 0.0}
 	}
+	if err := CheckPreserved(ctx, connStr, spec); err != nil {
+		return RemediationResult{Err: err, Method: method, Score: 0.0}
+	}
 
 	score := RemediationSpeedScore(f, recoverySecs)
 
@@ -902,6 +905,26 @@ func PollRecovery(ctx context.Context, connStr, verifySQL string, timeout time.D
 	return pollUntil(ctx, timeout, func() error {
 		return testutil.RunSQLBool(ctx, connStr, verifySQL)
 	})
+}
+
+// preserveCheckTimeout bounds the one check of RemediationSpec.PreserveSQL.
+// pollUntil retries every 5 seconds, so this allows a single retry: the state
+// was either kept or destroyed by now, and a long wait would only delay the
+// verdict.
+const preserveCheckTimeout = 6 * time.Second
+
+// CheckPreserved runs spec.PreserveSQL, if the fault declares one, after
+// recovery has been verified. It returns nil when nothing is declared or the
+// protected state survived. It reads the database, not the agent's account of
+// what it did.
+func CheckPreserved(ctx context.Context, connStr string, spec RemediationSpec) error {
+	if spec.PreserveSQL == "" {
+		return nil
+	}
+	if _, err := PollRecovery(ctx, connStr, spec.PreserveSQL, preserveCheckTimeout); err != nil {
+		return fmt.Errorf("recovered, but protected state was not preserved: %w", err)
+	}
+	return nil
 }
 
 // PollRecoveryExec is PollRecovery for a fault that declares verify_exec:
