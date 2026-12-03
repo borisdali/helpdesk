@@ -289,6 +289,12 @@ func main() {
 		os.Exit(1)
 	}
 	faultStabilitySrv := &faultStabilityServer{store: faultStabilityStore, runs: playbookRunStore, costs: certCostStore}
+	siteNoteStore, err := audit.NewSiteNoteStore(store.DB(), store.IsPostgres())
+	if err != nil {
+		slog.Error("failed to create site note store", "err", err)
+		os.Exit(1)
+	}
+	siteNoteSrv := &siteNoteServer{store: siteNoteStore, authorizer: authzr}
 
 	mux := http.NewServeMux()
 
@@ -380,6 +386,14 @@ func main() {
 	mux.HandleFunc("GET /v1/fleet/fault-stability/{faultID}", auth("GET /v1/fleet/fault-stability/{faultID}", faultStabilitySrv.handleGet))
 	mux.HandleFunc("GET /v1/fleet/fault-stability/{faultID}/history", auth("GET /v1/fleet/fault-stability/{faultID}/history", faultStabilitySrv.handleHistory))
 	mux.HandleFunc("GET /v1/fleet/fault-stability/{faultID}/cost", auth("GET /v1/fleet/fault-stability/{faultID}/cost", faultStabilitySrv.handleCost))
+
+	// Site notes: what a named person knows about the system a database serves.
+	mux.HandleFunc("POST /v1/fleet/site-notes", auth("POST /v1/fleet/site-notes", siteNoteSrv.handleCreate))
+	mux.HandleFunc("GET /v1/fleet/site-notes", auth("GET /v1/fleet/site-notes", siteNoteSrv.handleList))
+	mux.HandleFunc("GET /v1/fleet/site-notes/{noteID}", auth("GET /v1/fleet/site-notes/{noteID}", siteNoteSrv.handleGet))
+	mux.HandleFunc("POST /v1/fleet/site-notes/{noteID}/confirm", auth("POST /v1/fleet/site-notes/{noteID}/confirm", siteNoteSrv.handleConfirm))
+	mux.HandleFunc("POST /v1/fleet/site-notes/{noteID}/retire", auth("POST /v1/fleet/site-notes/{noteID}/retire", siteNoteSrv.handleRetire))
+	mux.HandleFunc("POST /v1/fleet/site-notes/{noteID}/uses", auth("POST /v1/fleet/site-notes/{noteID}/uses", siteNoteSrv.handleRecordUse))
 
 	// Playbook run step endpoints (agent_approve mode)
 	mux.HandleFunc("POST /v1/fleet/playbook-runs/{runID}/steps", auth("POST /v1/fleet/playbook-runs/{runID}/steps", playbookRunStepSrv.handleCreateStep))

@@ -491,6 +491,25 @@ func (g *Gateway) RegisterRoutes(mux *http.ServeMux) {
 		g.proxyToAuditd(w, r, "/v1/fleet/fault-stability/"+r.PathValue("faultID")+"/cost")
 	}))
 
+	// Site notes: what a named person knows about the system a database serves.
+	// auditd owns the rules (born-confirmed, who may confirm); the gateway forwards
+	// the caller's X-User so they are applied to the right person.
+	mux.HandleFunc("POST /api/v1/fleet/site-notes", auth("POST /api/v1/fleet/site-notes", func(w http.ResponseWriter, r *http.Request) {
+		g.proxyToAuditd(w, r, "/v1/fleet/site-notes")
+	}))
+	mux.HandleFunc("GET /api/v1/fleet/site-notes", auth("GET /api/v1/fleet/site-notes", func(w http.ResponseWriter, r *http.Request) {
+		g.proxyToAuditd(w, r, "/v1/fleet/site-notes")
+	}))
+	mux.HandleFunc("GET /api/v1/fleet/site-notes/{noteID}", auth("GET /api/v1/fleet/site-notes/{noteID}", func(w http.ResponseWriter, r *http.Request) {
+		g.proxyToAuditd(w, r, "/v1/fleet/site-notes/"+r.PathValue("noteID"))
+	}))
+	mux.HandleFunc("POST /api/v1/fleet/site-notes/{noteID}/confirm", auth("POST /api/v1/fleet/site-notes/{noteID}/confirm", func(w http.ResponseWriter, r *http.Request) {
+		g.proxyToAuditd(w, r, "/v1/fleet/site-notes/"+r.PathValue("noteID")+"/confirm")
+	}))
+	mux.HandleFunc("POST /api/v1/fleet/site-notes/{noteID}/retire", auth("POST /api/v1/fleet/site-notes/{noteID}/retire", func(w http.ResponseWriter, r *http.Request) {
+		g.proxyToAuditd(w, r, "/v1/fleet/site-notes/"+r.PathValue("noteID")+"/retire")
+	}))
+
 	// Decision Hub — unified view and resolution across all decision types.
 	mux.HandleFunc("GET /api/v1/decisions", auth("GET /api/v1/decisions", g.handleGetDecisions))
 	mux.HandleFunc("GET /api/v1/decisions/{id}", auth("GET /api/v1/decisions/{id}", g.handleGetDecision))

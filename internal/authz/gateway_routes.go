@@ -79,6 +79,14 @@ var DefaultGatewayPermissions = map[string]Permission{
 	"GET /api/v1/fleet/uploads/{uploadID}":         {AdminBypass: true},
 	"GET /api/v1/fleet/uploads/{uploadID}/content": {AdminBypass: true},
 
+	// Site notes: proxied to auditd, which enforces the confirming role (dba_lead)
+	// for confirm and retire against the operator named in X-User.
+	"POST /api/v1/fleet/site-notes":                  {AdminBypass: true},
+	"GET /api/v1/fleet/site-notes":                   {AdminBypass: true},
+	"GET /api/v1/fleet/site-notes/{noteID}":          {AdminBypass: true},
+	"POST /api/v1/fleet/site-notes/{noteID}/confirm": {AdminBypass: true},
+	"POST /api/v1/fleet/site-notes/{noteID}/retire":  {AdminBypass: true},
+
 	// Fleet playbooks: CRUD + run (any authenticated user; same as /fleet/plan)
 	"GET /api/v1/fleet/playbooks":                                 {AdminBypass: true},
 	"GET /api/v1/fleet/playbooks/{playbookID}":                    {AdminBypass: true},

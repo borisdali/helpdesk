@@ -32,6 +32,17 @@ var DefaultAuditdPermissions = map[string]Permission{
 	"GET /v1/fleet/playbooks":              {AdminBypass: true},
 	"GET /v1/fleet/playbooks/{playbookID}": {AdminBypass: true},
 
+	// Site notes. Any authenticated caller may write a note and read them; whether
+	// a pre-registered note is born confirmed depends on the caller's role (the
+	// handler decides). Confirming and retiring take dba_lead, which changes what
+	// the system will do.
+	"POST /v1/fleet/site-notes":                  {AdminBypass: true},
+	"GET /v1/fleet/site-notes":                   {AdminBypass: true},
+	"GET /v1/fleet/site-notes/{noteID}":          {AdminBypass: true},
+	"POST /v1/fleet/site-notes/{noteID}/confirm": {RequireRoles: []string{"dba_lead"}, AdminBypass: true},
+	"POST /v1/fleet/site-notes/{noteID}/retire":  {RequireRoles: []string{"dba_lead"}, AdminBypass: true},
+	"POST /v1/fleet/site-notes/{noteID}/uses":    {AdminBypass: true},
+
 	// ── Service-only writes: machine-to-machine paths ─────────────────────────
 	// These endpoints are called by agents and fleet-runner service accounts,
 	// not by human users. ServiceOnly rejects human callers even in enforcing mode.
