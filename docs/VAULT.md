@@ -1232,7 +1232,15 @@ Auto-selected trace: plr_0c58aa4f
 
 Use `faulttest vault incidents <series-id>` to see all available runs and pick a specific one with `--trace-id` when you want to synthesise from something other than the latest.
 
-**Version pinning.** The draft is saved into the same series as the current active Playbook (not a new orphan series) and its version is automatically incremented from the active version: if the current active version is `1.3`, the draft is saved as `1.4`. This means `vault versions` will show the before/after comparison as soon as you activate and run the fault again.
+**Which part of the incident the draft is made from**   
+A run ID stands for a whole incident, with a triage phase and often a remediation phase. The draft is made from the phase the playbook being updated belongs to:   
+* For a **remediation** playbook, from the incident's remediation run (the tool calls that fixed things)   
+* For any other playbook, from the triage journey.   
+
+The line printed before the proposal says which was used, for example `Resolved plr_ead9a18c → plr_3f01c2aa (remediation run, because this series is a remediation playbook)`. If the incident never reached its remediation, the triage journey is used. Before this, every run resolved to its triage journey, so a draft of a remediation playbook was built from the investigation and none of the fix.
+
+**Version pinning**   
+The draft is saved into the same series as the current active Playbook (not a new orphan series) and its version is automatically incremented from the active version: if the current active version is `1.3`, the draft is saved as `1.4`. This means `vault versions` will show the before/after comparison as soon as you activate and run the fault again.
 
 ```
 === Playbook Update Proposal: pbs_connection_remediate ===

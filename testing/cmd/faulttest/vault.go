@@ -2062,9 +2062,49 @@ func pickBestRunForSuggest(gatewayURL, apiKey, seriesID string) (string, error) 
 	return trace, err
 }
 
+// traceForPlaybookType picks the trace of an incident that a draft of a playbook of the given
+// type should be synthesized from, and names the phase it belongs to ("" when none is found).
+//
+// A draft of a remediation playbook is made from the remediation run: the tool calls that fixed
+// things are what it is about. Every other playbook, and a remediation playbook of an incident
+// that never reached its remediation, is made from the triage journey, as before. Using the
+// triage trace for a remediation playbook hands the model the investigation and none of the
+// fix, and the draft picks up investigation steps that do not belong in it.
+func traceForPlaybookType(n *incidentNarrative, playbookType string) (trace, phase string) {
+	if n == nil {
+		return "", ""
+	}
+	if playbookType == "remediation" && n.Remediation != nil && n.Remediation.RunID != "" {
+		// The run ID, not its trace: from-trace reads a plr_ run's steps when its audit events are
+		// empty, which is where a chained remediation's tool calls are.
+		return n.Remediation.RunID, "remediation"
+	}
+	for _, j := range n.Journeys {
+		if j.Phase == "triage" && j.TraceID != "" {
+			return j.TraceID, "triage"
+		}
+	}
+	return "", ""
+}
+
+// resolutionLabel says which trace a run was resolved to, for the line suggest-update prints.
+func resolutionLabel(phase string) string {
+	if phase == "remediation" {
+		return "remediation run, because this series is a remediation playbook"
+	}
+	return phase + " journey"
+}
+
 // pickRunForSuggest is pickBestRunForSuggest that also returns the run it chose,
-// so the caller can say which run the suggestion was made from.
+// so the caller can say which run the suggestion was made from. It resolves to the triage
+// journey; pickRunForSuggestFor resolves for the type of playbook being updated.
 func pickRunForSuggest(gatewayURL, apiKey, seriesID string) (string, incidentRun, error) {
+	return pickRunForSuggestFor(gatewayURL, apiKey, seriesID, "")
+}
+
+// pickRunForSuggestFor is pickRunForSuggest for a playbook of the given type (see
+// traceForPlaybookType).
+func pickRunForSuggestFor(gatewayURL, apiKey, seriesID, playbookType string) (string, incidentRun, error) {
 	runs, err := fetchRunsBySeries(gatewayURL, apiKey, seriesID, 20)
 	if err != nil {
 		return "", incidentRun{}, err
@@ -2095,10 +2135,8 @@ func pickRunForSuggest(gatewayURL, apiKey, seriesID string) (string, incidentRun
 	// Resolve via the incident's triage journey so from-trace receives the
 	// trace that actually has audit_events entries.
 	if n, ferr := fetchIncidentNarrative(gatewayURL, apiKey, bestRunID); ferr == nil {
-		for _, j := range n.Journeys {
-			if j.Phase == "triage" && j.TraceID != "" {
-				return j.TraceID, best, nil
-			}
+		if trace, _ := traceForPlaybookType(n, playbookType); trace != "" {
+			return trace, best, nil
 		}
 	}
 	return bestRunID, best, nil
@@ -3690,9 +3728,17 @@ func vaultSuggestUpdate(args []string) {
 		fmt.Printf("#   faulttest vault activate %s --gateway %s --api-key <key>\n", saved.PlaybookID, gatewayURL)
 		return
 	}
+	// Step 1: Fetch current active playbook. Its type decides which trace a draft is made from,
+	// so it is read before the trace is chosen.
+	current, err := fetchActivePlaybook(gatewayURL, apiKey, seriesID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error fetching current playbook: %v\n", err)
+		os.Exit(1)
+	}
+
 	// Auto-select the most recent resolved run when --trace-id is omitted.
 	if traceID == "" {
-		picked, pickedRun, pickErr := pickRunForSuggest(gatewayURL, apiKey, seriesID)
+		picked, pickedRun, pickErr := pickRunForSuggestFor(gatewayURL, apiKey, seriesID, current.PlaybookType)
 		if pickErr != nil {
 			fmt.Fprintf(os.Stderr, "Error: --trace-id not provided and could not auto-select a run: %v\n", pickErr)
 			fmt.Fprintf(os.Stderr, "Hint: run `faulttest vault incidents %s` to list available runs.\n", seriesID)
@@ -3702,24 +3748,14 @@ func vaultSuggestUpdate(args []string) {
 		fmt.Println(selectedRunLine(pickedRun))
 		fmt.Printf("Auto-selected trace: %s\n\n", traceID)
 	} else if strings.HasPrefix(traceID, "plr_") {
-		// Caller supplied a playbook run ID — tool execution events live under the
-		// triage journey trace, not the PLR ID itself. Resolve via incident narrative.
+		// Caller supplied a playbook run ID. The tool calls are under the trace of the phase the
+		// playbook belongs to, not under the PLR ID itself: resolve via the incident narrative.
 		if n, err := fetchIncidentNarrative(gatewayURL, apiKey, traceID); err == nil {
-			for _, j := range n.Journeys {
-				if j.Phase == "triage" && j.TraceID != "" {
-					fmt.Printf("Resolved %s → %s (triage journey)\n\n", traceID, j.TraceID)
-					traceID = j.TraceID
-					break
-				}
+			if resolved, phase := traceForPlaybookType(n, current.PlaybookType); resolved != "" {
+				fmt.Printf("Resolved %s → %s (%s)\n\n", traceID, resolved, resolutionLabel(phase))
+				traceID = resolved
 			}
 		}
-	}
-
-	// Step 1: Fetch current active playbook.
-	current, err := fetchActivePlaybook(gatewayURL, apiKey, seriesID)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error fetching current playbook: %v\n", err)
-		os.Exit(1)
 	}
 
 	// Step 2: Synthesize proposed update via from-trace.
