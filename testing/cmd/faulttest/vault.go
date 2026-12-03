@@ -139,7 +139,7 @@ func loadHistory() ([]historyRun, error) {
 
 func cmdVault(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault <list|status|drift|accuracy|incidents|budget|drills|learning|journey|versions|calibration|judge-accuracy|cert-compare|hop-certs|suggest|suggest-update|drafts|activate|rollback|certify|uncertified|playbook-compare|cert-headroom|diff|discard|import>")
+		fmt.Fprintln(os.Stderr, "Usage: faulttest vault <list|status|drift|accuracy|incidents|budget|drills|learning|journey|versions|calibration|judge-accuracy|cert-compare|hop-certs|suggest|suggest-update|drafts|activate|rollback|certify|uncertified|playbook-compare|cert-headroom|note|diff|discard|import>")
 		fmt.Fprintln(os.Stderr, "")
 		fmt.Fprintln(os.Stderr, "  list            Show fault↔playbook pairings and last-run status")
 		fmt.Fprintln(os.Stderr, "  status          Show pass rate trends from run history")
@@ -165,6 +165,7 @@ func cmdVault(args []string) {
 		fmt.Fprintln(os.Stderr, "  uncertified     List the series whose active version has no cert that covers it")
 		fmt.Fprintln(os.Stderr, "  playbook-compare  Set a playbook version against another by certification batches: every series, or one in detail")
 		fmt.Fprintln(os.Stderr, "  cert-headroom   Rank the certs on record, worst first: where the handling is weakest and a correction or a certification would help most")
+		fmt.Fprintln(os.Stderr, "  note            Record what a person knows about the system a database serves (add, flag, list, show, confirm, retire): a confirmed note is used when a new version is generated")
 		fmt.Fprintln(os.Stderr, "  discard         Delete a draft playbook")
 		fmt.Fprintln(os.Stderr, "  import          Import a local YAML playbook file as a draft (and optionally activate)")
 		os.Exit(1)
@@ -225,6 +226,8 @@ func cmdVault(args []string) {
 		vaultPlaybookCompare(args[1:])
 	case "cert-headroom":
 		vaultCertHeadroom(args[1:])
+	case "note", "notes":
+		vaultNote(args[1:])
 	case "diff":
 		vaultDiff(args[1:])
 	case "history":

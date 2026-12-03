@@ -40,6 +40,7 @@ The Vault is the library where these Playbooks live. Tracked, versioned and cont
    - [vault uncertified](#vault-uncertified)
    - [vault playbook-compare](#vault-playbook-compare)
    - [vault cert-headroom](#vault-cert-headroom)
+   - [vault note](#vault-note)
    - [vault discard](#vault-discard)
    - [vault import](#vault-import)
    - [vault judge-accuracy](#vault-judge-accuracy)
@@ -1602,6 +1603,43 @@ A weak row can be a defect of the fault or the harness and not a weakness of the
 | `vault uncertified` | the certs against the active versions | which active versions has no cert covered? |
 | `vault playbook-compare` | the certification batches of two versions | did a version get worse? |
 | `vault cert-compare` | the certs of two models | did a model upgrade regress anything? |
+
+### vault note
+
+```
+faulttest vault note add <series-id> "<text>" [--applies-to "..."] [--valid-until DATE] [--review-by DATE] --operator WHO
+faulttest vault note flag <run-id> "<text>" [--series <series-id>] --operator WHO
+faulttest vault note list [--series <series-id>] [--status proposed|confirmed|retired|all]
+faulttest vault note show <note-id>
+faulttest vault note confirm <note-id> --operator WHO
+faulttest vault note retire <note-id> --reason "..." --operator WHO
+```
+
+The database cannot tell the agent that one of its idle sessions is the nightly ledger loader and holds staging state between batches. A person can. A **site note** is that knowledge, recorded by a named person so that it outlives the incident that surfaced it.
+
+| Field | Meaning |
+|---|---|
+| series | the playbook series the note bears on, so it carries over to every version |
+| text | what the person knows, in their own words (up to 2000 characters: one thing, not a document) |
+| `--applies-to` | which servers or window, as free text. It is carried into the rule as written. Nothing evaluates it |
+| status | `proposed`, `confirmed` or `retired`. Only a `confirmed` note is meant to reach a new version |
+| `--valid-until` | after this date the note is left out of new versions. A bare date runs to the end of that day |
+| `--review-by` | from this date `list` shows the note as due for review |
+
+**Two ways in, one mechanism**   
+`add` is the main path: knowledge written ahead of time, in daytime and reviewed. It is born `confirmed` when the author holds the `dba_lead` role (the role that may already override an approval to force) and `proposed` otherwise. `flag` is the small path for the middle of an incident: one line from the on-call ("this was the ETL, don't kill it"), linked to the run. A flag is always `proposed`, whoever raises it. Nothing changes until someone with `dba_lead` runs `confirm`, which is a separate act made later and on purpose. Writing a note needs `--operator` (or `HELPDESK_OPERATOR`): a note has a named author and the role check is made against that person.
+
+`confirm` and `retire` take `dba_lead`. `retire` needs a reason, which is kept. Retiring keeps the row.
+
+**`list` shows what needs a person and what a note has already done**   
+Proposals come first, then confirmed notes, then retired ones. For each note it shows the playbook versions it was built into. A note that has been retired or has expired is not removed from a version that already carries its rule: the rule stays until the next version replaces it. `list` therefore says so, on a line starting `STALE` or `EXPIRED`, when an active version still has the rule and it shows `REVIEW DUE` once a note is past its review date.
+
+**Limits to know about**
+* Scope is free text. A rule for `ledger-db` lives in a series-level playbook as guidance that mentions it; the agent decides whether it applies.
+* A note does not make the agent able to do anything it could not do. The loader example works because `terminate_idle_connections` takes `exclude_applications`, so the agent can spare a named application. The note supplies which one.
+* Notes show the mechanism works when someone supplies the knowledge. They say nothing about how often an operator has knowledge like this.
+
+*Status:* notes are recorded, confirmed, retired and listed. Generating a new version from a trace does not read them yet.
 
 ### vault discard
 

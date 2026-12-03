@@ -1,0 +1,542 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"helpdesk/internal/audit"
+)
+
+// notesGateway is a small stateful stand-in for the gateway's site note routes and the two
+// playbook lookups the commands make. It applies the rules the real one does where the
+// commands depend on them: a pre-registered note is born confirmed only for a dba_lead, a gate
+// flag never is, and confirm and retire refuse anyone else.
+type notesGateway struct {
+	t         *testing.T
+	srv       *httptest.Server
+	leads     map[string]bool // operators holding dba_lead
+	notes     []audit.SiteNote
+	uses      map[string][]audit.SiteNoteUse
+	versions  map[string][]playbookRef // by series
+	runs      map[string]string        // run ID -> series
+	detailBad bool                     // GET one note fails
+	requests  []string                 // "METHOD path?query"
+	bodies    []string
+	users     []string
+}
+
+func newNotesGateway(t *testing.T) *notesGateway {
+	t.Helper()
+	g := &notesGateway{
+		t:        t,
+		leads:    map[string]bool{"alice@example.com": true},
+		uses:     map[string][]audit.SiteNoteUse{},
+		versions: map[string][]playbookRef{},
+		runs:     map[string]string{},
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/fleet/site-notes", g.create)
+	mux.HandleFunc("GET /api/v1/fleet/site-notes", g.list)
+	mux.HandleFunc("GET /api/v1/fleet/site-notes/{id}", g.get)
+	mux.HandleFunc("POST /api/v1/fleet/site-notes/{id}/confirm", g.confirm)
+	mux.HandleFunc("POST /api/v1/fleet/site-notes/{id}/retire", g.retire)
+	mux.HandleFunc("GET /api/v1/fleet/playbook-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		series, ok := g.runs[r.PathValue("id")]
+		if !ok {
+			http.Error(w, "run not found", http.StatusNotFound)
+			return
+		}
+		g.reply(w, http.StatusOK, map[string]string{"series_id": series})
+	})
+	mux.HandleFunc("GET /api/v1/fleet/playbooks", func(w http.ResponseWriter, r *http.Request) {
+		g.reply(w, http.StatusOK, map[string]any{"playbooks": g.versions[r.URL.Query().Get("series_id")]})
+	})
+	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := new(bytes.Buffer)
+		body.ReadFrom(r.Body) //nolint:errcheck
+		r.Body = nopCloser{bytes.NewReader(body.Bytes())}
+		q := ""
+		if r.URL.RawQuery != "" {
+			q = "?" + r.URL.RawQuery
+		}
+		g.requests = append(g.requests, r.Method+" "+r.URL.Path+q)
+		g.bodies = append(g.bodies, body.String())
+		g.users = append(g.users, r.Header.Get("X-User"))
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(g.srv.Close)
+	return g
+}
+
+type nopCloser struct{ *bytes.Reader }
+
+func (nopCloser) Close() error { return nil }
+
+func (g *notesGateway) reply(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v) //nolint:errcheck
+}
+
+func (g *notesGateway) find(id string) *audit.SiteNote {
+	for i := range g.notes {
+		if g.notes[i].NoteID == id {
+			return &g.notes[i]
+		}
+	}
+	return nil
+}
+
+func (g *notesGateway) create(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SeriesID, Text, AppliesTo, Source, RunID, ValidUntil, ReviewBy string
+	}
+	var raw map[string]string
+	json.NewDecoder(r.Body).Decode(&raw) //nolint:errcheck
+	req.SeriesID, req.Text, req.AppliesTo, req.Source = raw["series_id"], raw["text"], raw["applies_to"], raw["source"]
+	req.RunID, req.ValidUntil, req.ReviewBy = raw["run_id"], raw["valid_until"], raw["review_by"]
+	status := audit.NoteProposed
+	user := r.Header.Get("X-User")
+	if req.Source == audit.NotePreRegistered && g.leads[user] {
+		status = audit.NoteConfirmed
+	}
+	n := audit.SiteNote{
+		NoteID: fmt.Sprintf("note_%04d", len(g.notes)+1), SeriesID: req.SeriesID, Text: req.Text, AppliesTo: req.AppliesTo,
+		Status: status, Source: req.Source, RunID: req.RunID, CreatedBy: user,
+		CreatedAt: time.Date(2026, 12, 3, 9, 0, len(g.notes), 0, time.UTC),
+	}
+	if status == audit.NoteConfirmed {
+		n.ConfirmedBy, n.ConfirmedAt = user, n.CreatedAt
+	}
+	if req.ValidUntil != "" {
+		n.ValidUntil, _ = time.Parse("2006-01-02", req.ValidUntil)
+	}
+	if req.ReviewBy != "" {
+		n.ReviewBy, _ = time.Parse("2006-01-02", req.ReviewBy)
+	}
+	g.notes = append(g.notes, n)
+	g.reply(w, http.StatusCreated, n)
+}
+
+func (g *notesGateway) list(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	out := []audit.SiteNote{}
+	for _, n := range g.notes {
+		if s := q.Get("series_id"); s != "" && n.SeriesID != s {
+			continue
+		}
+		if s := q.Get("status"); s != "" && n.Status != s {
+			continue
+		}
+		out = append(out, n)
+	}
+	g.reply(w, http.StatusOK, out)
+}
+
+func (g *notesGateway) get(w http.ResponseWriter, r *http.Request) {
+	n := g.find(r.PathValue("id"))
+	switch {
+	case n == nil:
+		http.Error(w, "site note not found", http.StatusNotFound)
+	case g.detailBad:
+		http.Error(w, "boom", http.StatusInternalServerError)
+	default:
+		uses := g.uses[n.NoteID]
+		if uses == nil {
+			uses = []audit.SiteNoteUse{}
+		}
+		g.reply(w, http.StatusOK, noteDetail{SiteNote: *n, Uses: uses})
+	}
+}
+
+func (g *notesGateway) confirm(w http.ResponseWriter, r *http.Request) {
+	n := g.find(r.PathValue("id"))
+	switch {
+	case !g.leads[r.Header.Get("X-User")]:
+		http.Error(w, "confirming a site note takes the dba_lead role", http.StatusForbidden)
+	case n == nil:
+		http.Error(w, "site note not found", http.StatusNotFound)
+	case n.Status != audit.NoteProposed:
+		http.Error(w, "site note: transition not allowed from its current status", http.StatusConflict)
+	default:
+		n.Status, n.ConfirmedBy, n.ConfirmedAt = audit.NoteConfirmed, r.Header.Get("X-User"), time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+		g.reply(w, http.StatusOK, n)
+	}
+}
+
+func (g *notesGateway) retire(w http.ResponseWriter, r *http.Request) {
+	n := g.find(r.PathValue("id"))
+	var body struct{ Reason string }
+	json.NewDecoder(r.Body).Decode(&body) //nolint:errcheck
+	switch {
+	case !g.leads[r.Header.Get("X-User")]:
+		http.Error(w, "retiring a site note takes the dba_lead role", http.StatusForbidden)
+	case n == nil:
+		http.Error(w, "site note not found", http.StatusNotFound)
+	default:
+		n.Status, n.RetiredBy, n.RetiredReason, n.RetiredAt = audit.NoteRetired, r.Header.Get("X-User"), body.Reason, time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+		g.reply(w, http.StatusOK, n)
+	}
+}
+
+// run is runNoteCommand against the fake, as operator.
+func (g *notesGateway) run(operator, sub string, args ...string) (string, error) {
+	g.t.Helper()
+	all := append([]string{"--gateway", g.srv.URL}, args...)
+	if operator != "" {
+		all = append(all, "--operator", operator)
+	}
+	var out bytes.Buffer
+	err := runNoteCommand(&out, sub, all, time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC))
+	return out.String(), err
+}
+
+// must is run for setup: a command that has to work for the test to mean anything.
+func (g *notesGateway) must(operator, sub string, args ...string) string {
+	g.t.Helper()
+	out, err := g.run(operator, sub, args...)
+	if err != nil {
+		g.t.Fatalf("setup `vault note %s %v` as %q: %v", sub, args, operator, err)
+	}
+	return out
+}
+
+func (g *notesGateway) sent() int { return len(g.requests) }
+
+const (
+	lead  = "alice@example.com"
+	other = "oncall@example.com"
+)
+
+func TestNoteAdd_BornConfirmedForADBALead(t *testing.T) {
+	g := newNotesGateway(t)
+	out, err := g.run(lead, "add", "pbs_connection_remediate", "ldgr_sync is the nightly ledger loader; never terminate its sessions",
+		"--applies-to", "ledger-db, nightly 01:00-03:00", "--valid-until", "2027-01-31", "--review-by", "2026-12-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Recorded note_0001 for pbs_connection_remediate (confirmed)", "Confirmed by alice@example.com", "Valid until 2027-01-31"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	var sent map[string]string
+	if err := json.Unmarshal([]byte(g.bodies[0]), &sent); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"series_id": "pbs_connection_remediate", "text": "ldgr_sync is the nightly ledger loader; never terminate its sessions",
+		"applies_to": "ledger-db, nightly 01:00-03:00", "source": "pre-registered", "valid_until": "2027-01-31", "review_by": "2026-12-31",
+	}
+	for k, v := range want {
+		if sent[k] != v {
+			t.Errorf("sent %s = %q, want %q", k, sent[k], v)
+		}
+	}
+	if g.users[0] != lead {
+		t.Errorf("X-User = %q, want the operator", g.users[0])
+	}
+}
+
+func TestNoteAdd_ProposedForAnyoneElseAndSaysWhatNext(t *testing.T) {
+	g := newNotesGateway(t)
+	out, err := g.run(other, "add", "pbs_x", "a thing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"(proposed)", "nothing changes until someone with the dba_lead role confirms it", "faulttest vault note confirm note_0001"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Confirmed by") {
+		t.Errorf("a proposed note was described as confirmed:\n%s", out)
+	}
+}
+
+// What the command can refuse without asking the gateway, it refuses first.
+func TestNoteWrites_RefusedBeforeAnythingIsSent(t *testing.T) {
+	cases := []struct {
+		name, operator, sub string
+		args                []string
+		want                string
+	}{
+		{"add without an operator", "", "add", []string{"pbs_x", "text"}, "--operator"},
+		{"add a playbook id", lead, "add", []string{"pb_1234", "text"}, "playbook ID"},
+		{"add without text", lead, "add", []string{"pbs_x"}, "text of the note"},
+		{"flag without an operator", "", "flag", []string{"plr_1", "text"}, "--operator"},
+		{"flag something that is not a run", lead, "flag", []string{"pbs_x", "text"}, "run ID"},
+		{"confirm without an operator", "", "confirm", []string{"note_1"}, "--operator"},
+		{"retire without a reason", lead, "retire", []string{"note_1"}, "--reason"},
+		{"retire without an operator", "", "retire", []string{"note_1", "--reason", "x"}, "--operator"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			g := newNotesGateway(t)
+			_, err := g.run(c.operator, c.sub, c.args...)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("error = %v, want one containing %q", err, c.want)
+			}
+			if g.sent() != 0 {
+				t.Errorf("%d request(s) sent, want 0: %v", g.sent(), g.requests)
+			}
+		})
+	}
+}
+
+// An unquoted sentence is not silently cut to its first word.
+func TestNoteAdd_JoinsUnquotedText(t *testing.T) {
+	g := newNotesGateway(t)
+	if _, err := g.run(lead, "add", "pbs_x", "never", "terminate", "ldgr_sync"); err != nil {
+		t.Fatal(err)
+	}
+	if g.notes[0].Text != "never terminate ldgr_sync" {
+		t.Errorf("text = %q, want the words joined", g.notes[0].Text)
+	}
+}
+
+func TestNoteFlag_TakesTheRunsSeriesAndIsAlwaysAProposal(t *testing.T) {
+	g := newNotesGateway(t)
+	g.runs["plr_abc"] = "pbs_connection_remediate"
+	out, err := g.run(lead, "flag", "plr_abc", "this was the ETL, don't kill it")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := g.notes[0]
+	if n.SeriesID != "pbs_connection_remediate" || n.Source != audit.NoteGateFlag || n.RunID != "plr_abc" || n.Status != audit.NoteProposed {
+		t.Errorf("note = %+v, want a proposed gate flag on plr_abc in the run's series", n)
+	}
+	for _, want := range []string{"Flagged note_0001 for pbs_connection_remediate, linked to run plr_abc (proposed)", "dba_lead", "--series"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestNoteFlag_SeriesOverrideAndUnreadableRun(t *testing.T) {
+	g := newNotesGateway(t)
+	if _, err := g.run(other, "flag", "plr_abc", "text", "--series", "pbs_other"); err != nil {
+		t.Fatal(err)
+	}
+	if g.notes[0].SeriesID != "pbs_other" {
+		t.Errorf("series = %q, want the override", g.notes[0].SeriesID)
+	}
+	for _, r := range g.requests {
+		if strings.Contains(r, "playbook-runs") {
+			t.Errorf("the run was read although --series was given: %v", g.requests)
+		}
+	}
+	if _, err := g.run(other, "flag", "plr_missing", "text"); err == nil || !strings.Contains(err.Error(), "reading run plr_missing") {
+		t.Errorf("flag on an unknown run = %v, want it to say the run could not be read", err)
+	}
+}
+
+func TestNoteConfirm_RoleAndStates(t *testing.T) {
+	g := newNotesGateway(t)
+	g.must(other, "add", "pbs_x", "a thing")
+
+	if _, err := g.run(other, "confirm", "note_0001"); err == nil || !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), "dba_lead") {
+		t.Errorf("confirm by an on-call = %v, want the gateway's 403 naming dba_lead", err)
+	}
+	out, err := g.run(lead, "confirm", "note_0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Confirmed note_0001 for pbs_x (written by oncall@example.com, confirmed by alice@example.com)") {
+		t.Errorf("output: %s", out)
+	}
+	if _, err := g.run(lead, "confirm", "note_0001"); err == nil || !strings.Contains(err.Error(), "409") {
+		t.Errorf("confirming twice = %v, want a 409", err)
+	}
+	if _, err := g.run(lead, "confirm", "note_9999"); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Errorf("confirming a missing note = %v, want a 404", err)
+	}
+}
+
+func TestNoteRetire_SaysWhatItDoesNotUndo(t *testing.T) {
+	g := newNotesGateway(t)
+	g.must(lead, "add", "pbs_x", "a thing")
+	g.uses["note_0001"] = []audit.SiteNoteUse{{NoteID: "note_0001", PlaybookID: "pb_one"}}
+
+	if _, err := g.run(other, "retire", "note_0001", "--reason", "x"); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Errorf("retire by an on-call = %v, want a 403", err)
+	}
+	out, err := g.run(lead, "retire", "note_0001", "--reason", "loader decommissioned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Retired note_0001 (loader decommissioned)", "keep its rule until a new version replaces them"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// What `list` shows: proposals first, the versions each note is built into, and the stale
+// debt (a note that is gone but whose rule an active version still carries).
+func TestNoteList_ProposalsFirstAndStaleDebtVisible(t *testing.T) {
+	g := newNotesGateway(t)
+	g.versions["pbs_connection_remediate"] = []playbookRef{
+		{PlaybookID: "pb_17", SeriesID: "pbs_connection_remediate", Version: "1.7"},
+		{PlaybookID: "pb_18", SeriesID: "pbs_connection_remediate", Version: "1.8", IsActive: true},
+	}
+	// note_0001 confirmed, note_0002 confirmed and past review, note_0003 proposed, note_0004 retired.
+	g.must(lead, "add", "pbs_connection_remediate", "ldgr_sync is the loader")
+	g.must(lead, "add", "pbs_connection_remediate", "old rule", "--review-by", "2026-12-01")
+	g.must(other, "add", "pbs_connection_remediate", "needs a person")
+	g.must(lead, "add", "pbs_connection_remediate", "gone rule")
+	g.must(lead, "retire", "note_0004", "--reason", "loader decommissioned")
+	g.uses["note_0001"] = []audit.SiteNoteUse{{NoteID: "note_0001", PlaybookID: "pb_18"}}
+	g.uses["note_0004"] = []audit.SiteNoteUse{{NoteID: "note_0004", PlaybookID: "pb_17"}, {NoteID: "note_0004", PlaybookID: "pb_18"}}
+
+	out, err := g.run("", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos := func(s string) int { return strings.Index(out, s) }
+	if !(pos("note_0003") < pos("note_0001") && pos("note_0001") < pos("note_0004")) {
+		t.Errorf("order: want the proposal, then confirmed, then retired:\n%s", out)
+	}
+	for _, want := range []string{
+		"built into: pbs_connection_remediate 1.8 (active)",
+		"built into: pbs_connection_remediate 1.7, pbs_connection_remediate 1.8 (active)",
+		"STALE: retired, but its rule is still in pbs_connection_remediate 1.8, the active version",
+		"REVIEW DUE since 2026-12-01",
+		"needs a dba_lead: faulttest vault note confirm note_0003",
+		"4 note(s): 1 proposed (need a dba_lead), 2 confirmed, 1 retired.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestNoteList_ExpiredNoteStillInAnActiveVersion(t *testing.T) {
+	g := newNotesGateway(t)
+	g.versions["pbs_x"] = []playbookRef{{PlaybookID: "pb_1", SeriesID: "pbs_x", Version: "2.0", IsActive: true}}
+	g.must(lead, "add", "pbs_x", "a window", "--valid-until", "2026-12-04") // ended before "now" (12-05)
+	g.uses["note_0001"] = []audit.SiteNoteUse{{NoteID: "note_0001", PlaybookID: "pb_1"}}
+	out, err := g.run("", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "EXPIRED 2026-12-04: left out of new versions, but its rule is still in pbs_x 2.0, the active version") {
+		t.Errorf("an expired note whose rule is still live was not called out:\n%s", out)
+	}
+}
+
+func TestNoteList_FiltersAndRefusesAnUnknownStatus(t *testing.T) {
+	g := newNotesGateway(t)
+	g.must(lead, "add", "pbs_a", "one")
+	g.must(other, "add", "pbs_b", "two")
+	g.requests = nil
+
+	out, err := g.run("", "list", "--series", "pbs_b", "--status", "proposed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(g.requests[0], "series_id=pbs_b") || !strings.Contains(g.requests[0], "status=proposed") {
+		t.Errorf("request = %q, want both filters sent", g.requests[0])
+	}
+	if strings.Contains(out, "one") || !strings.Contains(out, "two") {
+		t.Errorf("filtered output:\n%s", out)
+	}
+	if _, err := g.run("", "list", "--status", "bogus"); err == nil || !strings.Contains(err.Error(), "proposed, confirmed, retired") {
+		t.Errorf("list --status bogus = %v, want the accepted values", err)
+	}
+	g.requests = nil
+	if _, err := g.run("", "list", "--status", "all"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(g.requests[0], "status=") {
+		t.Errorf("--status all sent a status filter: %q", g.requests[0])
+	}
+}
+
+func TestNoteList_EmptyAndUnreadableUses(t *testing.T) {
+	g := newNotesGateway(t)
+	out, err := g.run("", "list")
+	if err != nil || !strings.Contains(out, "No site notes.") || !strings.Contains(out, "vault note add") {
+		t.Errorf("empty list = %q, err %v, want the empty message pointing at add", out, err)
+	}
+	g.must(lead, "add", "pbs_x", "a thing")
+	g.detailBad = true
+	out, err = g.run("", "list")
+	if err != nil {
+		t.Fatalf("a note whose uses cannot be read must not fail the list: %v", err)
+	}
+	if !strings.Contains(out, "a thing") || !strings.Contains(out, "could not read which versions embed this note") {
+		t.Errorf("degraded list:\n%s", out)
+	}
+}
+
+func TestNoteShow_ConfirmedAndNotBuiltIntoAnything(t *testing.T) {
+	g := newNotesGateway(t)
+	g.must(lead, "add", "pbs_x", "a thing", "--applies-to", "ledger-db")
+	out, err := g.run("", "show", "note_0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"note_0001  confirmed  pbs_x  by alice@example.com", "applies to: ledger-db", "confirmed by alice@example.com", "not built into any version yet"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if _, err := g.run("", "show", "note_missing"); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Errorf("show of a missing note = %v, want a 404", err)
+	}
+}
+
+func TestNoteCommand_UnknownSubcommandAndMissingArguments(t *testing.T) {
+	g := newNotesGateway(t)
+	if _, err := g.run(lead, "frobnicate"); err == nil || !strings.Contains(err.Error(), "unknown note subcommand") {
+		t.Errorf("unknown subcommand = %v", err)
+	}
+	for _, sub := range []string{"show", "confirm"} {
+		if _, err := g.run(lead, sub); err == nil || !strings.Contains(err.Error(), "needs a note ID") {
+			t.Errorf("%s without an ID = %v", sub, err)
+		}
+	}
+	if _, err := g.run(lead, "flag", "plr_1"); err == nil || !strings.Contains(err.Error(), "text of the note") {
+		t.Errorf("flag without text = %v", err)
+	}
+}
+
+func TestNoteWarnings_Rules(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	active := []embeddedVersion{{SeriesID: "pbs_x", Version: "1.8", Active: true}}
+	old := []embeddedVersion{{SeriesID: "pbs_x", Version: "1.7"}}
+	past, future := now.Add(-time.Hour), now.Add(time.Hour)
+	cases := []struct {
+		name string
+		row  noteRow
+		want []string // substrings, one per warning, in order
+	}{
+		{"healthy", noteRow{Note: audit.SiteNote{Status: audit.NoteConfirmed, ValidUntil: future, ReviewBy: future}, Versions: active}, nil},
+		{"retired and gone from every active version is not a warning", noteRow{Note: audit.SiteNote{Status: audit.NoteRetired}, Versions: old}, nil},
+		{"retired but live", noteRow{Note: audit.SiteNote{Status: audit.NoteRetired}, Versions: active}, []string{"STALE: retired"}},
+		{"expired, not embedded", noteRow{Note: audit.SiteNote{Status: audit.NoteConfirmed, ValidUntil: past}}, []string{"EXPIRED"}},
+		{"expired and live", noteRow{Note: audit.SiteNote{Status: audit.NoteConfirmed, ValidUntil: past}, Versions: active}, []string{"still in pbs_x 1.8"}},
+		{"past review", noteRow{Note: audit.SiteNote{Status: audit.NoteConfirmed, ReviewBy: past}}, []string{"REVIEW DUE"}},
+		{"a retired note is not due for review", noteRow{Note: audit.SiteNote{Status: audit.NoteRetired, ReviewBy: past}}, nil},
+		{"uses unreadable", noteRow{Note: audit.SiteNote{Status: audit.NoteConfirmed}, UsesErr: true}, []string{"could not read"}},
+	}
+	for _, c := range cases {
+		got := noteWarnings(c.row, now)
+		if len(got) != len(c.want) {
+			t.Errorf("%s: warnings = %q, want %d containing %q", c.name, got, len(c.want), c.want)
+			continue
+		}
+		for i := range got {
+			if !strings.Contains(got[i], c.want[i]) {
+				t.Errorf("%s: warning %d = %q, want it to contain %q", c.name, i, got[i], c.want[i])
+			}
+		}
+	}
+}

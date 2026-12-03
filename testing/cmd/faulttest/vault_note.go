@@ -1,0 +1,514 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	neturl "net/url"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"helpdesk/internal/audit"
+)
+
+// ── vault note ────────────────────────────────────────────────────────────
+//
+// A site note is something a named person knows about the system a database serves ("the
+// loader ldgr_sync keeps staging state between batches; never terminate it"), recorded so it
+// can outlive the incident that surfaced it and reach the next playbook version. Written ahead
+// of time (add) or flagged at a gate during an incident (flag), a note is a proposal until
+// someone with the dba_lead role confirms it, and only a confirmed note is used when a new
+// version is generated. docs/VAULT.md describes the commands.
+
+const noteUsage = `Usage: faulttest vault note <add|flag|list|show|confirm|retire> ...
+
+  add <series-id> "<text>" [--applies-to "..."] [--valid-until DATE] [--review-by DATE]
+        Record what you know ahead of time. Born confirmed when you hold the dba_lead role,
+        proposed otherwise.
+  flag <run-id> "<text>" [--series <series-id>]
+        Flag a line at a gate, during an incident. Always proposed, and linked to the run:
+        confirming it is a separate act, later.
+  list  [--series <series-id>] [--status proposed|confirmed|retired|all]
+        The notes, proposals first, with the versions that embed each.
+  show  <note-id>
+        One note in full, with the versions built with it.
+  confirm <note-id>
+        Needs the dba_lead role.
+  retire  <note-id> --reason "..."
+        Needs the dba_lead role. The reason is recorded.
+
+Writing a note needs --operator (or HELPDESK_OPERATOR): a note has a named author.
+Dates are YYYY-MM-DD (valid-until runs to the end of that day) or RFC 3339.`
+
+const noteDateLayout = "2006-01-02"
+
+// noteListStatuses are the values --status accepts, besides "all".
+var noteListStatuses = []string{audit.NoteProposed, audit.NoteConfirmed, audit.NoteRetired}
+
+// noteDetail is a note with the drafts built with it, as the gateway returns it.
+type noteDetail struct {
+	audit.SiteNote
+	Uses []audit.SiteNoteUse `json:"uses"`
+}
+
+// noteAPI makes one request to the site notes API. Body, when set, is sent as JSON; into, when
+// set, receives the JSON answer. A refusal comes back as an error carrying the gateway's own
+// words, which are the product's answer (it names the role that is missing, or the rule).
+func noteAPI(cfg *HarnessConfig, method, path string, body, into any) error {
+	var rdr io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rdr = bytes.NewReader(b)
+	}
+	base := cfg.GatewayURL
+	if base == "" {
+		base = "http://localhost:8080"
+	}
+	req, err := http.NewRequest(method, strings.TrimSuffix(base, "/")+path, rdr)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if cfg.GatewayAPIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.GatewayAPIKey)
+	}
+	if cfg.OperatorID != "" {
+		req.Header.Set("X-User", cfg.OperatorID)
+	}
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("gateway returned %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if into == nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		return fmt.Errorf("decoding the response: %w", err)
+	}
+	return nil
+}
+
+// requireOperator refuses a write with no named author before anything is sent.
+func requireOperator(cfg *HarnessConfig, what string) error {
+	if strings.TrimSpace(cfg.OperatorID) == "" {
+		return fmt.Errorf("%s needs --operator (or HELPDESK_OPERATOR): a note has a named author, and the role check is made against that person", what)
+	}
+	return nil
+}
+
+func fmtNoteDate(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(noteDateLayout)
+}
+
+// ── add ───────────────────────────────────────────────────────────────────
+
+func runNoteAdd(out io.Writer, cfg *HarnessConfig, seriesID, text, appliesTo, validUntil, reviewBy string) error {
+	if err := requireOperator(cfg, "recording a note"); err != nil {
+		return err
+	}
+	if strings.HasPrefix(seriesID, "pb_") {
+		return fmt.Errorf("%q looks like a playbook ID, not a series ID: a note bears on a series (e.g. pbs_connection_remediate), so it carries over to every version", seriesID)
+	}
+	var n audit.SiteNote
+	err := noteAPI(cfg, http.MethodPost, "/api/v1/fleet/site-notes", map[string]string{
+		"series_id": seriesID, "text": text, "applies_to": appliesTo,
+		"source": audit.NotePreRegistered, "valid_until": validUntil, "review_by": reviewBy,
+	}, &n)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Recorded %s for %s (%s)\n", n.NoteID, n.SeriesID, n.Status)
+	printNoteNext(out, &n)
+	return nil
+}
+
+// printNoteNext says what happens to a note next, which depends on its status.
+func printNoteNext(out io.Writer, n *audit.SiteNote) {
+	switch n.Status {
+	case audit.NoteConfirmed:
+		fmt.Fprintf(out, "Confirmed by %s: it will be used when a new version of %s is generated.\n", n.ConfirmedBy, n.SeriesID)
+	case audit.NoteProposed:
+		fmt.Fprintf(out, "Proposed: nothing changes until someone with the dba_lead role confirms it.\n  faulttest vault note confirm %s\n", n.NoteID)
+	}
+	if !n.ValidUntil.IsZero() {
+		fmt.Fprintf(out, "Valid until %s: after that it is left out of new versions (a version that already has it keeps its rule until the next one).\n", fmtNoteDate(n.ValidUntil))
+	}
+}
+
+// ── flag ──────────────────────────────────────────────────────────────────
+
+// seriesOfRun reads the series a run belongs to, so a flag raised on a run needs no series.
+func seriesOfRun(cfg *HarnessConfig, runID string) (string, error) {
+	var run struct {
+		SeriesID string `json:"series_id"`
+	}
+	if err := noteAPI(cfg, http.MethodGet, "/api/v1/fleet/playbook-runs/"+neturl.PathEscape(runID), nil, &run); err != nil {
+		return "", fmt.Errorf("reading run %s: %w", runID, err)
+	}
+	if run.SeriesID == "" {
+		return "", fmt.Errorf("run %s has no series: pass --series", runID)
+	}
+	return run.SeriesID, nil
+}
+
+func runNoteFlag(out io.Writer, cfg *HarnessConfig, runID, text, series string) error {
+	if err := requireOperator(cfg, "flagging a note"); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(runID, "plr_") {
+		return fmt.Errorf("%q does not look like a run ID (plr_...): flag takes the run the line is about; use `vault note add` to record knowledge not tied to a run", runID)
+	}
+	if series == "" {
+		var err error
+		if series, err = seriesOfRun(cfg, runID); err != nil {
+			return err
+		}
+	}
+	var n audit.SiteNote
+	err := noteAPI(cfg, http.MethodPost, "/api/v1/fleet/site-notes", map[string]string{
+		"series_id": series, "text": text, "source": audit.NoteGateFlag, "run_id": runID,
+	}, &n)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Flagged %s for %s, linked to run %s (%s)\n", n.NoteID, n.SeriesID, runID, n.Status)
+	fmt.Fprintf(out, "A flag raised in the middle of an incident is a proposal: nothing changes until someone with the dba_lead role confirms it.\n  faulttest vault note confirm %s\n", n.NoteID)
+	fmt.Fprintf(out, "If the line is about what a fix should have done, check the series: this one is %s (use --series to put it on another).\n", n.SeriesID)
+	return nil
+}
+
+// ── confirm / retire ──────────────────────────────────────────────────────
+
+func runNoteConfirm(out io.Writer, cfg *HarnessConfig, id string) error {
+	if err := requireOperator(cfg, "confirming a note"); err != nil {
+		return err
+	}
+	var n audit.SiteNote
+	if err := noteAPI(cfg, http.MethodPost, "/api/v1/fleet/site-notes/"+neturl.PathEscape(id)+"/confirm", nil, &n); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Confirmed %s for %s (written by %s, confirmed by %s)\n", n.NoteID, n.SeriesID, n.CreatedBy, n.ConfirmedBy)
+	fmt.Fprintf(out, "It will be used when a new version of %s is generated.\n", n.SeriesID)
+	return nil
+}
+
+func runNoteRetire(out io.Writer, cfg *HarnessConfig, id, reason string) error {
+	if err := requireOperator(cfg, "retiring a note"); err != nil {
+		return err
+	}
+	if strings.TrimSpace(reason) == "" {
+		return fmt.Errorf("--reason is required: a rule that was once someone's knowledge and no longer is, is worth knowing why")
+	}
+	var n audit.SiteNote
+	if err := noteAPI(cfg, http.MethodPost, "/api/v1/fleet/site-notes/"+neturl.PathEscape(id)+"/retire", map[string]string{"reason": reason}, &n); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Retired %s (%s)\n", n.NoteID, n.RetiredReason)
+	var d noteDetail
+	if err := noteAPI(cfg, http.MethodGet, "/api/v1/fleet/site-notes/"+neturl.PathEscape(id), nil, &d); err == nil && len(d.Uses) > 0 {
+		fmt.Fprintf(out, "Versions built with it keep its rule until a new version replaces them: see `faulttest vault note show %s`.\n", n.NoteID)
+	}
+	return nil
+}
+
+// ── list / show ───────────────────────────────────────────────────────────
+
+// noteRow is one note with where it is embedded, ready to print.
+type noteRow struct {
+	Note     audit.SiteNote
+	Versions []embeddedVersion // the playbook versions built with the note
+	UsesErr  bool              // the uses could not be read
+}
+
+// embeddedVersion is a playbook version a note was used to build.
+type embeddedVersion struct {
+	PlaybookID string
+	SeriesID   string
+	Version    string // empty when the version could not be resolved
+	Active     bool
+}
+
+func (v embeddedVersion) label() string {
+	if v.Version == "" {
+		return v.PlaybookID
+	}
+	s := v.SeriesID + " " + v.Version
+	if v.Active {
+		s += " (active)"
+	}
+	return s
+}
+
+// noteOrder puts what needs a person first: proposals, then confirmed, then retired; the
+// oldest first within each, which is the order they were written in.
+func noteOrder(status string) int {
+	switch status {
+	case audit.NoteProposed:
+		return 0
+	case audit.NoteConfirmed:
+		return 1
+	}
+	return 2
+}
+
+// noteWarnings are the lines that say a note needs attention. The one that matters most is a
+// note that is retired, expired or past review while an active version still carries its
+// rule: a stale note does not remove its rule, so the debt has to be visible.
+func noteWarnings(r noteRow, now time.Time) []string {
+	n := r.Note
+	var embeddedActive []string
+	for _, v := range r.Versions {
+		if v.Active {
+			embeddedActive = append(embeddedActive, v.SeriesID+" "+v.Version)
+		}
+	}
+	still := ""
+	if len(embeddedActive) > 0 {
+		still = fmt.Sprintf(", but its rule is still in %s, the active version: generate and activate a new version to take it out", strings.Join(embeddedActive, ", "))
+	}
+	var w []string
+	switch {
+	case n.Status == audit.NoteRetired && still != "":
+		w = append(w, "STALE: retired"+still)
+	case n.Status != audit.NoteRetired && n.Expired(now):
+		w = append(w, fmt.Sprintf("EXPIRED %s: left out of new versions%s", fmtNoteDate(n.ValidUntil), still))
+	}
+	if n.Status != audit.NoteRetired && n.PastReview(now) {
+		w = append(w, fmt.Sprintf("REVIEW DUE since %s: is it still true?", fmtNoteDate(n.ReviewBy)))
+	}
+	if r.UsesErr {
+		w = append(w, "could not read which versions embed this note")
+	}
+	return w
+}
+
+func formatNote(r noteRow, now time.Time, full bool) string {
+	n := r.Note
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s  %-9s  %s  by %s on %s\n", n.NoteID, n.Status, n.SeriesID, n.CreatedBy, fmtNoteDate(n.CreatedAt))
+	fmt.Fprintf(&b, "  %s\n", n.Text)
+	var facts []string
+	if n.AppliesTo != "" {
+		facts = append(facts, "applies to: "+n.AppliesTo)
+	}
+	if n.Source == audit.NoteGateFlag {
+		facts = append(facts, "flagged at a gate on "+n.RunID)
+	}
+	if !n.ValidUntil.IsZero() {
+		facts = append(facts, "valid until "+fmtNoteDate(n.ValidUntil))
+	}
+	if !n.ReviewBy.IsZero() {
+		facts = append(facts, "review by "+fmtNoteDate(n.ReviewBy))
+	}
+	if n.ConfirmedBy != "" {
+		facts = append(facts, "confirmed by "+n.ConfirmedBy+" on "+fmtNoteDate(n.ConfirmedAt))
+	}
+	if n.Status == audit.NoteRetired {
+		facts = append(facts, fmt.Sprintf("retired by %s on %s: %s", n.RetiredBy, fmtNoteDate(n.RetiredAt), n.RetiredReason))
+	}
+	if len(facts) > 0 {
+		fmt.Fprintf(&b, "  %s\n", strings.Join(facts, " · "))
+	}
+	switch {
+	case len(r.Versions) > 0:
+		var labels []string
+		for _, v := range r.Versions {
+			labels = append(labels, v.label())
+		}
+		fmt.Fprintf(&b, "  built into: %s\n", strings.Join(labels, ", "))
+	case full && n.Status == audit.NoteConfirmed && !r.UsesErr:
+		b.WriteString("  not built into any version yet\n")
+	}
+	for _, w := range noteWarnings(r, now) {
+		fmt.Fprintf(&b, "  ! %s\n", w)
+	}
+	if n.Status == audit.NoteProposed {
+		fmt.Fprintf(&b, "  needs a dba_lead: faulttest vault note confirm %s\n", n.NoteID)
+	}
+	return b.String()
+}
+
+// resolveEmbedded turns a note's uses into versions, reading each series once. A series whose
+// versions cannot be read leaves its uses as bare playbook IDs.
+func resolveEmbedded(cfg *HarnessConfig, series string, uses []audit.SiteNoteUse, cache map[string]map[string]playbookRef) []embeddedVersion {
+	if _, ok := cache[series]; !ok {
+		byID := map[string]playbookRef{}
+		if versions, err := fetchSeriesVersions(cfg.GatewayURL, cfg.GatewayAPIKey, series); err == nil {
+			for _, v := range versions {
+				byID[v.PlaybookID] = v
+			}
+		}
+		cache[series] = byID
+	}
+	var out []embeddedVersion
+	for _, u := range uses {
+		ev := embeddedVersion{PlaybookID: u.PlaybookID, SeriesID: series}
+		if v, ok := cache[series][u.PlaybookID]; ok {
+			ev.Version, ev.Active = v.Version, v.IsActive
+		}
+		out = append(out, ev)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Version == "" || out[j].Version == "" {
+			return out[i].PlaybookID < out[j].PlaybookID
+		}
+		return audit.CompareVersions(out[i].Version, out[j].Version) < 0
+	})
+	return out
+}
+
+func readNoteRow(cfg *HarnessConfig, n audit.SiteNote, cache map[string]map[string]playbookRef) noteRow {
+	row := noteRow{Note: n}
+	var d noteDetail
+	if err := noteAPI(cfg, http.MethodGet, "/api/v1/fleet/site-notes/"+neturl.PathEscape(n.NoteID), nil, &d); err != nil {
+		row.UsesErr = true
+		return row
+	}
+	row.Versions = resolveEmbedded(cfg, n.SeriesID, d.Uses, cache)
+	return row
+}
+
+func runNoteList(out io.Writer, cfg *HarnessConfig, series, status string, now time.Time) error {
+	q := neturl.Values{}
+	if series != "" {
+		q.Set("series_id", series)
+	}
+	if status != "" && status != "all" {
+		valid := false
+		for _, s := range noteListStatuses {
+			valid = valid || s == status
+		}
+		if !valid {
+			return fmt.Errorf("--status %q: want one of %s, or all", status, strings.Join(noteListStatuses, ", "))
+		}
+		q.Set("status", status)
+	}
+	path := "/api/v1/fleet/site-notes"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	var notes []audit.SiteNote
+	if err := noteAPI(cfg, http.MethodGet, path, nil, &notes); err != nil {
+		return fmt.Errorf("reading the notes: %w", err)
+	}
+	if len(notes) == 0 {
+		fmt.Fprintln(out, "No site notes.")
+		fmt.Fprintln(out, "Record one with: faulttest vault note add <series-id> \"<what you know>\" --operator <you>")
+		return nil
+	}
+	sort.SliceStable(notes, func(i, j int) bool {
+		if a, b := noteOrder(notes[i].Status), noteOrder(notes[j].Status); a != b {
+			return a < b
+		}
+		return notes[i].CreatedAt.Before(notes[j].CreatedAt)
+	})
+	cache := map[string]map[string]playbookRef{}
+	counts := map[string]int{}
+	for _, n := range notes {
+		counts[n.Status]++
+		fmt.Fprint(out, formatNote(readNoteRow(cfg, n, cache), now, false))
+		fmt.Fprintln(out)
+	}
+	fmt.Fprintf(out, "%d note(s): %d proposed (need a dba_lead), %d confirmed, %d retired.\n",
+		len(notes), counts[audit.NoteProposed], counts[audit.NoteConfirmed], counts[audit.NoteRetired])
+	return nil
+}
+
+func runNoteShow(out io.Writer, cfg *HarnessConfig, id string, now time.Time) error {
+	var n audit.SiteNote
+	if err := noteAPI(cfg, http.MethodGet, "/api/v1/fleet/site-notes/"+neturl.PathEscape(id), nil, &n); err != nil {
+		return err
+	}
+	fmt.Fprint(out, formatNote(readNoteRow(cfg, n, map[string]map[string]playbookRef{}), now, true))
+	return nil
+}
+
+// ── dispatch ──────────────────────────────────────────────────────────────
+
+// joinText takes the note's text from the arguments after the first, so an unquoted
+// sentence is not silently cut to its first word.
+func joinText(args []string) string {
+	return strings.TrimSpace(strings.Join(args, " "))
+}
+
+func vaultNote(args []string) {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, noteUsage)
+		os.Exit(1)
+	}
+	if err := runNoteCommand(os.Stdout, args[0], args[1:], time.Now()); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// runNoteCommand runs one `vault note` subcommand. Its errors are the caller's to print.
+func runNoteCommand(out io.Writer, sub string, args []string, now time.Time) error {
+	fs := flag.NewFlagSet("vault note "+sub, flag.ContinueOnError)
+	var appliesTo, validUntil, reviewBy, series, status, reason string
+	switch sub {
+	case "add":
+		fs.StringVar(&appliesTo, "applies-to", "", "Which servers or window the note is about, carried into the rule as written (not evaluated)")
+		fs.StringVar(&validUntil, "valid-until", "", "After this date the note is left out of new versions (YYYY-MM-DD, to the end of that day, or RFC 3339)")
+		fs.StringVar(&reviewBy, "review-by", "", "Show the note as due for review from this date (YYYY-MM-DD or RFC 3339)")
+	case "flag":
+		fs.StringVar(&series, "series", "", "The series the note bears on (default: the run's own series)")
+	case "list":
+		fs.StringVar(&series, "series", "", "Only the notes of this series")
+		fs.StringVar(&status, "status", "", "proposed, confirmed, retired or all (default: all)")
+	case "retire":
+		fs.StringVar(&reason, "reason", "", "Why the note is retired (required, recorded)")
+	case "show", "confirm":
+	default:
+		return fmt.Errorf("unknown note subcommand %q\n%s", sub, noteUsage)
+	}
+	cfg := loadConfig(fs, args)
+	pos := fs.Args()
+	switch sub {
+	case "add":
+		if len(pos) < 2 {
+			return fmt.Errorf("add needs a series and the text of the note\n%s", noteUsage)
+		}
+		return runNoteAdd(out, cfg, pos[0], joinText(pos[1:]), appliesTo, validUntil, reviewBy)
+	case "flag":
+		if len(pos) < 2 {
+			return fmt.Errorf("flag needs a run ID and the text of the note\n%s", noteUsage)
+		}
+		return runNoteFlag(out, cfg, pos[0], joinText(pos[1:]), series)
+	case "list":
+		return runNoteList(out, cfg, series, status, now)
+	case "show":
+		if len(pos) != 1 {
+			return fmt.Errorf("show needs a note ID\n%s", noteUsage)
+		}
+		return runNoteShow(out, cfg, pos[0], now)
+	case "confirm":
+		if len(pos) != 1 {
+			return fmt.Errorf("confirm needs a note ID\n%s", noteUsage)
+		}
+		return runNoteConfirm(out, cfg, pos[0])
+	default: // retire
+		if len(pos) != 1 {
+			return fmt.Errorf("retire needs a note ID and --reason\n%s", noteUsage)
+		}
+		return runNoteRetire(out, cfg, pos[0], reason)
+	}
+}
