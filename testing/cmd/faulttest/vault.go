@@ -2074,10 +2074,17 @@ func traceForPlaybookType(n *incidentNarrative, playbookType string) (trace, pha
 	if n == nil {
 		return "", ""
 	}
-	if playbookType == "remediation" && n.Remediation != nil && n.Remediation.RunID != "" {
-		// The run ID, not its trace: from-trace reads a plr_ run's steps when its audit events are
-		// empty, which is where a chained remediation's tool calls are.
-		return n.Remediation.RunID, "remediation"
+	if playbookType == "remediation" && n.Remediation != nil {
+		// The remediation hop's own audit trace is where its tool calls are filed: a run ID
+		// carries none (from-trace found no events and no step rows under one). The run ID is
+		// the fallback for a narrative that names no trace, since from-trace can also read the
+		// step rows of a plr_ run.
+		if n.Remediation.TraceID != "" {
+			return n.Remediation.TraceID, "remediation"
+		}
+		if n.Remediation.RunID != "" {
+			return n.Remediation.RunID, "remediation"
+		}
 	}
 	for _, j := range n.Journeys {
 		if j.Phase == "triage" && j.TraceID != "" {

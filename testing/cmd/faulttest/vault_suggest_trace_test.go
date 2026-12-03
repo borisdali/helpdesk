@@ -10,11 +10,16 @@ import (
 
 // narrativeWith builds an incident narrative with a triage journey, and optionally a remediation run.
 func narrativeWith(triageTrace, remediationRunID string) *incidentNarrative {
+	return narrativeWithRemediation(triageTrace, remediationRunID, "")
+}
+
+// narrativeWithRemediation is narrativeWith with the remediation hop's own audit trace as well.
+func narrativeWithRemediation(triageTrace, remediationRunID, remediationTrace string) *incidentNarrative {
 	n := &incidentNarrative{}
 	if triageTrace != "" {
 		n.Journeys = []narrativeJourneyRef{{Phase: "triage", TraceID: triageTrace}}
 	}
-	if remediationRunID != "" {
+	if remediationRunID != "" || remediationTrace != "" {
 		n.Remediation = &struct {
 			RunID                        string          `json:"run_id"`
 			Playbook                     string          `json:"playbook"`
@@ -32,7 +37,7 @@ func narrativeWith(triageTrace, remediationRunID string) *incidentNarrative {
 			SawSignalLine                bool            `json:"saw_signal_line,omitempty"`
 			ObjectiveEvidenceConfirmed   []string        `json:"objective_evidence_confirmed,omitempty"`
 			ObjectiveEvidenceUnconfirmed []string        `json:"objective_evidence_unconfirmed,omitempty"`
-		}{RunID: remediationRunID}
+		}{RunID: remediationRunID, TraceID: remediationTrace}
 	}
 	return n
 }
@@ -48,7 +53,11 @@ func TestTraceForPlaybookType(t *testing.T) {
 		wantTrace    string
 		wantPhase    string
 	}{
-		{"remediation playbook, incident reached its remediation", narrativeWith("tr_triage", "plr_remed"), "remediation", "plr_remed", "remediation"},
+		// The hop's own audit trace is where its tool calls are filed; a run ID carries none (the
+		// first version of this resolved to the run ID and from-trace found nothing under it).
+		{"remediation playbook, the hop has its own trace", narrativeWithRemediation("tr_triage", "plr_remed", "tr_remed"), "remediation", "tr_remed", "remediation"},
+		{"remediation playbook, the narrative names only the run", narrativeWith("tr_triage", "plr_remed"), "remediation", "plr_remed", "remediation"},
+		{"remediation playbook, a trace and no run ID", narrativeWithRemediation("tr_triage", "", "tr_remed"), "remediation", "tr_remed", "remediation"},
 		{"remediation playbook, incident never reached remediation: the triage trace is all there is", narrativeWith("tr_triage", ""), "remediation", "tr_triage", "triage"},
 		{"triage playbook, with a remediation present: still the triage trace", narrativeWith("tr_triage", "plr_remed"), "triage", "tr_triage", "triage"},
 		{"no playbook type (as before): the triage trace", narrativeWith("tr_triage", "plr_remed"), "", "tr_triage", "triage"},
@@ -81,7 +90,7 @@ func TestPickRunForSuggestFor_ResolvesByPlaybookType(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
 				"incident_id": "inc_1",
 				"journeys":    []map[string]any{{"phase": "triage", "trace_id": "ft_triage_trace"}},
-				"remediation": map[string]any{"run_id": "plr_remed_1", "playbook": "pbs_connection_remediate"},
+				"remediation": map[string]any{"run_id": "plr_remed_1", "trace_id": "ft_remed_trace", "playbook": "pbs_connection_remediate"},
 			})
 			return
 		}
@@ -90,8 +99,8 @@ func TestPickRunForSuggestFor_ResolvesByPlaybookType(t *testing.T) {
 	defer srv.Close()
 
 	got, run, err := pickRunForSuggestFor(srv.URL, "", "pbs_connection_remediate", "remediation")
-	if err != nil || got != "plr_remed_1" || run.RunID != "plr_best" {
-		t.Errorf("remediation series: trace %q, run %q, err %v, want the remediation run plr_remed_1 chosen from plr_best", got, run.RunID, err)
+	if err != nil || got != "ft_remed_trace" || run.RunID != "plr_best" {
+		t.Errorf("remediation series: trace %q, run %q, err %v, want the remediation hop's trace ft_remed_trace chosen from plr_best", got, run.RunID, err)
 	}
 	if got, _, err := pickRunForSuggestFor(srv.URL, "", "pbs_connection_triage", "triage"); err != nil || got != "ft_triage_trace" {
 		t.Errorf("triage series: trace %q, err %v, want the triage journey", got, err)
