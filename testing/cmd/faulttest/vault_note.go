@@ -368,10 +368,15 @@ func formatNote(r noteRow, now time.Time, full bool) string {
 	if n.ConfirmedBy != "" {
 		facts = append(facts, "confirmed by "+n.ConfirmedBy+" on "+fmtNoteDate(n.ConfirmedAt))
 	}
-	if n.Status == audit.NoteRetired {
+	// A redaction retires a note that was still live. Saying so twice, with the same reason,
+	// is noise: one line says both.
+	retiredByRedaction := n.Redacted() && n.RetiredBy == n.RedactedBy && strings.HasPrefix(n.RetiredReason, "text redacted: ")
+	if n.Status == audit.NoteRetired && !retiredByRedaction {
 		facts = append(facts, fmt.Sprintf("retired by %s on %s: %s", n.RetiredBy, fmtNoteDate(n.RetiredAt), n.RetiredReason))
 	}
-	if n.Redacted() {
+	if retiredByRedaction {
+		facts = append(facts, fmt.Sprintf("text redacted, and the note retired, by %s on %s: %s", n.RedactedBy, fmtNoteDate(n.RedactedAt), n.RedactedReason))
+	} else if n.Redacted() {
 		facts = append(facts, fmt.Sprintf("text redacted by %s on %s: %s", n.RedactedBy, fmtNoteDate(n.RedactedAt), n.RedactedReason))
 	}
 	if len(facts) > 0 {
@@ -492,13 +497,23 @@ func runNoteList(out io.Writer, cfg *HarnessConfig, series, status string, now t
 	})
 	cache := seriesCache{}
 	counts := map[string]int{}
+	redacted := 0
 	for _, n := range notes {
 		counts[n.Status]++
+		if n.Redacted() {
+			redacted++
+		}
 		fmt.Fprint(out, formatNote(readNoteRow(cfg, n, cache), now, false))
 		fmt.Fprintln(out)
 	}
-	fmt.Fprintf(out, "%d note(s): %d proposed (need a dba_lead), %d confirmed, %d retired.\n",
-		len(notes), counts[audit.NoteProposed], counts[audit.NoteConfirmed], counts[audit.NoteRetired])
+	// A redacted note is also retired, so it is shown as a part of that count, not beside it:
+	// the numbers still add up to the total.
+	retired := fmt.Sprintf("%d retired", counts[audit.NoteRetired])
+	if redacted > 0 {
+		retired += fmt.Sprintf(" (%d redacted)", redacted)
+	}
+	fmt.Fprintf(out, "%d note(s): %d proposed (need a dba_lead), %d confirmed, %s.\n",
+		len(notes), counts[audit.NoteProposed], counts[audit.NoteConfirmed], retired)
 	return nil
 }
 

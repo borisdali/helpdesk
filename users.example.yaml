@@ -25,6 +25,9 @@ users:
   - id: dave@example.com
     roles: [readonly]
 
+  - id: cat@example.com
+    roles: [admin]
+
 service_accounts:
   # srebot: automated SRE tooling. API key hashed with Argon2id.
   # Real deployments: store the hash in a secret manager and inject at startup.

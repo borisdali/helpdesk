@@ -206,8 +206,12 @@ func (g *notesGateway) redact(w http.ResponseWriter, r *http.Request) {
 	case n == nil:
 		http.Error(w, "site note not found", http.StatusNotFound)
 	default:
+		at := time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC)
+		if n.Status != audit.NoteRetired { // as the real one: redacting retires a live note, and says why
+			n.RetiredBy, n.RetiredReason, n.RetiredAt = r.Header.Get("X-User"), "text redacted: "+body.Reason, at
+		}
 		n.Text, n.AppliesTo, n.Status = "[redacted]", "", audit.NoteRetired
-		n.RedactedBy, n.RedactedReason, n.RedactedAt = r.Header.Get("X-User"), body.Reason, time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC)
+		n.RedactedBy, n.RedactedReason, n.RedactedAt = r.Header.Get("X-User"), body.Reason, at
 		g.reply(w, http.StatusOK, n)
 	}
 }
@@ -460,8 +464,43 @@ func TestNoteRedact_AdminOnlyAndSaysWhatItLeavesBehind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(shown, "text redacted by root@example.com on 2026-12-11: a password was pasted") || strings.Contains(shown, "hunter2") {
+	if !strings.Contains(shown, "text redacted, and the note retired, by root@example.com on 2026-12-11: a password was pasted") || strings.Contains(shown, "hunter2") {
 		t.Errorf("show of a redacted note:\n%s", shown)
+	}
+	// One line says both: the reason is not given twice.
+	if strings.Count(shown, "a password was pasted") != 1 {
+		t.Errorf("the redaction reason appears %d times, want once:\n%s", strings.Count(shown, "a password was pasted"), shown)
+	}
+}
+
+// A note that was retired first and redacted later keeps both facts, each with its own words.
+func TestNoteShow_RetiredThenRedactedKeepsBothFacts(t *testing.T) {
+	g := newNotesGateway(t)
+	g.must(lead, "add", "pbs_x", "a thing")
+	g.must(lead, "retire", "note_0001", "--reason", "loader decommissioned")
+	g.must("root@example.com", "redact", "note_0001", "--reason", "named a person")
+	shown := g.must("", "show", "note_0001")
+	for _, want := range []string{"retired by alice@example.com on 2026-12-10: loader decommissioned", "text redacted by root@example.com on 2026-12-11: named a person"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("output missing %q:\n%s", want, shown)
+		}
+	}
+}
+
+// A redacted note is also retired, so the footer shows it as part of that count and the
+// numbers still add up; with none redacted nothing is added.
+func TestNoteList_FooterCountsRedactedAsPartOfRetired(t *testing.T) {
+	g := newNotesGateway(t)
+	g.must(lead, "add", "pbs_x", "kept")
+	g.must(lead, "add", "pbs_x", "retired normally")
+	g.must(lead, "retire", "note_0002", "--reason", "gone")
+	if out := g.must("", "list"); !strings.Contains(out, "2 note(s): 0 proposed (need a dba_lead), 1 confirmed, 1 retired.") {
+		t.Errorf("footer with nothing redacted:\n%s", out)
+	}
+	g.must(lead, "add", "pbs_x", "has a password in it")
+	g.must("root@example.com", "redact", "note_0003", "--reason", "a password was pasted")
+	if out := g.must("", "list"); !strings.Contains(out, "3 note(s): 0 proposed (need a dba_lead), 1 confirmed, 2 retired (1 redacted).") {
+		t.Errorf("footer with one redacted:\n%s", out)
 	}
 }
 
