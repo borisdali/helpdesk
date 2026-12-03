@@ -285,6 +285,63 @@ func TestCertHeadroom_StaleAgreesWithUncertified(t *testing.T) {
 	}
 }
 
+// The ranking comes from the certs; the rest is a courtesy. When the cost route fails the
+// certs are still ranked, without a cost; when the active playbooks cannot be read nothing is
+// marked stale (it cannot be known); when the catalog cannot be read the rows lose category
+// and severity and the output says so. None of them stops the list.
+func TestRunCertHeadroom_DegradesWithoutTheExtras(t *testing.T) {
+	g := headroomGateway(t)
+	g.costDown = true
+	out := runHeadroom(t, g, func(c *certHeadroomCommand) { c.Opts.All = true })
+	if !strings.Contains(out, "db-idle-in-transaction") || strings.Contains(out, " steps,") {
+		t.Errorf("with the cost route down the certs are ranked with no cost:\n%s", out)
+	}
+
+	g = headroomGateway(t)
+	g.activeDown = true
+	out = runHeadroom(t, g, nil)
+	if strings.Contains(out, "†") || !strings.Contains(out, "db-vacuum-needed") {
+		t.Errorf("without the active playbooks nothing can be called stale:\n%s", out)
+	}
+
+	g = headroomGateway(t)
+	out = runHeadroom(t, g, func(c *certHeadroomCommand) { c.Cfg.CatalogPath = "/no/such/failures.yaml" })
+	if !strings.Contains(out, "the fault catalog could not be read") || !strings.Contains(out, "db-tx-lock-chain-blocker") ||
+		strings.Contains(out, "(database, high)") {
+		t.Errorf("without the catalog the rows lose category and severity, and the output says so:\n%s", out)
+	}
+}
+
+// With no gateway the command fails with a message, not an empty list that reads as "all clear".
+func TestRunCertHeadroom_UnreachableGatewayIsAnError(t *testing.T) {
+	g := headroomGateway(t)
+	cfg := g.cfg()
+	g.srv.Close()
+	var out bytes.Buffer
+	err := runCertHeadroom(&out, &certHeadroomCommand{Opts: headroomOptions{Limit: 15}, Cfg: cfg})
+	if err == nil || !strings.Contains(err.Error(), "reading the certs") {
+		t.Errorf("err = %v, want a read failure", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("nothing is printed when the certs cannot be read: %q", out.String())
+	}
+}
+
+// --limit 0 means all of them, and a limit smaller than the list cuts it.
+func TestFormatHeadroom_LimitZeroShowsAll(t *testing.T) {
+	var certs []audit.FaultStabilityCert
+	for _, id := range []string{"a", "b", "c", "d"} {
+		certs = append(certs, hcert(id, "pbs_"+id, "1", 0.4, false, true, true))
+	}
+	rows := assessHeadroom(certs, "m", nil, nil, nil)
+	all := formatHeadroom(rows, "m", headroomOptions{Limit: 0}, 0)
+	two := formatHeadroom(rows, "m", headroomOptions{Limit: 2}, 0)
+	const rowMark = " run(s)  pass " // once per ranked row
+	if strings.Count(all, rowMark) != 4 || strings.Count(two, rowMark) != 2 {
+		t.Errorf("limit 0 shows %d rows and limit 2 shows %d, want 4 and 2:\n%s\n%s", strings.Count(all, rowMark), strings.Count(two, rowMark), all, two)
+	}
+}
+
 func TestParseCertHeadroomArgs(t *testing.T) {
 	t.Setenv("HELPDESK_MODEL_NAME", "m")
 	t.Setenv("FAULTTEST_GATEWAY_URL", "http://gw")

@@ -26,6 +26,8 @@ type compareGateway struct {
 	stats    map[string][]versionStats
 	// statsDown makes the version-stats route fail, as a gateway that cannot reach its store would.
 	statsDown bool
+	// costDown and activeDown do the same for the cert cost route and the active playbooks list.
+	costDown, activeDown bool
 }
 
 func newCompareGateway(t *testing.T) *compareGateway {
@@ -38,6 +40,10 @@ func newCompareGateway(t *testing.T) *compareGateway {
 	mux.HandleFunc("GET /api/v1/fleet/playbooks", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("series_id") != "" {
 			json.NewEncoder(w).Encode(map[string]any{"playbooks": g.versions[r.URL.Query().Get("series_id")]}) //nolint:errcheck
+			return
+		}
+		if g.activeDown {
+			http.Error(w, "store unavailable", http.StatusInternalServerError)
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{"playbooks": g.active}) //nolint:errcheck
@@ -54,6 +60,10 @@ func newCompareGateway(t *testing.T) *compareGateway {
 		json.NewEncoder(w).Encode(map[string]any{"certs": g.certs}) //nolint:errcheck
 	})
 	mux.HandleFunc("GET /api/v1/fleet/fault-stability/{id}/cost", func(w http.ResponseWriter, r *http.Request) {
+		if g.costDown {
+			http.Error(w, "store unavailable", http.StatusInternalServerError)
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{"costs": g.costs[r.PathValue("id")]}) //nolint:errcheck
 	})
 	mux.HandleFunc("GET /api/v1/fleet/fault-stability/{id}/history", func(w http.ResponseWriter, r *http.Request) {
