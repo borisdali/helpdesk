@@ -482,6 +482,38 @@ func TestSiteNoteHandlers_ListFiltersAndEligible(t *testing.T) {
 	}
 }
 
+// "What was this version told": list with used_by returns the notes a draft was built with,
+// whatever their status is now, and nothing for a draft built with none.
+func TestSiteNoteHandlers_ListUsedBy(t *testing.T) {
+	s := noteServer(t, true)
+	a := decodeNote(t, noteCall(t, s.handleCreate, "POST", "/x", protectLoader, alice))
+	b := decodeNote(t, noteCall(t, s.handleCreate, "POST", "/x", `{"series_id":"pbs_connection_remediate","text":"second"}`, alice))
+	for _, n := range []audit.SiteNote{a, b} {
+		noteCall(t, s.handleRecordUse, "POST", "/x", `{"playbook_id":"pb_draft1"}`, alice, "noteID", n.NoteID)
+	}
+	noteCall(t, s.handleRetire, "POST", "/x", `{"reason":"gone"}`, alice, "noteID", a.NoteID)
+
+	list := func(query string) []audit.SiteNote {
+		t.Helper()
+		w := noteCall(t, s.handleList, "GET", "/x?"+query, "", alice)
+		if w.Code != http.StatusOK {
+			t.Fatalf("list %s: %d %s", query, w.Code, w.Body)
+		}
+		var out []audit.SiteNote
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	got := list("used_by=pb_draft1")
+	if len(got) != 2 || got[0].NoteID != a.NoteID || got[0].Status != audit.NoteRetired || got[1].NoteID != b.NoteID {
+		t.Errorf("used_by = %+v, want both notes, the retired one still listed with its status now", got)
+	}
+	if got := list("used_by=pb_never"); got == nil || len(got) != 0 {
+		t.Errorf("used_by of a draft built with none = %v, want an empty list (not null)", got)
+	}
+}
+
 // The note and the drafts built with it, in one read.
 func TestSiteNoteHandlers_GetAndRecordUse(t *testing.T) {
 	s := noteServer(t, true)

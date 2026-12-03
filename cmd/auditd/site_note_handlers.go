@@ -266,14 +266,18 @@ func (s *siteNoteServer) handleCreate(w http.ResponseWriter, r *http.Request) {
 	writeNoteJSON(w, http.StatusCreated, createdNote{SiteNote: n, Warnings: s.seriesWarnings(r, n.SeriesID)})
 }
 
-// handleList: GET /v1/fleet/site-notes?series_id=&status=&eligible=true.
+// handleList: GET /v1/fleet/site-notes?series_id=&status=&eligible=true&used_by=<playbook_id>.
 // eligible=true is what a new version may be synthesized with (confirmed and not
-// expired) and needs series_id; it replaces status.
+// expired) and needs series_id; it replaces status. used_by is the notes a given version
+// was synthesized with, and replaces the other filters.
 func (s *siteNoteServer) handleList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var notes []*audit.SiteNote
 	var err error
-	if q.Get("eligible") == "true" {
+	if pb := q.Get("used_by"); pb != "" {
+		// The notes a playbook version was synthesized with, whatever their status now.
+		notes, err = s.store.UsedBy(r.Context(), pb)
+	} else if q.Get("eligible") == "true" {
 		if q.Get("series_id") == "" {
 			http.Error(w, "eligible=true needs series_id", http.StatusBadRequest)
 			return

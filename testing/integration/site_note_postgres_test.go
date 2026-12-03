@@ -97,6 +97,26 @@ func TestSiteNotes_Postgres(t *testing.T) {
 	if uses, err := notes.Uses(ctx, flag.NoteID); err != nil || len(uses) != 2 {
 		t.Errorf("Uses = %d, err %v, want 2", len(uses), err)
 	}
+
+	// "What was this draft told": the join from a draft back to its notes, with the status the
+	// note has now. The column list is prefixed because note_id is in both tables.
+	if err := notes.RecordUse(ctx, live.NoteID, "pb_pg_one"); err != nil {
+		t.Fatal(err)
+	}
+	usedBy, err := notes.UsedBy(ctx, "pb_pg_one")
+	if err != nil || len(usedBy) != 2 {
+		t.Fatalf("UsedBy(pb_pg_one) = %d notes, err %v, want 2", len(usedBy), err)
+	}
+	statuses := map[string]string{}
+	for _, n := range usedBy {
+		statuses[n.NoteID] = n.Status
+	}
+	if statuses[live.NoteID] != audit.NoteRetired || statuses[flag.NoteID] != audit.NoteConfirmed {
+		t.Errorf("UsedBy statuses = %v, want the retired note shown as retired and the flag as confirmed", statuses)
+	}
+	if got, err := notes.UsedBy(ctx, "pb_pg_two"); err != nil || len(got) != 1 || got[0].NoteID != flag.NoteID {
+		t.Errorf("UsedBy(pb_pg_two) = %+v, err %v, want only the flag", got, err)
+	}
 }
 
 // Redaction, the migration that adds its columns to a table created without them, and the

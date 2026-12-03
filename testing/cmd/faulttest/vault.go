@@ -3584,7 +3584,9 @@ func vaultSuggestUpdate(args []string) {
 		filePath   string
 		gatewayURL string
 		apiKey     string
+		noNotes    bool
 	)
+	fs.BoolVar(&noNotes, "no-notes", false, "Leave the series' confirmed site notes out of the draft (to compare a draft with and without them)")
 	fs.StringVar(&seriesID, "series-id", "", "Series ID of the playbook to update (required)")
 	fs.StringVar(&traceID, "trace-id", "", "Run ID or trace ID to synthesize from (auto-selected when omitted)")
 	fs.StringVar(&outcome, "outcome", "resolved", "Incident outcome: resolved or escalated")
@@ -3721,12 +3723,7 @@ func vaultSuggestUpdate(args []string) {
 	}
 
 	// Step 2: Synthesize proposed update via from-trace.
-	reqBody, _ := json.Marshal(map[string]string{
-		"trace_id":  traceID,
-		"outcome":   outcome,
-		"series_id": seriesID,
-		"version":   nextVersion(current.Version),
-	})
+	reqBody, _ := json.Marshal(suggestUpdateBody(traceID, outcome, seriesID, nextVersion(current.Version), noNotes))
 	reqURL := strings.TrimSuffix(gatewayURL, "/") + "/api/v1/fleet/playbooks/from-trace"
 	req, err := http.NewRequest(http.MethodPost, reqURL, bytes.NewReader(reqBody))
 	if err != nil {
@@ -3750,10 +3747,12 @@ func vaultSuggestUpdate(args []string) {
 		os.Exit(1)
 	}
 	var traceResult struct {
-		Draft      string   `json:"draft"`
-		Source     string   `json:"source"`
-		PlaybookID string   `json:"playbook_id"`
-		Warnings   []string `json:"warnings"`
+		Draft         string     `json:"draft"`
+		Source        string     `json:"source"`
+		PlaybookID    string     `json:"playbook_id"`
+		Warnings      []string   `json:"warnings"`
+		NotesUsed     []usedNote `json:"notes_used"`
+		NotesWarnings []string   `json:"notes_warnings"`
 	}
 	if err := json.Unmarshal(respBody, &traceResult); err != nil {
 		fmt.Fprintf(os.Stderr, "Error decoding response: %v\n", err)
@@ -3775,6 +3774,9 @@ func vaultSuggestUpdate(args []string) {
 	fmt.Println()
 	fmt.Println("--- PROPOSED DRAFT (from trace) ---")
 	fmt.Println(traceResult.Draft)
+	fmt.Println()
+
+	fmt.Print(formatNotesSection(seriesID, traceResult.NotesUsed, traceResult.NotesWarnings, noNotes))
 	fmt.Println()
 
 	if len(traceResult.Warnings) > 0 {
@@ -6180,6 +6182,16 @@ func vaultDiff(args []string) {
 		return
 	}
 	fmt.Printf("%d field(s) changed.\n\n", changed)
+
+	// The part of the diff that came from a note is the point of the version: say which notes
+	// it was built with, so it can be told from the part that did not.
+	usedNotes, notesErr := fetchNotesUsedBy(gatewayURL, apiKey, after.PlaybookID)
+	if notesErr != nil {
+		fmt.Printf("(The site notes this version was built with could not be read: %v)\n\n", notesErr)
+	} else if s := formatDiffNotes(after.Version, usedNotes); s != "" {
+		fmt.Print(s)
+		fmt.Println()
+	}
 	if !after.IsActive {
 		fmt.Printf("To activate:  faulttest vault activate %s --gateway %s --api-key <key>\n",
 			after.PlaybookID, strings.TrimSuffix(gatewayURL, "/"))
@@ -6235,6 +6247,7 @@ func vaultDiff(args []string) {
 			AfterSymptoms:     after.Symptoms,
 			AfterEscalation:   after.Escalation,
 			OperationalDrift:  operationalDrift,
+			SiteNotes:         judgeNotes(usedNotes),
 		},
 		before.Version,
 		after.Version,
@@ -6260,6 +6273,9 @@ func vaultDiff(args []string) {
 	fmt.Printf("Guidance quality:   %s\n", result.GuidanceQuality)
 	fmt.Printf("Escalation safety:  %s\n", result.EscalationSafety)
 	fmt.Printf("Reasoning:          %s\n", result.Reasoning)
+	if result.NotesCheck != "" {
+		fmt.Printf("Site notes:         %s\n", result.NotesCheck)
+	}
 	if modelName != "" {
 		fmt.Printf("Judge model:        %s\n", modelName)
 	}

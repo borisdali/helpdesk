@@ -281,6 +281,32 @@ func (s *SiteNoteStore) List(ctx context.Context, q SiteNoteQuery) ([]*SiteNote,
 	return out, rows.Err()
 }
 
+// UsedBy returns the notes a playbook version was synthesized with, oldest first. It is the
+// answer to "what was this version told", for the judge and for a person reading a diff.
+func (s *SiteNoteStore) UsedBy(ctx context.Context, playbookID string) ([]*SiteNote, error) {
+	var cols []string
+	for _, c := range strings.Split(siteNoteColumns, ",") {
+		cols = append(cols, "n."+strings.TrimSpace(c))
+	}
+	rows, err := s.db.QueryContext(ctx, rebind(s.isPostgres, `
+SELECT `+strings.Join(cols, ", ")+`
+FROM site_notes n JOIN site_note_uses u ON u.note_id = n.note_id
+WHERE u.playbook_id = ? ORDER BY n.created_at ASC, n.note_id ASC`), playbookID)
+	if err != nil {
+		return nil, fmt.Errorf("site notes used by %s: %w", playbookID, err)
+	}
+	defer rows.Close()
+	var out []*SiteNote
+	for rows.Next() {
+		n, err := scanSiteNote(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
 // Eligible returns the notes a new version of a series may be synthesized with:
 // confirmed, and not past their validity window at now.
 func (s *SiteNoteStore) Eligible(ctx context.Context, seriesID string, now time.Time) ([]*SiteNote, error) {

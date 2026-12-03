@@ -278,6 +278,41 @@ func TestSiteNote_RecordUse(t *testing.T) {
 	}
 }
 
+// "What was this version told": the notes a draft was built with, whatever their status now.
+func TestSiteNote_UsedBy(t *testing.T) {
+	ctx := context.Background()
+	s := siteNoteTestStore(t)
+	a, b, c := preRegistered("pbs_x", "first"), preRegistered("pbs_x", "second"), preRegistered("pbs_x", "never used")
+	for _, n := range []*SiteNote{a, b, c} {
+		if err := s.Create(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	for _, u := range [][2]string{{a.NoteID, "pb_1"}, {b.NoteID, "pb_1"}, {a.NoteID, "pb_2"}} {
+		if err := s.RecordUse(ctx, u[0], u[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Retire(ctx, a.NoteID, "alice@example.com", "gone"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.UsedBy(ctx, "pb_1")
+	if err != nil || len(got) != 2 || got[0].Text != "first" || got[1].Text != "second" {
+		t.Fatalf("UsedBy(pb_1) = %+v, err %v, want first and second in the order written", got, err)
+	}
+	if got[0].Status != NoteRetired {
+		t.Errorf("UsedBy reports the note's status now (%q), not when it was used: a retired note is still what the version was told", got[0].Status)
+	}
+	if got, _ := s.UsedBy(ctx, "pb_2"); len(got) != 1 || got[0].Text != "first" {
+		t.Errorf("UsedBy(pb_2) = %+v, want only the first note", got)
+	}
+	if got, err := s.UsedBy(ctx, "pb_none"); err != nil || len(got) != 0 {
+		t.Errorf("UsedBy of a version built with no notes = %+v, err %v, want none", got, err)
+	}
+}
+
 // Dates a note does not have must not appear in its JSON as year 1.
 func TestSiteNote_JSONOmitsUnsetDates(t *testing.T) {
 	b, err := json.Marshal(&SiteNote{NoteID: "note_1", SeriesID: "s", Text: "t", Status: NoteProposed, Source: NoteGateFlag, CreatedBy: "u", CreatedAt: time.Now()})

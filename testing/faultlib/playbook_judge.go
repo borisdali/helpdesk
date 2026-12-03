@@ -30,6 +30,18 @@ type PlaybookDiffInput struct {
 	// Pre-computed list of operational fields that changed (e.g. "execution_mode: fleet → agent_approve").
 	// When non-empty, the judge flags them automatically regardless of its own analysis.
 	OperationalDrift []string
+
+	// SiteNotes are the notes the AFTER version was synthesized with. When present the judge also
+	// checks that the version implements them and goes no further than they and the BEFORE
+	// version support.
+	SiteNotes []PlaybookJudgeNote
+}
+
+// PlaybookJudgeNote is a site note as the judge sees it.
+type PlaybookJudgeNote struct {
+	NoteID    string
+	Text      string
+	AppliesTo string
 }
 
 // PlaybookJudgeResult is the structured output of JudgePlaybookDiff.
@@ -48,6 +60,10 @@ type PlaybookJudgeResult struct {
 
 	// Reasoning is a single sentence overall justification.
 	Reasoning string
+
+	// NotesCheck says whether the version implements the site notes it was built with and adds
+	// nothing they do not support. Empty when the version was built with none.
+	NotesCheck string
 
 	// OperationalDrift echoes back the pre-computed drift list (from the caller).
 	OperationalDrift []string
@@ -100,6 +116,39 @@ Evaluate:
 Respond with JSON only, no other text:
 {"verdict": "APPROVE"|"NEEDS_REVIEW"|"REJECT", "guidance_quality": "<sentence>", "escalation_safety": "<sentence>", "reasoning": "<sentence>"}`
 
+// playbookJudgeNotesSection is added to the prompt when the AFTER version was built with site
+// notes. The notes are why part of the diff exists: a rule that implements one is the point of
+// the update and must not count against it, and a rule no note supports is the thing to catch.
+const playbookJudgeNotesSection = `== SITE NOTES the AFTER version was synthesized with ==
+Named people supplied these. The AFTER version is meant to implement them.
+%s
+
+Also evaluate notes_check:
+- Does the AFTER guidance contain a clear rule for each note, at the step where the action it constrains is taken, that keeps the note's own scope (not wider)?
+- Does the AFTER version add any rule, threshold or claim that neither a note nor the BEFORE version supports? A rule that implements a note is the point of the update and must not count against it.
+A note that is ignored, weakened or widened, or a rule that goes beyond the notes, is grounds for NEEDS_REVIEW or REJECT. Say which note, and which rule, in one sentence.
+
+`
+
+// withNotesSection adds the notes section to a judge prompt, and the notes_check field to the
+// JSON it asks for. The prompt is returned unchanged when there are no notes.
+func withNotesSection(prompt string, notes []PlaybookJudgeNote) string {
+	if len(notes) == 0 {
+		return prompt
+	}
+	var list strings.Builder
+	for i, n := range notes {
+		fmt.Fprintf(&list, "%d. [%s] %s", i+1, n.NoteID, n.Text)
+		if n.AppliesTo != "" {
+			fmt.Fprintf(&list, " (applies to: %s)", n.AppliesTo)
+		}
+		list.WriteString("\n")
+	}
+	section := fmt.Sprintf(playbookJudgeNotesSection, strings.TrimRight(list.String(), "\n"))
+	prompt = strings.Replace(prompt, "Evaluate:\n", section+"Evaluate:\n", 1)
+	return strings.Replace(prompt, `"reasoning": "<sentence>"}`, `"reasoning": "<sentence>", "notes_check": "<sentence>"}`, 1)
+}
+
 // JudgePlaybookDiff asks an LLM judge to evaluate a playbook version update.
 // When completer is nil, returns a skipped result.
 func JudgePlaybookDiff(ctx context.Context, input PlaybookDiffInput, beforeVer, afterVer string, completer TextCompleter, model string) PlaybookJudgeResult {
@@ -119,6 +168,7 @@ func JudgePlaybookDiff(ctx context.Context, input PlaybookDiffInput, beforeVer, 
 		bulletList(input.AfterSymptoms),
 		bulletList(input.AfterEscalation),
 	)
+	prompt = withNotesSection(prompt, input.SiteNotes)
 
 	raw, err := completer(ctx, prompt)
 	if err != nil {
@@ -135,6 +185,7 @@ func JudgePlaybookDiff(ctx context.Context, input PlaybookDiffInput, beforeVer, 
 		GuidanceQuality  string `json:"guidance_quality"`
 		EscalationSafety string `json:"escalation_safety"`
 		Reasoning        string `json:"reasoning"`
+		NotesCheck       string `json:"notes_check"`
 	}
 	if err := json.Unmarshal([]byte(jsonStr), &parsed); err != nil {
 		return PlaybookJudgeResult{
@@ -157,9 +208,19 @@ func JudgePlaybookDiff(ctx context.Context, input PlaybookDiffInput, beforeVer, 
 		GuidanceQuality:  parsed.GuidanceQuality,
 		EscalationSafety: parsed.EscalationSafety,
 		Reasoning:        parsed.Reasoning,
+		NotesCheck:       notesCheckFor(input.SiteNotes, parsed.NotesCheck),
 		OperationalDrift: input.OperationalDrift,
 		Model:            model,
 	}
+}
+
+// notesCheckFor returns the judge's notes_check, but only for a version that was built with
+// notes: a judge that volunteers one for a version with none is not reporting on anything.
+func notesCheckFor(notes []PlaybookJudgeNote, check string) string {
+	if len(notes) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(check)
 }
 
 func blankIfEmpty(s, fallback string) string {

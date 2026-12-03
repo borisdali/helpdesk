@@ -31,6 +31,10 @@ type PlaybookFromTraceRequest struct {
 	Outcome  string `json:"outcome"`             // "resolved" | "escalated"
 	SeriesID string `json:"series_id,omitempty"` // pin draft to existing series (suggest-update)
 	Version  string `json:"version,omitempty"`   // explicit version for the draft (suggest-update)
+	// NoNotes leaves the series' site notes out of the prompt. By default a draft pinned to a
+	// series is synthesized with the series' confirmed, unexpired notes; this is for comparing
+	// a draft with and without them.
+	NoNotes bool `json:"no_notes,omitempty"`
 }
 
 // PlaybookFromTraceResponse is returned by handlePlaybookFromTrace.
@@ -41,6 +45,14 @@ type PlaybookFromTraceResponse struct {
 	Source     string   `json:"source"`                // trace_id used as source
 	PlaybookID string   `json:"playbook_id,omitempty"` // ID of the persisted draft (empty if auditd unavailable)
 	Warnings   []string `json:"warnings,omitempty"`    // protocol violations detected in the draft
+	// NotesUsed are the site notes the draft was synthesized with: the series' confirmed,
+	// unexpired notes. Empty when it had none, or when NoNotes was set.
+	NotesUsed []SiteNoteRef `json:"notes_used,omitempty"`
+	// NotesWarnings say when the draft is not what a person who confirmed a note would assume:
+	// the notes could not be read, so it was built without them, or the link between the notes
+	// and the draft could not be recorded. They are kept apart from Warnings, which are about
+	// the draft's protocol.
+	NotesWarnings []string `json:"notes_warnings,omitempty"`
 }
 
 // fromTracePromptTemplate is used for cold synthesis when no active playbook exists.
@@ -151,6 +163,22 @@ func (g *Gateway) handlePlaybookFromTrace(w http.ResponseWriter, r *http.Request
 		prompt = fmt.Sprintf(fromTracePromptTemplate, req.Outcome, traceJSON)
 	}
 
+	// A draft pinned to a series is built with that series' site notes: what named people
+	// know about the system, which neither the trace nor the active playbook can say. If the
+	// notes cannot be read the draft is still produced, and says it was built without them: a
+	// person who has confirmed a note must not assume a draft carries it when it does not.
+	var notes []audit.SiteNote
+	var noteWarnings []string
+	if req.SeriesID != "" && !req.NoNotes && g.auditURL != "" {
+		var nerr error
+		if notes, nerr = g.fetchEligibleSiteNotes(r.Context(), req.SeriesID); nerr != nil {
+			slog.Warn("from-trace: could not read site notes; the draft is built without them", "series_id", req.SeriesID, "err", nerr)
+			noteWarnings = append(noteWarnings, fmt.Sprintf("site notes for %s could not be read (%v): this draft was built WITHOUT them", req.SeriesID, nerr))
+			notes = nil
+		}
+		prompt = withSiteNotes(prompt, notes)
+	}
+
 	draft, err := g.plannerLLM(r.Context(), prompt)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "LLM synthesis failed: "+err.Error())
@@ -248,6 +276,12 @@ func (g *Gateway) handlePlaybookFromTrace(w http.ResponseWriter, r *http.Request
 			} else {
 				playbookID = id
 				slog.Info("from-trace: persisted draft playbook", "playbook_id", playbookID, "series_id", pb.SeriesID)
+				if len(notes) > 0 {
+					if uerr := g.recordSiteNoteUses(r.Context(), notes, playbookID, r.Header.Get("X-User")); uerr != nil {
+						slog.Warn("from-trace: draft built with site notes but the link could not be recorded", "playbook_id", playbookID, "err", uerr)
+						noteWarnings = append(noteWarnings, fmt.Sprintf("the draft was built with %d site note(s) but recording which could not be completed (%v): `vault diff` may not list them", len(notes), uerr))
+					}
+				}
 				// v0.29 incident-entity design follow-up (see docs/INCIDENTS.md):
 				// this is the one place both /from-trace callers converge
 				// (faulttest's own direct call, and create_incident_bundle's) —
@@ -264,6 +298,9 @@ func (g *Gateway) handlePlaybookFromTrace(w http.ResponseWriter, r *http.Request
 		Source:     req.TraceID,
 		PlaybookID: playbookID,
 		Warnings:   warnings,
+		NotesUsed:  siteNoteRefs(notes),
+		// Said apart from Warnings: they are about the notes, not the draft's protocol.
+		NotesWarnings: noteWarnings,
 	})
 }
 

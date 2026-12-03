@@ -1260,6 +1260,20 @@ Proposed draft saved as: pb_proposed_001 (inactive, source=generated, series: pb
 
 Note that activation is always a separate human step — no draft auto-activates, regardless of how it was created. The human gate exists so you can review the LLM's synthesis before it runs on real infrastructure.
 
+**Site notes**   
+A draft is built with the series' confirmed, unexpired [site notes](#vault-note): what named people know about the system, which neither the trace nor the active version can say. The proposal says which it was built with and which it was not:
+
+```
+--- SITE NOTES ---
+The draft was built with 1 confirmed note(s) of pbs_connection_remediate:
+  note_ab12cd34  ldgr_sync is the nightly ledger loader; never terminate its sessions  (applies to: ledger-db, nightly 01:00-03:00)
+Read the draft for a rule for each one before activating. `faulttest vault diff <active> <draft> --judge` checks that for you.
+```
+
+The prompt tells the model to put a rule for each note where the action it constrains is taken, to keep the note's scope, to cite the note (`(site note note_ab12cd34)`), to add nothing that no note, the existing guidance or the trace supports and, where a note forbids acting on something, to still do the job on everything else and spare only what the note names. If the series has no confirmed notes the prompt is unchanged and the section says so. `--no-notes` leaves them out, to compare a draft with and without them.
+
+If the notes cannot be read, the draft is still produced and the section says it was built **without** them, under `About the notes, read before activating`: someone who has confirmed a note must not assume a draft carries it when it does not. The same goes if the draft was built with notes but the link to them could not be recorded.
+
 ### vault drafts
 
 ```bash
@@ -1386,6 +1400,15 @@ Judge model:        claude-haiku-4-5-20251001
 | `APPROVE` | ✓ | Change is clearly beneficial — safe to activate |
 | `NEEDS_REVIEW` | ? | Mixed or uncertain — human review recommended before activating |
 | `REJECT` | ✗ | Change introduces risk or is a regression |
+
+**A version built with site notes**   
+After the field diff, `vault diff` lists the [site notes](#vault-note) the proposed version was built with, including any that are no longer confirmed (the version keeps their rule until a new one replaces it). With `--judge`, the judge is given the same notes and asked one more question, printed as `Site notes:`: does the version contain a clear rule for each note, at the step where the action it constrains is taken, with the note's scope kept and does it add any rule, threshold or claim that neither a note nor the active version supports?   
+
+A rule that implements a note is the point of the update and does not count against it. A note that is ignored, weakened or widened or a rule that goes beyond the notes, is grounds for `NEEDS_REVIEW` or `REJECT`. A version built with no notes is judged exactly as before.
+
+```
+Site notes:         note_ab12cd34 is implemented at the termination step with its scope kept and nothing else was added.
+```
 
 The judge evaluates **knowledge fields only** (`guidance`, `symptoms`, `escalation`, `name`, `description`). It does not score operational fields (`execution_mode`, `approval_mode`) — those are controlled by operators, not synthesised from traces. If an operational field changed anyway (e.g. via a direct API edit), the judge prints a warning banner above the verdict:
 
@@ -1636,10 +1659,10 @@ The database cannot tell the agent that one of its idle sessions is the nightly 
 Knowledge can be written ahead of a playbook that does not exist yet, so a note on an unknown series is not refused. But a typo would otherwise record fine and reach nothing, so the service warns and names the closest series (`Did you mean pbs_connection_remediate?`). `list` marks a live note whose series has no playbook version at all with `NO SUCH SERIES`. If the versions cannot be read it says nothing, rather than accuse a series of having none. Which real series a note belongs on is still the author's call: a rule about what a fix should not do belongs on the remediation series, not the triage one.
 
 **Notes are never deleted**   
-Retiring keeps the row, and a version built with a note is linked to it, so "why does 1.8 say never to kill `ldgr_sync`" always has an answer. The one exception is `redact`, for something that should never have been stored: free text from people will sometimes hold a hostname, a credential or a name. It takes the **`admin`** role, not `dba_lead`, and needs a reason (say why, not what: the reason is recorded in the clear). It replaces the note's text and scope with `[redacted]`, keeps the row, its dates and its links, and retires the note if it was not already, since a rule with no words cannot go into a version. It does not reach into a playbook version that already carries the rule: that text is a new version's to replace.
+Retiring keeps the row and a version built with a note is linked to it, so "why does 1.8 say never to kill `ldgr_sync`" always has an answer. The one exception is `redact`, for something that should never have been stored: free text from people will sometimes hold a hostname, a credential or a name. It takes the **`admin`** role, not `dba_lead` and needs a reason (say why, not what: the reason is recorded in the clear). It replaces the note's text and scope with `[redacted]`, keeps the row, its dates and its links and retires the note if it was not already, since a rule with no words cannot go into a version. It does not reach into a playbook version that already carries the rule: that text is a new version's to replace.
 
 **Every change is in the audit trail**   
-Recording, confirming, retiring, redacting and building a draft with a note each write a `site_note` event to the audit trail, hash-chained like the rest: who, what happened, the note's status after, the run a gate flag was raised on, and the draft a note was used for. The event carries a **digest of the note's content, not the content**. If the chain held the text, a redaction would break chain verification. With a digest the trail still proves that a note with that content was confirmed by a named person, and a redaction event carries the digest of what was removed. A refused request changes nothing and records nothing.
+Recording, confirming, retiring, redacting and building a draft with a note each write a `site_note` event to the audit trail, hash-chained like the rest: who, what happened, the note's status after, the run a gate flag was raised on and the draft a note was used for. The event carries a **digest of the note's content, not the content**. If the chain held the text, a redaction would break chain verification. With a digest the trail still proves that a note with that content was confirmed by a named person and a redaction event carries the digest of what was removed. A refused request changes nothing and records nothing.
 
 **`list` shows what needs a person and what a note has already done**   
 Proposals come first, then confirmed notes, then retired ones. For each note it shows the playbook versions it was built into. A note that has been retired or has expired is not removed from a version that already carries its rule: the rule stays until the next version replaces it. `list` therefore says so, on a line starting `STALE` or `EXPIRED`, when an active version still has the rule and it shows `REVIEW DUE` once a note is past its review date.
@@ -1649,7 +1672,8 @@ Proposals come first, then confirmed notes, then retired ones. For each note it 
 * A note does not make the agent able to do anything it could not do. The loader example works because `terminate_idle_connections` takes `exclude_applications`, so the agent can spare a named application. The note supplies which one.
 * Notes show the mechanism works when someone supplies the knowledge. They say nothing about how often an operator has knowledge like this.
 
-*Status:* notes are recorded, confirmed, retired and listed. Generating a new version from a trace does not read them yet.
+**Where a note takes effect**   
+A confirmed, unexpired note is used when a new version of its series is generated: [`vault suggest-update`](#vault-suggest-update) (and the `from-trace` call under it) puts the series' notes into the prompt with rules for using them and records which draft was built with which note. The note does not reach the agent any other way. It becomes part of a version, so it goes through the same judge, human activation, certification, comparison and rollback as any other change to a playbook. Injecting notes into the agent's prompt at run time would be faster and would skip all of that.
 
 ### vault discard
 
@@ -1995,6 +2019,9 @@ Content-Type: application/json
 | `outcome` | no | `"resolved"` (default) or `"escalated"` — shapes the synthesis prompt |
 | `series_id` | no | Pin the draft to an existing series. When omitted a new `pbs_generated_*` series is created |
 | `version` | no | Version string for the draft. When omitted, whatever the LLM emits is used (often blank) |
+| `no_notes` | no | `true` leaves the series' [site notes](#vault-note) out of the prompt. Notes apply only to a draft pinned to a `series_id` |
+
+The response carries `notes_used` (the notes the draft was synthesized with) and `notes_warnings` (the notes could not be read, so the draft was built without them or the link could not be recorded), apart from the protocol `warnings`.
 
 `series_id` and `version` are set automatically by `vault suggest-update` — they exist so the CLI can ensure the draft lands in the right series with the right version without a separate PATCH call.
 
