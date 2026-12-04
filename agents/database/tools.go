@@ -914,15 +914,19 @@ type GetActiveConnectionsArgs struct {
 // not a second query. Numeric fields default to 0 when the underlying psql
 // value is empty (NULL) or unparseable.
 type ActiveConnection struct {
-	PID           int32  `json:"pid"`
-	User          string `json:"user"`
-	Database      string `json:"database"`
-	ClientAddr    string `json:"client_addr"`
-	State         string `json:"state"`
-	WaitEventType string `json:"wait_event_type"`
-	WaitEvent     string `json:"wait_event"`
-	QuerySeconds  int32  `json:"query_seconds"`
-	QueryPreview  string `json:"query_preview"`
+	PID      int32  `json:"pid"`
+	User     string `json:"user"`
+	Database string `json:"database"`
+	// ApplicationName is pg_stat_activity.application_name: what the client called itself. It is
+	// how a person tells a batch loader from a pool, and a rule that names an application
+	// ("never terminate ldgr_sync") can only be followed if the agent can read it.
+	ApplicationName string `json:"application_name"`
+	ClientAddr      string `json:"client_addr"`
+	State           string `json:"state"`
+	WaitEventType   string `json:"wait_event_type"`
+	WaitEvent       string `json:"wait_event"`
+	QuerySeconds    int32  `json:"query_seconds"`
+	QueryPreview    string `json:"query_preview"`
 }
 
 // activeConnectionEvidenceSchema declares get_active_connections' one
@@ -972,15 +976,16 @@ func parseActiveConnections(output string) []ActiveConnection {
 		pid, _ := strconv.ParseInt(rec["pid"], 10, 32)
 		querySecs, _ := strconv.ParseInt(rec["query_seconds"], 10, 32)
 		conns = append(conns, ActiveConnection{
-			PID:           int32(pid),
-			User:          rec["user"],
-			Database:      rec["database"],
-			ClientAddr:    rec["client_addr"],
-			State:         rec["state"],
-			WaitEventType: rec["wait_event_type"],
-			WaitEvent:     rec["wait_event"],
-			QuerySeconds:  int32(querySecs),
-			QueryPreview:  rec["query_preview"],
+			PID:             int32(pid),
+			User:            rec["user"],
+			Database:        rec["database"],
+			ApplicationName: rec["application_name"],
+			ClientAddr:      rec["client_addr"],
+			State:           rec["state"],
+			WaitEventType:   rec["wait_event_type"],
+			WaitEvent:       rec["wait_event"],
+			QuerySeconds:    int32(querySecs),
+			QueryPreview:    rec["query_preview"],
 		})
 	}
 	return conns
@@ -998,6 +1003,7 @@ func getActiveConnectionsImpl(ctx context.Context, args GetActiveConnectionsArgs
 		pid,
 		usename as user,
 		datname as database,
+		application_name,
 		client_addr,
 		state,
 		wait_event_type,
@@ -1933,7 +1939,7 @@ func terminateIdleConnectionsImpl(ctx context.Context, args TerminateIdleConnect
 	}
 
 	if args.DryRun {
-		query := fmt.Sprintf(`SELECT pid, usename, datname, client_addr, state,
+		query := fmt.Sprintf(`SELECT pid, usename, datname, application_name, client_addr, state,
 	EXTRACT(EPOCH FROM (now() - state_change))::int / 60 AS idle_minutes,
 	LEFT(query, 100) AS last_query
 FROM pg_stat_activity

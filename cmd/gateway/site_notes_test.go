@@ -136,7 +136,16 @@ func TestFromTrace_BuildsTheDraftWithTheSeriesNotes(t *testing.T) {
 		`End each such rule with "(site note <note_id>)"`,
 		"Do not add any rule, threshold or claim that comes from no note",
 		"still do the job on everything else", // a prohibition must not become a blanket escalation
-		"EXISTING PLAYBOOK",                   // the update prompt is intact
+		// Each of these answers something a draft did with a note (scenario A, attempt 1): it turned
+		// an unconditional "never" into "01:00-03:00 on ledger-db", wrote "UTC" the note never said,
+		// added an escalation that stops the whole job, and told the agent to cross-reference an
+		// application name its tools do not show.
+		`a note that says "never" is not a rule for some hours or some hosts`,
+		"no time zone, unit, hour, host, threshold or condition",
+		"A note with no \"applies to\" holds everywhere this playbook is used and at every hour",
+		"Do not write an escalation or deferral criterion whose effect is to stop the whole job",
+		"do not tell the agent to look it up or cross-reference it: tell it to pass the name to the tool argument",
+		"EXISTING PLAYBOOK", // the update prompt is intact
 		"Step 1: call terminate_idle_connections",
 	} {
 		if !strings.Contains(prompt, want) {

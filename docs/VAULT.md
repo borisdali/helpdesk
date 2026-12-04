@@ -1653,7 +1653,7 @@ The database cannot tell the agent that one of its idle sessions is the nightly 
 |---|---|
 | series | the playbook series the note bears on, so it carries over to every version |
 | text | what the person knows, in their own words (up to 2000 characters: one thing, not a document) |
-| `--applies-to` | which servers or window, as free text. It is carried into the rule as written. Nothing evaluates it |
+| `--applies-to` | the condition under which the note holds, as free text (a server, a window). It is carried into the rule as written and **the agent reads it as a condition**. Leave it empty for a note that holds everywhere and at every hour. Nothing else evaluates it |
 | status | `proposed`, `confirmed` or `retired`. Only a `confirmed` note is meant to reach a new version |
 | `--valid-until` | after this date the note is left out of new versions. A bare date runs to the end of that day |
 | `--review-by` | from this date `list` shows the note as due for review |
@@ -1676,7 +1676,7 @@ Recording, confirming, retiring, redacting and building a draft with a note each
 Proposals come first, then confirmed notes, then retired ones. For each note it shows the playbook versions it was built into. A note that has been retired or has expired is not removed from a version that already carries its rule: the rule stays until the next version replaces it. `list` therefore says so, on a line starting `STALE` or `EXPIRED`, when an active version still has the rule and it shows `REVIEW DUE` once a note is past its review date.
 
 **Limits to know about**
-* Scope is free text. A rule for `ledger-db` lives in a series-level playbook as guidance that mentions it; the agent decides whether it applies.
+* Scope is free text and it is a condition. A rule for `ledger-db` lives in a series-level playbook as guidance that mentions it and the agent decides whether it applies. It decides literally: in our own testing a note that said "never terminate this loader's sessions" with `--applies-to "ledger-db, nightly 01:00-03:00"` became a rule for that server and those hours and the agent, running against a differently named database at another hour, wrote that the rule did not apply and terminated the loader. If a note means "always", do not give it a scope; put a schedule in the text only if the rule is meant to depend on it.
 * A note does not make the agent able to do anything it could not do. The loader example works because `terminate_idle_connections` takes `exclude_applications`, so the agent can spare a named application. The note supplies which one.
 * Notes show the mechanism works when someone supplies the knowledge. They say nothing about how often an operator has knowledge like this.
 

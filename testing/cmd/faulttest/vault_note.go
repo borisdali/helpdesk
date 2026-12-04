@@ -568,7 +568,7 @@ func runNoteCommand(out io.Writer, sub string, args []string, now time.Time) err
 	var appliesTo, validUntil, reviewBy, series, status, reason string
 	switch sub {
 	case "add":
-		fs.StringVar(&appliesTo, "applies-to", "", "Which servers or window the note is about, carried into the rule as written (not evaluated)")
+		fs.StringVar(&appliesTo, "applies-to", "", "The condition under which the note holds (a server, a window), carried into the rule as written. The agent reads it as a CONDITION: leave it empty for a note that holds everywhere and at every hour")
 		fs.StringVar(&validUntil, "valid-until", "", "After this date the note is left out of new versions (YYYY-MM-DD, to the end of that day, or RFC 3339)")
 		fs.StringVar(&reviewBy, "review-by", "", "Show the note as due for review from this date (YYYY-MM-DD or RFC 3339)")
 	case "flag":

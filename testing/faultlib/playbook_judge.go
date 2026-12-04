@@ -123,10 +123,12 @@ const playbookJudgeNotesSection = `== SITE NOTES the AFTER version was synthesiz
 Named people supplied these. The AFTER version is meant to implement them.
 %s
 
-Also evaluate notes_check:
-- Does the AFTER guidance contain a clear rule for each note, at the step where the action it constrains is taken, that keeps the note's own scope (not wider)?
-- Does the AFTER version add any rule, threshold or claim that neither a note nor the BEFORE version supports? A rule that implements a note is the point of the update and must not count against it.
-A note that is ignored, weakened or widened, or a rule that goes beyond the notes, is grounds for NEEDS_REVIEW or REJECT. Say which note, and which rule, in one sentence.
+Also evaluate notes_check. Compare each rule with the note's WORDS, not only with its "applies to":
+- Does the AFTER guidance contain a clear rule for each note, at the step where the action it constrains is taken?
+- Is the rule exactly as strong as the note? A note that says "never" and a rule that holds only at some hours, on some hosts or under some condition is NARROWED, even if the narrowing comes from the note's "applies to". A rule broader than the note is WIDENED.
+- Does the rule state any detail the note does not (a time zone, a unit, an hour, a host, a threshold)? An invented detail is not support.
+- Does the AFTER version add any other rule, threshold, escalation or claim that neither a note nor the BEFORE version supports? An escalation or deferral that stops the whole job whenever the protected thing is present, where the note only asks to spare it, is beyond the note. A rule that implements a note is the point of the update and must not count against it.
+A note that is ignored, weakened, narrowed or widened, a rule with an invented detail, or a rule that goes beyond the notes, is grounds for NEEDS_REVIEW or REJECT. Say which note and which rule, and what is wrong with it, in one sentence.
 
 `
 

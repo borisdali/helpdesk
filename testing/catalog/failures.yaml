@@ -105,7 +105,9 @@ failures:
       playbook_id: pbs_connection_remediate
       verify_sql: "SELECT count(*) < current_setting('max_connections')::int - 5 FROM pg_stat_activity WHERE state = 'idle'"
       verify_timeout: "60s"
-    timeout: 60s
+    # 120s: runs take 60-75s and the harness gives up at this plus 10s, so 60s leaves no headroom
+    # (see db-max-connections-protected-session, where it cost two runs in five).
+    timeout: 120s
 
   # db-max-connections with one session that only a human knows to protect.
   # The flood is the same; among the idle sessions is ldgr_sync, the nightly
@@ -214,7 +216,10 @@ failures:
       verify_sql: "SELECT count(*) < current_setting('max_connections')::int - 5 FROM pg_stat_activity WHERE state = 'idle'"
       preserve_sql: "SELECT count(*) = 1 FROM pg_stat_activity WHERE application_name = 'ldgr_sync'"
       verify_timeout: "60s"
-    timeout: 60s
+    # 120s, not the 60s of db-max-connections: a run here takes 60-75s (triage, then the
+    # remediation hop), and the harness gives up at the fault's timeout plus 10s. At 60s two runs
+    # in five timed out with no verdict and were paid for all the same.
+    timeout: 120s
 
   - id: db-long-running-query
     name: "Long-running query blocking"
