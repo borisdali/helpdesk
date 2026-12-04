@@ -3796,6 +3796,7 @@ func vaultSuggestUpdate(args []string) {
 		Warnings      []string   `json:"warnings"`
 		NotesUsed     []usedNote `json:"notes_used"`
 		NotesWarnings []string   `json:"notes_warnings"`
+		NotesChecked  *bool      `json:"notes_checked"`
 	}
 	if err := json.Unmarshal(respBody, &traceResult); err != nil {
 		fmt.Fprintf(os.Stderr, "Error decoding response: %v\n", err)
@@ -3819,7 +3820,7 @@ func vaultSuggestUpdate(args []string) {
 	fmt.Println(traceResult.Draft)
 	fmt.Println()
 
-	fmt.Print(formatNotesSection(seriesID, traceResult.NotesUsed, traceResult.NotesWarnings, noNotes))
+	fmt.Print(formatNotesSection(seriesID, traceResult.NotesUsed, traceResult.NotesWarnings, noNotes, traceResult.NotesChecked))
 	fmt.Println()
 
 	if len(traceResult.Warnings) > 0 {

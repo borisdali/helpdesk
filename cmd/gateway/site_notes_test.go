@@ -159,6 +159,32 @@ func TestFromTrace_BuildsTheDraftWithTheSeriesNotes(t *testing.T) {
 	}
 }
 
+// notes_checked is how a caller tells a series with no notes from a gateway that predates them:
+// it is present, true, whenever the gateway looked for the series' notes, whether or not it
+// found any, and false when it was told not to.
+func TestFromTrace_ReportsWhetherItLookedForNotes(t *testing.T) {
+	a := newNotesAuditd(t)
+	a.notes = nil
+	_, resp, _ := fromTrace(t, a, nil)
+	if resp.NotesChecked == nil || !*resp.NotesChecked {
+		t.Errorf("notes_checked = %v for a series with no notes: it looked, so it must say true (absent would read as an older gateway)", resp.NotesChecked)
+	}
+	b := newNotesAuditd(t)
+	b.notes = []audit.SiteNote{loaderNote}
+	_, resp, _ = fromTrace(t, b, map[string]any{"no_notes": true})
+	if resp.NotesChecked == nil || *resp.NotesChecked {
+		t.Errorf("notes_checked = %v with no_notes: want present and false", resp.NotesChecked)
+	}
+	// And it is in the JSON itself, not only in the Go struct: an older gateway is told by its absence.
+	c := newNotesAuditd(t)
+	var raw string
+	g := newFromTraceGateway(func(_ context.Context, p string) (string, error) { return "name: N\ndescription: d\n", nil }, c.srv.URL, "")
+	raw = doFromTraceRequestAs(t, g, map[string]any{"trace_id": "tr_notes", "outcome": "resolved", "series_id": "pbs_connection_remediate"}, "alice@example.com").Body.String()
+	if !strings.Contains(raw, `"notes_checked":true`) {
+		t.Errorf("the response has no notes_checked: %s", raw)
+	}
+}
+
 // With nothing to add, the prompt is what it always was, byte for byte: a series with no notes
 // must not change how its drafts are made.
 func TestFromTrace_NoNotesLeavesThePromptUntouched(t *testing.T) {

@@ -48,6 +48,13 @@ type PlaybookFromTraceResponse struct {
 	// NotesUsed are the site notes the draft was synthesized with: the series' confirmed,
 	// unexpired notes. Empty when it had none, or when NoNotes was set.
 	NotesUsed []SiteNoteRef `json:"notes_used,omitempty"`
+	// NotesChecked says whether this gateway looked for the series' site notes: true when it
+	// did (whether or not it found any), false when it was told not to (no_notes) or the draft
+	// is not pinned to a series. It is present in every response of a gateway that knows about
+	// notes and absent from one that does not, which is how a caller tells "this series has no
+	// notes" from "this gateway predates them": an older gateway builds the draft without notes
+	// that exist, and says nothing.
+	NotesChecked *bool `json:"notes_checked,omitempty"`
 	// NotesWarnings say when the draft is not what a person who confirmed a note would assume:
 	// the notes could not be read, so it was built without them, or the link between the notes
 	// and the draft could not be recorded. They are kept apart from Warnings, which are about
@@ -169,7 +176,8 @@ func (g *Gateway) handlePlaybookFromTrace(w http.ResponseWriter, r *http.Request
 	// person who has confirmed a note must not assume a draft carries it when it does not.
 	var notes []audit.SiteNote
 	var noteWarnings []string
-	if req.SeriesID != "" && !req.NoNotes && g.auditURL != "" {
+	notesChecked := req.SeriesID != "" && !req.NoNotes && g.auditURL != ""
+	if notesChecked {
 		var nerr error
 		if notes, nerr = g.fetchEligibleSiteNotes(r.Context(), req.SeriesID); nerr != nil {
 			slog.Warn("from-trace: could not read site notes; the draft is built without them", "series_id", req.SeriesID, "err", nerr)
@@ -301,6 +309,7 @@ func (g *Gateway) handlePlaybookFromTrace(w http.ResponseWriter, r *http.Request
 		NotesUsed:  siteNoteRefs(notes),
 		// Said apart from Warnings: they are about the notes, not the draft's protocol.
 		NotesWarnings: noteWarnings,
+		NotesChecked:  &notesChecked,
 	})
 }
 

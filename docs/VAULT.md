@@ -1202,7 +1202,7 @@ faulttest vault suggest \
 
 Manually synthesises a Playbook draft from any audit trace ID. Useful when you want to create a Playbook from a specific real incident that wasn't auto-suggested or when you want to produce an on-demand draft for a trace you know about. Prints the draft YAML to stdout with activation instructions.
 
-When the gateway's auditd is configured, the draft is also auto-saved and the `playbook_id` of the persisted draft is printed.
+When the Gateway's auditd is configured, the draft is also auto-saved and the `playbook_id` of the persisted draft is printed.
 
 ### vault suggest-update
 
@@ -1234,7 +1234,7 @@ Use `faulttest vault incidents <series-id>` to see all available runs and pick a
 
 **Which part of the incident the draft is made from**   
 A run ID stands for a whole incident, with a triage phase and often a remediation phase. The draft is made from the phase the playbook being updated belongs to:   
-* For a **remediation** playbook, from the incident's remediation hop (the tool calls that fixed things): its own audit trace, or its run's steps when the incident names no trace   
+* For a **remediation** playbook, from the incident's remediation hop (the tool calls that fixed things): its own audit trace or its run's steps when the incident names no trace   
 * For any other playbook, from the triage journey.   
 
 The line printed before the proposal says which was used, for example `Resolved plr_ead9a18c → ft_9c41…-remed (remediation run, because this series is a remediation playbook)`. If the incident never reached its remediation, the triage journey is used. Before this, every run resolved to its triage journey, so a draft of a remediation playbook was built from the investigation and none of the fix.
@@ -2029,7 +2029,13 @@ Content-Type: application/json
 | `version` | no | Version string for the draft. When omitted, whatever the LLM emits is used (often blank) |
 | `no_notes` | no | `true` leaves the series' [site notes](#vault-note) out of the prompt. Notes apply only to a draft pinned to a `series_id` |
 
-The response carries `notes_used` (the notes the draft was synthesized with) and `notes_warnings` (the notes could not be read, so the draft was built without them or the link could not be recorded), apart from the protocol `warnings`.
+The response carries   
+* `notes_used` (the notes the draft was synthesized with) 
+* `notes_warnings` (the notes could not be read, so the draft was built without them or the link could not be recorded) 
+* `notes_checked`
+* apart from the protocol `warnings`
+
+`notes_checked` is `true` whenever the Gateway looked for the series' notes, whether or not it found any and `false` when it was told not to. A Gateway that predates site notes leaves the field out and a caller that sees it missing must not read the result as "this series has no notes": that Gateway builds the draft without notes that exist. `vault suggest-update` says so in that case.
 
 `series_id` and `version` are set automatically by `vault suggest-update` — they exist so the CLI can ensure the draft lands in the right series with the right version without a separate PATCH call.
 

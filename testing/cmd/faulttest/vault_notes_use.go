@@ -38,12 +38,22 @@ func suggestUpdateBody(traceID, outcome, seriesID, version string, noNotes bool)
 // formatNotesSection says what the draft was told by people, so the one reading it can tell a
 // draft built with the series' notes from one built from the trace alone. It is printed before
 // the warnings so that "built WITHOUT them" is not missed under the draft.
-func formatNotesSection(seriesID string, used []usedNote, warnings []string, noNotes bool) string {
+//
+// checked is the gateway's notes_checked: nil when the response has none, which is a gateway
+// that predates site notes. That is not the same as a series with no notes, and the section
+// must not say it is: an older gateway builds the draft without notes that exist, and says
+// nothing.
+func formatNotesSection(seriesID string, used []usedNote, warnings []string, noNotes bool, checked *bool) string {
 	var b strings.Builder
 	b.WriteString("--- SITE NOTES ---\n")
 	switch {
 	case noNotes:
 		b.WriteString("Left out (--no-notes): the draft was built from the trace and the active version alone.\n")
+	case checked == nil:
+		fmt.Fprintf(&b, "This gateway did not say whether it looked for site notes: it predates them (restart or upgrade it).\n")
+		fmt.Fprintf(&b, "The draft may have been built WITHOUT notes that exist. See them: faulttest vault note list --series %s\n", seriesID)
+	case !*checked:
+		b.WriteString("Site notes were not consulted for this draft.\n")
 	case len(used) > 0:
 		fmt.Fprintf(&b, "The draft was built with %d confirmed note(s) of %s:\n", len(used), seriesID)
 		for _, n := range used {
@@ -52,6 +62,7 @@ func formatNotesSection(seriesID string, used []usedNote, warnings []string, noN
 		b.WriteString("Read the draft for a rule for each one before activating. `faulttest vault diff <active> <draft> --judge` checks that for you.\n")
 	default:
 		fmt.Fprintf(&b, "No confirmed site notes for %s: the draft was built from the trace and the active version alone.\n", seriesID)
+		fmt.Fprintf(&b, "  Only a confirmed note is used. A proposed one waits for a dba_lead: faulttest vault note list --series %s\n", seriesID)
 		fmt.Fprintf(&b, "  Record what you know about this system with: faulttest vault note add %s \"...\" --operator <you>\n", seriesID)
 	}
 	if len(warnings) > 0 {
