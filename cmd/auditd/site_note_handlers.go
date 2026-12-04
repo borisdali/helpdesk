@@ -167,6 +167,20 @@ func callerID(r *http.Request) string {
 	return r.Header.Get("X-User")
 }
 
+// requirePerson is callerID for an act that has to be a person's: recording, confirming, retiring
+// or redacting a note. When the caller is a service account acting for nobody the service knows
+// (the gateway's own account with an X-User that matched no user, a typo for instance) the
+// "author" would be the service, and a note would carry the name of a machine as the one who
+// said it. That is refused, and says why. The "used" route is the gateway's own act and keeps
+// callerID.
+func requirePerson(r *http.Request) (string, error) {
+	p := authz.PrincipalFromContext(r.Context())
+	if p.Service != "" && p.OperatorID == "" {
+		return "", fmt.Errorf("a note needs a named person, and the caller is the service account %q acting for nobody the service knows (X-User %q matches no user): check the operator's spelling", p.Service, r.Header.Get("X-User"))
+	}
+	return callerID(r), nil
+}
+
 // mayConfirm reports whether the caller holds the confirming role (or is an
 // admin). With authorization not enforcing, everyone may, as for every other
 // role-gated action.
@@ -249,6 +263,11 @@ func (s *siteNoteServer) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if req.Source == "" {
 		req.Source = audit.NotePreRegistered
 	}
+	author, err := requirePerson(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	status := audit.NoteProposed
 	if req.Source == audit.NotePreRegistered && s.mayConfirm(r) {
 		status = audit.NoteConfirmed
@@ -256,7 +275,7 @@ func (s *siteNoteServer) handleCreate(w http.ResponseWriter, r *http.Request) {
 	n := &audit.SiteNote{
 		SeriesID: req.SeriesID, Text: req.Text, AppliesTo: req.AppliesTo,
 		Status: status, Source: req.Source, RunID: req.RunID,
-		CreatedBy: callerID(r), ValidUntil: validUntil, ReviewBy: reviewBy,
+		CreatedBy: author, ValidUntil: validUntil, ReviewBy: reviewBy,
 	}
 	if err := s.store.Create(r.Context(), n); err != nil {
 		answerNoteError(w, "create site note", err)
@@ -320,7 +339,11 @@ func (s *siteNoteServer) handleConfirm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "confirming a site note takes the "+siteNoteConfirmRole+" role", http.StatusForbidden)
 		return
 	}
-	by := callerID(r)
+	by, err := requirePerson(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	n, err := s.store.Confirm(r.Context(), r.PathValue("noteID"), by)
 	if err != nil {
 		answerNoteError(w, "confirm site note", err)
@@ -344,7 +367,11 @@ func (s *siteNoteServer) handleRetire(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `a reason is required to retire a note: {"reason": "..."}`, http.StatusBadRequest)
 		return
 	}
-	by := callerID(r)
+	by, err := requirePerson(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	n, err := s.store.Retire(r.Context(), r.PathValue("noteID"), by, body.Reason)
 	if err != nil {
 		answerNoteError(w, "retire site note", err)
@@ -369,7 +396,11 @@ func (s *siteNoteServer) handleRedact(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `a reason is required to redact a note: {"reason": "..."}`, http.StatusBadRequest)
 		return
 	}
-	by := callerID(r)
+	by, err := requirePerson(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	n, digest, err := s.store.Redact(r.Context(), r.PathValue("noteID"), by, body.Reason)
 	if err != nil {
 		answerNoteError(w, "redact site note", err)

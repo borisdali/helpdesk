@@ -309,6 +309,51 @@ func TestSiteNoteHandlers_EveryChangeIsAuditedWithoutTheText(t *testing.T) {
 	}
 }
 
+// A note is a person's word. The gateway's own service account, acting for an X-User that matched
+// no user (a typo in the operator, say), is not a person: the note would carry the name of a machine
+// as the one who said it. Each act that has to be a person's is refused, and nothing is stored or
+// audited. The gateway's own "used" call is not one of them.
+func TestSiteNoteHandlers_AServiceAccountActingForNobodyIsNotAnAuthor(t *testing.T) {
+	s := noteServer(t, true)
+	existing := decodeNote(t, noteCall(t, s.handleCreate, "POST", "/x", protectLoader, alice))
+	before := len(noteChanges(t, s))
+	nobody := identity.ResolvedPrincipal{Service: "gateway", AuthMethod: "api_key"} // no OperatorID: X-User matched nobody
+
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"create":  noteCall(t, s.handleCreate, "POST", "/x", protectLoader, nobody),
+		"confirm": noteCall(t, s.handleConfirm, "POST", "/x", "", nobody, "noteID", existing.NoteID),
+		"retire":  noteCall(t, s.handleRetire, "POST", "/x", `{"reason":"r"}`, nobody, "noteID", existing.NoteID),
+		"redact":  noteCall(t, s.handleRedact, "POST", "/x", `{"reason":"r"}`, nobody, "noteID", existing.NoteID),
+	} {
+		// confirm and redact are refused for their role first when the caller has none; the
+		// requirement that matters is that none of them goes through.
+		if w.Code == http.StatusOK || w.Code == http.StatusCreated {
+			t.Errorf("%s as a service account acting for nobody: %d %q, want a refusal", name, w.Code, w.Body)
+		}
+	}
+	// Create is the one with no role in the way: it must be refused for the author, with the reason.
+	w := noteCall(t, s.handleCreate, "POST", "/x", protectLoader, nobody)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "needs a named person") || !strings.Contains(w.Body.String(), `"gateway"`) {
+		t.Errorf("create: %d %q, want 400 saying a note needs a named person and naming the service account", w.Code, w.Body)
+	}
+	if all, _ := s.store.List(context.Background(), audit.SiteNoteQuery{}); len(all) != 1 {
+		t.Errorf("%d notes stored, want only the one written by alice", len(all))
+	}
+	if after := len(noteChanges(t, s)); after != before {
+		t.Errorf("%d audit event(s) recorded by refused requests", after-before)
+	}
+
+	// The role check passes for an admin-held service account, so the person requirement is what stops it.
+	admin := identity.ResolvedPrincipal{Service: "gateway", AuthMethod: "api_key", Roles: []string{"admin"}}
+	if w := noteCall(t, s.handleRetire, "POST", "/x", `{"reason":"r"}`, admin, "noteID", existing.NoteID); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "named person") {
+		t.Errorf("retire as an admin service account acting for nobody: %d %q, want 400 about a named person", w.Code, w.Body)
+	}
+	// Recording a use is the gateway's own act.
+	if w := noteCall(t, s.handleRecordUse, "POST", "/x", `{"playbook_id":"pb_1"}`, nobody, "noteID", existing.NoteID); w.Code != http.StatusNoContent {
+		t.Errorf("record use as the gateway: %d %q, want 204", w.Code, w.Body)
+	}
+}
+
 // A refused or invalid request changes nothing and so records nothing.
 func TestSiteNoteHandlers_RefusalsLeaveNoEvent(t *testing.T) {
 	s := noteServer(t, true)

@@ -107,12 +107,35 @@ func noteAPI(cfg *HarnessConfig, method, path string, body, into any) error {
 	return nil
 }
 
-// requireOperator refuses a write with no named author before anything is sent.
+// requireOperator refuses a write with no named author before anything is sent, and one whose
+// operator is plainly not a whole identity: an address ending in "@", or with a space in it, is an
+// argument split in the wrong place. Sent as it is, it matches no user, the service falls back to
+// its own account, and the note ends up written by nobody.
 func requireOperator(cfg *HarnessConfig, what string) error {
-	if strings.TrimSpace(cfg.OperatorID) == "" {
+	op := strings.TrimSpace(cfg.OperatorID)
+	if op == "" {
 		return fmt.Errorf("%s needs --operator (or HELPDESK_OPERATOR): a note has a named author, and the role check is made against that person", what)
 	}
+	if strings.HasSuffix(op, "@") || strings.ContainsAny(op, " \t") {
+		return fmt.Errorf("--operator %q does not look like a whole identity (an address cut after the @, or split by a space?): %s needs a person the service knows", cfg.OperatorID, what)
+	}
 	return nil
+}
+
+// noteText is the text of a note: the one argument after the series or run. It must be a single,
+// quoted argument. Joining several would let a stray word (the second half of a split flag value, a
+// mistyped option) into a durable note without a sign, and a note outlives the command that wrote it.
+func noteText(sub, first string, pos []string) (string, error) {
+	if len(pos) > 2 {
+		return "", fmt.Errorf("the text of the note must be one quoted argument, but %d arguments follow the %s: %q\n"+
+			"  Quote the text. If it is already quoted, one of these is a stray word, such as the second half of a --flag value split by a space",
+			len(pos)-1, first, pos[1:])
+	}
+	text := strings.TrimSpace(pos[1])
+	if text == "" {
+		return "", fmt.Errorf("%s needs the text of the note, and it is empty", sub)
+	}
+	return text, nil
 }
 
 func fmtNoteDate(t time.Time) string {
@@ -528,12 +551,6 @@ func runNoteShow(out io.Writer, cfg *HarnessConfig, id string, now time.Time) er
 
 // ── dispatch ──────────────────────────────────────────────────────────────
 
-// joinText takes the note's text from the arguments after the first, so an unquoted
-// sentence is not silently cut to its first word.
-func joinText(args []string) string {
-	return strings.TrimSpace(strings.Join(args, " "))
-}
-
 func vaultNote(args []string) {
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, noteUsage)
@@ -574,12 +591,20 @@ func runNoteCommand(out io.Writer, sub string, args []string, now time.Time) err
 		if len(pos) < 2 {
 			return fmt.Errorf("add needs a series and the text of the note\n%s", noteUsage)
 		}
-		return runNoteAdd(out, cfg, pos[0], joinText(pos[1:]), appliesTo, validUntil, reviewBy)
+		text, err := noteText("add", "series", pos)
+		if err != nil {
+			return err
+		}
+		return runNoteAdd(out, cfg, pos[0], text, appliesTo, validUntil, reviewBy)
 	case "flag":
 		if len(pos) < 2 {
 			return fmt.Errorf("flag needs a run ID and the text of the note\n%s", noteUsage)
 		}
-		return runNoteFlag(out, cfg, pos[0], joinText(pos[1:]), series)
+		text, err := noteText("flag", "run ID", pos)
+		if err != nil {
+			return err
+		}
+		return runNoteFlag(out, cfg, pos[0], text, series)
 	case "list":
 		return runNoteList(out, cfg, series, status, now)
 	case "show":

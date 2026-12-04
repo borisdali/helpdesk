@@ -351,14 +351,54 @@ func TestNoteWrites_RefusedBeforeAnythingIsSent(t *testing.T) {
 	}
 }
 
-// An unquoted sentence is not silently cut to its first word.
-func TestNoteAdd_JoinsUnquotedText(t *testing.T) {
-	g := newNotesGateway(t)
-	if _, err := g.run(lead, "add", "pbs_x", "never", "terminate", "ldgr_sync"); err != nil {
-		t.Fatal(err)
+// The text is one quoted argument. Joining several once let a stray word into a durable note: a
+// command typed with a space inside an address (`--operator alice@ example.com`) left "example.com"
+// at the end of the note's text and nothing said so. Now it is refused, and nothing is sent.
+func TestNoteAdd_RefusesStrayWordsInsteadOfJoiningThem(t *testing.T) {
+	for _, sub := range []string{"add", "flag"} {
+		g := newNotesGateway(t)
+		first := "pbs_x"
+		if sub == "flag" {
+			first = "plr_abc"
+		}
+		_, err := g.run(lead, sub, first, "never terminate ldgr_sync", "example.com")
+		if err == nil || !strings.Contains(err.Error(), "must be one quoted argument") || !strings.Contains(err.Error(), "example.com") {
+			t.Errorf("%s with a stray word = %v, want a refusal that shows the stray word", sub, err)
+		}
+		if g.sent() != 0 || len(g.notes) != 0 {
+			t.Errorf("%s: %d request(s) sent, %d note(s) stored: a refused command must change nothing", sub, g.sent(), len(g.notes))
+		}
 	}
-	if g.notes[0].Text != "never terminate ldgr_sync" {
-		t.Errorf("text = %q, want the words joined", g.notes[0].Text)
+	// Words that are quoted together are one argument and are kept whole.
+	g := newNotesGateway(t)
+	if _, err := g.run(lead, "add", "pbs_x", "never terminate ldgr_sync"); err != nil || g.notes[0].Text != "never terminate ldgr_sync" {
+		t.Errorf("a quoted sentence: err %v, notes %+v", err, g.notes)
+	}
+	// Blank text is not text.
+	if _, err := g.run(lead, "add", "pbs_x", "   "); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Errorf("blank text = %v, want a refusal", err)
+	}
+}
+
+// An operator that is plainly not a whole identity is refused before anything is sent: an address
+// cut after the @ matches no user, so the service would fall back to its own account and the note
+// would be written by nobody.
+func TestNoteWrites_RefuseAnOperatorThatIsNotAWholeIdentity(t *testing.T) {
+	for _, op := range []string{"alice@", "alice @example.com", "alice@ example.com"} {
+		g := newNotesGateway(t)
+		var out bytes.Buffer
+		err := runNoteCommand(&out, "add", []string{"--gateway", g.srv.URL, "--operator", op, "pbs_x", "a thing"}, time.Now())
+		if err == nil || !strings.Contains(err.Error(), "does not look like a whole identity") {
+			t.Errorf("operator %q: %v, want a refusal saying it does not look like a whole identity", op, err)
+		}
+		if g.sent() != 0 {
+			t.Errorf("operator %q: %d request(s) sent, want none", op, g.sent())
+		}
+	}
+	// A whole identity that is not an address (a JWT subject, a service-style name) is fine.
+	g := newNotesGateway(t)
+	if _, err := g.run("auth0|1234", "add", "pbs_x", "a thing"); err != nil {
+		t.Errorf("a non-address identity was refused: %v", err)
 	}
 }
 
