@@ -139,6 +139,52 @@ func (ta *ToolAuditor) RecordToolCall(ctx context.Context, call ToolCall, result
 	}
 }
 
+// RecordToolCallRejected records a tool call that failed in the agent framework
+// (argument validation or conversion, a panic) and so may never have reached the
+// tool's own code, which is where RecordToolCall is called from. Without it the
+// audit trail shows only the model's retry, never the call that failed or the
+// error text it was shown (scenario A attempt 3: a rejected exclude_applications
+// call left no trace, only the retry without it).
+//
+// The event is a tool_execution with ActionClass read and outcome "rejected": the
+// call did nothing, so it must not trip the auditor's unauthorized-destructive
+// check for a destructive tool name, nor count as an "error" outcome that would
+// flip the journey's status when the model recovers with a corrected call.
+// Parameters must already be redacted by the caller.
+func (ta *ToolAuditor) RecordToolCallRejected(ctx context.Context, toolName string, params map[string]any, errMsg string) {
+	if ta.auditor == nil {
+		return
+	}
+
+	var origin string
+	if tc := TraceContextFromContext(ctx); tc != nil {
+		origin = tc.Origin
+	}
+
+	event := &Event{
+		EventID:     "tool_" + uuid.New().String()[:8],
+		Timestamp:   time.Now().UTC(),
+		EventType:   EventTypeToolExecution,
+		TraceID:     ta.getTraceID(),
+		Origin:      origin,
+		ActionClass: ActionRead,
+		Session:     Session{ID: ta.sessionID},
+		Input:       Input{UserQuery: "tool call rejected by the agent framework: " + toolName},
+		Tool: &ToolExecution{
+			Name:       toolName,
+			Parameters: params,
+			RawCommand: "tool call rejected by the agent framework before or during execution",
+			Error:      truncateString(errMsg, toolResultMaxLen),
+			Agent:      ta.agentName,
+		},
+		Outcome: &Outcome{Status: "rejected", ErrorMessage: truncateString(errMsg, toolResultMaxLen)},
+	}
+
+	if err := ta.auditor.Record(ctx, event); err != nil {
+		slog.Warn("failed to record rejected tool call event", "tool", toolName, "err", err)
+	}
+}
+
 // RecordPolicyDecision records a policy evaluation result to the audit trail.
 // Call this from PolicyEnforcer after every Evaluate(), before returning to the caller.
 func (ta *ToolAuditor) RecordPolicyDecision(ctx context.Context, pd PolicyDecision) {

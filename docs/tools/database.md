@@ -547,7 +547,7 @@ Forcefully terminate a database connection by pid (pg_terminate_backend). Use wh
 
 ## `terminate_idle_connections`
 
-Terminate all idle connections older than idle_minutes minutes. Use dry_run=true first to preview which connections would be affected. Minimum idle_minutes is 5.
+Terminate all idle connections older than idle_minutes minutes. Use dry_run=true first to preview which connections would be affected. idle_minutes is 5 or more by default; 0 means all idle connections regardless of age and is for an explicit connection overload only. To spare sessions that a playbook or operator says must not be killed, pass exclude_applications as an ARRAY of application_name values, e.g. ["ldgr_sync"] (the dry run shows each session's application_name); pass the same list on the dry run and on the real call. A rejected call returns an error naming the valid parameters: fix the call and retry with the exclusion, never drop it.
 
 - **Action class:** destructive
 - **Capabilities:** `connection_terminate`

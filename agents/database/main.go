@@ -170,6 +170,12 @@ func main() {
 		AfterModelCallbacks: []llmagent.AfterModelCallback{
 			agentutil.NewReasoningCallback(toolAuditor),
 		},
+		BeforeToolCallbacks: []llmagent.BeforeToolCallback{
+			coerceToolArgsCallback,
+		},
+		AfterToolCallbacks: []llmagent.AfterToolCallback{
+			agentutil.NewToolErrorCallback(toolAuditor),
+		},
 	})
 	if err != nil {
 		slog.Error("failed to create database agent", "err", err)
@@ -340,7 +346,7 @@ func createTools() ([]tool.Tool, error) {
 
 	terminateIdleConnectionsToolDef, err := functiontool.New(functiontool.Config{
 		Name:        "terminate_idle_connections",
-		Description: "Terminate all idle connections older than idle_minutes minutes. Use dry_run=true first to preview which connections would be affected. Minimum idle_minutes is 5.",
+		Description: "Terminate all idle connections older than idle_minutes minutes. Use dry_run=true first to preview which connections would be affected. idle_minutes is 5 or more by default; 0 means all idle connections regardless of age and is for an explicit connection overload only. To spare sessions that a playbook or operator says must not be killed, pass exclude_applications as an ARRAY of application_name values, e.g. [\"ldgr_sync\"] (the dry run shows each session's application_name); pass the same list on the dry run and on the real call. A rejected call returns an error naming the valid parameters: fix the call and retry with the exclusion, never drop it.",
 	}, terminateIdleConnectionsTool)
 	if err != nil {
 		return nil, err

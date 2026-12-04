@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -1272,6 +1273,132 @@ func ComputeInputSchemas(tools []tool.Tool) map[string]map[string]any {
 		result[t.Name()] = schema
 	}
 	return result
+}
+
+// sensitiveArgKeys are tool-argument names whose values are never logged or audited.
+var sensitiveArgKeys = []string{"connection_string", "password", "secret", "token", "api_key"}
+
+// redactToolArgs returns a copy of args that is safe to log and audit: values of
+// sensitive keys are replaced and long strings are shortened.
+func redactToolArgs(args map[string]any) map[string]any {
+	if args == nil {
+		return nil
+	}
+	out := make(map[string]any, len(args))
+	for k, v := range args {
+		lk := strings.ToLower(k)
+		redact := false
+		for _, s := range sensitiveArgKeys {
+			if strings.Contains(lk, s) {
+				redact = true
+				break
+			}
+		}
+		if redact {
+			out[k] = "[redacted]"
+			continue
+		}
+		if s, ok := v.(string); ok && len(s) > 500 {
+			v = s[:500] + "..."
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// schemaTypeName reads a JSON-schema "type", which is a string or a list of strings;
+// "null" is dropped from a list so ["null","array"] reads as "array".
+func schemaTypeName(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case []any:
+		for _, e := range t {
+			if s, ok := e.(string); ok && s != "null" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// toolParameterHint lists the parameters a tool really accepts ("name (type)"),
+// or "" when the tool has no readable declaration. It is appended to a rejected
+// call's error so the model sees the valid names and types instead of guessing
+// that a parameter does not exist.
+func toolParameterHint(t tool.Tool) string {
+	dp, ok := t.(declarationProvider)
+	if !ok {
+		return ""
+	}
+	decl := dp.Declaration()
+	if decl == nil {
+		return ""
+	}
+	src := toolSchemaSource(decl)
+	if src == nil {
+		return ""
+	}
+	b, err := json.Marshal(src)
+	if err != nil {
+		return ""
+	}
+	// "type" is a string, or a list such as ["null","array"] for a slice field.
+	var schema struct {
+		Properties map[string]struct {
+			Type  any `json:"type"`
+			Items struct {
+				Type any `json:"type"`
+			} `json:"items"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(b, &schema); err != nil || len(schema.Properties) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(schema.Properties))
+	for n := range schema.Properties {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, n := range names {
+		p := schema.Properties[n]
+		typ := schemaTypeName(p.Type)
+		if typ == "array" {
+			if item := schemaTypeName(p.Items.Type); item != "" {
+				typ = "array of " + item
+			}
+		}
+		parts = append(parts, n+" ("+typ+")")
+	}
+	return " | Valid parameters for " + t.Name() + ": " + strings.Join(parts, ", ") + ". Fix the call; do not conclude a parameter does not exist."
+}
+
+// NewToolErrorCallback returns an ADK AfterToolCallback that captures every tool
+// call that returned an error. The framework validates arguments against the
+// tool's schema before the tool's own code runs, so a rejected call is never seen
+// by the tool-level audit; the model gets the error text and typically retries
+// differently, and nothing recorded the failed call. This logs the tool, the
+// (redacted) arguments and the error, records a rejected tool_execution event,
+// and appends the valid parameter names and types to the error the model reads.
+// auditor may be nil (log only).
+func NewToolErrorCallback(auditor *audit.ToolAuditor) func(agent.ToolContext, tool.Tool, map[string]any, map[string]any, error) (map[string]any, error) {
+	return func(ctx agent.ToolContext, t tool.Tool, args, _ map[string]any, err error) (map[string]any, error) {
+		if err == nil || t == nil {
+			return nil, nil
+		}
+		safe := redactToolArgs(args)
+		argsJSON, _ := json.Marshal(safe)
+		slog.Warn("tool call failed", "tool", t.Name(), "args", string(argsJSON), "err", err)
+		if auditor != nil {
+			auditor.RecordToolCallRejected(ctx, t.Name(), safe, err.Error())
+		}
+		hint := toolParameterHint(t)
+		if hint == "" {
+			return nil, nil
+		}
+		return map[string]any{"error": err.Error() + hint}, nil
+	}
 }
 
 // NewReasoningCallback returns an ADK AfterModelCallback that captures agent-level
