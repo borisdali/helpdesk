@@ -783,7 +783,9 @@ All three come from what the Gateway already records; the command computes nothi
 
 #### The recovery-estimate loop
 
-Is the number a restore is planned with getting closer to what restores take? For one database it lists each restore that ended resolved, with the restore time its plan was made with, what that figure was taken from (the declared `rto`, the longest or p90 of past restores or of drills) and what the restore took, then the median error by basis and a verdict. It reads the `recovery_decision` events of the incidents the Gateway holds (the same ones `vault incidents` prints as PLAN VS ACTUAL) and computes nothing of its own beyond the comparison. `<database>` is an infrastructure key.
+Is the number a restore is planned with getting closer to what restores take?   
+
+For one database it lists each restore that ended resolved, with the restore time its plan was made with, what that figure was taken from (the declared `rto`, the longest or p90 of past restores or of drills) and what the restore took, then the median error by basis and a verdict. It reads the `recovery_decision` events of the incidents the Gateway holds (the same ones `vault incidents` prints as [PLAN VS ACTUAL](PITR.md#plan-vs-actual)) and computes nothing of its own beyond the comparison. `<database>` is an infrastructure key.
 
 | Flag | Meaning |
 |---|---|
@@ -819,7 +821,11 @@ A class needs three occurrences (the first and two more) before the loop says **
 
 #### The playbook loop
 
-`--series <series-id>`. The per-version stats `vault versions` prints, judged between the **first and the last version that has at least five runs**: success (resolved plus transitioned), steps, run time and, when each side has five evaluations, the diagnosis and remediation scores. A success rate or score that moved by ten points or a step count or time by a fifth, has changed; the verdict is **improving** when something got better and nothing got worse, **worse** the other way round, **mixed** when both happened and **flat** otherwise. Versions are put in release order ("1.10" after "1.2"); with fewer than two versions of enough runs it makes no claim. Most of a version's runs are fault-injection runs and the output says so. The verdict is followed by what it rests on ("Better: success. Same: steps, run time."), because a verdict that rests on one rate while the steps and the time did not move says less than one that moved all three. Every run of a version counts, including ones that failed for a reason outside the playbook (a broken fault, an unreachable database), so a version's figures are only as clean as its runs. A rate or an average reads the same in `vault versions`, `vault list`, `vault judge-accuracy` and here: rounded to the nearest, never truncated.
+`--series <series-id>`. The per-version stats `vault versions` prints, judged between the **first and the last version that has at least five runs**: success (resolved plus transitioned), steps, run time and, when each side has five evaluations, the diagnosis and remediation scores. A success rate or score that moved by ten points or a step count or time by a fifth, has changed; the verdict is **improving** when something got better and nothing got worse, **worse** the other way round, **mixed** when both happened and **flat** otherwise.   
+
+Versions are put in release order ("1.10" after "1.2"). With fewer than two versions of enough runs, aiHelpDesk makes no claim. Most of a version's runs are fault-injection runs and the output says so. The verdict is followed by what it rests on ("Better: success. Same: steps, run time."), because a verdict that rests on one rate while the steps and the time did not move says less than one that moved all three.   
+
+Every run of a version counts, including ones that failed for a reason outside the playbook (a broken fault, an unreachable database), so a version's figures are only as clean as its runs. A rate or an average reads the same in `vault versions`, `vault list`, `vault judge-accuracy` and here: rounded to the nearest, never truncated.
 
 ### vault journey
 
