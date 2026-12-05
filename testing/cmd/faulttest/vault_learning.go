@@ -454,7 +454,27 @@ func learningReport(gatewayURL, apiKey, database, origin string, limit int) (str
 	for _, inc := range l.Incidents {
 		incs = append(incs, inc.Incident)
 	}
+	// Only an incident that ran a restore series can have a restore plan, and the
+	// listing already says which did. Reading every incident's narrative is one
+	// gateway request each: with a database that holds hundreds of fault-injection
+	// incidents and no restore, the command looked hung (139 incidents, minutes).
+	// An incident skipped here is still counted, as one that gave no restore.
+	ranRestore := map[string]bool{}
+	for _, inc := range l.Incidents {
+		if inc.Incident == nil {
+			continue
+		}
+		for _, run := range inc.Runs {
+			if slices.Contains(availability.RestoreSeries, run.SeriesID) {
+				ranRestore[inc.EntryRunID] = true
+				break
+			}
+		}
+	}
 	read := learningSamples(incs, database, func(runID string) ([]narrativeRecoveryDecision, error) {
+		if !ranRestore[runID] {
+			return nil, nil
+		}
 		n, err := fetchIncidentNarrative(gatewayURL, apiKey, runID)
 		if err != nil {
 			return nil, err

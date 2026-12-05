@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"helpdesk/internal/audit"
+	"helpdesk/internal/availability"
 )
 
 func TestAssessEstimateLoop_ThresholdsAreStrict(t *testing.T) {
@@ -185,9 +186,9 @@ func TestLearningReport(t *testing.T) {
 	t0 := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
 	gw := newFakeIncidentGateway(t)
 	gw.listing = audit.IncidentListing{Truncated: true, Incidents: []audit.IncidentWithSeries{
-		{Incident: &audit.Incident{IncidentID: "a", EntryRunID: "plr_a", TargetKey: "prod", Origin: "real"}},
-		{Incident: &audit.Incident{IncidentID: "b", EntryRunID: "plr_b", TargetKey: "prod", Origin: "real"}},
-		{Incident: &audit.Incident{IncidentID: "c", EntryRunID: "plr_c", TargetKey: "prod", Origin: "real"}},
+		{Incident: &audit.Incident{IncidentID: "a", EntryRunID: "plr_a", TargetKey: "prod", Origin: "real"}, Runs: restoreRuns()},
+		{Incident: &audit.Incident{IncidentID: "b", EntryRunID: "plr_b", TargetKey: "prod", Origin: "real"}, Runs: restoreRuns()},
+		{Incident: &audit.Incident{IncidentID: "c", EntryRunID: "plr_c", TargetKey: "prod", Origin: "real"}, Runs: restoreRuns()},
 	}}
 	gw.narrative["plr_a"] = restoreDecisions(t0, 1800, "", 37, "resolved")
 	gw.narrative["plr_b"] = restoreDecisions(t0.Add(24*time.Hour), 41, "history_longest", 40, "resolved")
@@ -210,6 +211,35 @@ func TestLearningReport(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+func restoreRuns() []audit.RunSpan {
+	return []audit.RunSpan{{SeriesID: availability.RestoreSeries[0], Outcome: audit.OutcomeResolved}}
+}
+
+// An incident whose runs include no restore series cannot hold a restore plan, so its
+// narrative is not requested: a database with hundreds of fault-injection incidents
+// and no restore made the command look hung, one request per incident.
+func TestLearningReport_DoesNotFetchIncidentsThatRanNoRestore(t *testing.T) {
+	t0 := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+	gw := newFakeIncidentGateway(t)
+	gw.listing = audit.IncidentListing{Incidents: []audit.IncidentWithSeries{
+		{Incident: &audit.Incident{IncidentID: "a", EntryRunID: "plr_a", TargetKey: "prod", Origin: "faulttest"}, Runs: []audit.RunSpan{{SeriesID: "pbs_connection_remediate"}}},
+		{Incident: &audit.Incident{IncidentID: "b", EntryRunID: "plr_b", TargetKey: "prod", Origin: "faulttest"}},
+		{Incident: &audit.Incident{IncidentID: "c", EntryRunID: "plr_c", TargetKey: "prod", Origin: "real"}, Runs: restoreRuns()},
+	}}
+	gw.narrative["plr_c"] = restoreDecisions(t0, 1800, "", 37, "resolved")
+
+	out, err := learningReport(gw.srv.URL, "key", "prod", "all", 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gw.fetched) != 1 || gw.fetched[0] != "plr_c" {
+		t.Errorf("fetched narratives of %v, want only plr_c (the one that ran a restore)", gw.fetched)
+	}
+	if !strings.Contains(out, "1 restore(s) with a plan and a resolved outcome") {
+		t.Errorf("the restore is still read:\n%s", out)
 	}
 }
 
