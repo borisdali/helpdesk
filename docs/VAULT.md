@@ -774,7 +774,8 @@ faulttest vault learning prod-orders --origin all      # ... counting fault-inje
 faulttest vault learning --series pbs_connection_remediate   # a playbook: is its latest version better?
 ```
 
-How aiHelpDesk helps you learn from the your incidents? The command answers it in three loops, each judged on enough data or not at all:   
+How exactly does aiHelpDesk help you learn from your incidents? The command answers it in three loops, each judged on enough data or not at all:   
+
 * whether a database's restore plans are getting closer to what its restores take (the **recovery-estimate loop**)
 * whether a failure that happened before is handled faster the next time (the **recurrence loop**) 
 * whether a playbook is better in its latest version than in an earlier one (the **playbook loop**)  
@@ -783,9 +784,9 @@ All three come from what the Gateway already records; the command computes nothi
 
 #### The recovery-estimate loop
 
-Is the number a restore is planned with getting closer to what restores take?   
+Is the number a restore is *planned with* getting any closer to what restores *actually take*?   
 
-For one database it lists each restore that ended resolved, with the restore time its plan was made with, what that figure was taken from (the declared `rto`, the longest or p90 of past restores or of drills) and what the restore took, then the median error by basis and a verdict. It reads the `recovery_decision` events of the incidents the Gateway holds (the same ones `vault incidents` prints as [PLAN VS ACTUAL](PITR.md#plan-vs-actual)) and computes nothing of its own beyond the comparison. `<database>` is an infrastructure key.
+For each database aiHelpDesk lists each restore that ended as `resolved`, with the restore time its plan was made with, what that figure was taken from (the declared `rto`, the longest or p90 of past restores or of drills) and what the restore took, then the median error by basis and a verdict. It reads the `recovery_decision` events of the incidents the Gateway holds (the same ones `vault incidents` prints as [PLAN VS ACTUAL](PITR.md#plan-vs-actual)) and computes nothing of its own beyond the comparison. `<database>` is an infrastructure key.
 
 | Flag | Meaning |
 |---|---|
@@ -815,13 +816,18 @@ Recovery-estimate loop: prod-orders
 
 #### The recurrence loop
 
-Shown under a database. Is a failure that happened before handled faster the next time? It takes the resolved incidents of the database and groups them by the root-cause class they were attributed to, then sets the first of each class against the median of the later ones. The time compared is the **work time**: what the runs took, summed, without the waits for a person between them, because that is what a better playbook can change. The wall time (detection to resolution) is shown beside it. An occurrence that produced a playbook draft says "draft captured": the memory was written down. Each occurrence names its entry run (`plr_...`), the id `vault incidents` takes, so any row can be opened.
+Is a failure that happened before handled faster the next time?   
+The recurrence loop is meant to answer this. The data is shown under a database and takes the resolved incidents of the database and groups them by the root-cause class they were attributed to, then sets the first of each class against the median of the later ones. The time compared is the **work time**: what the runs took, summed, without the waits for a person between them, because that is what a better playbook can change. The wall time (detection to resolution) is shown beside it. An occurrence that led to producing a playbook draft says "draft captured": the memory was written down. Each occurrence names its entry run (`plr_...`), the id `vault incidents` takes, so any row can be opened.
 
 A class needs three occurrences (the first and two more) before the loop says **faster**, **same** or **slower**, with the same one-quarter rule as above. With one or two it shows the numbers and says so. An incident with no root-cause class or one the classifier could not name, cannot be grouped and is counted apart; [PLAYBOOK_OPS.md §3.1](PLAYBOOK_OPS.md#31-root-cause-attribution) says when that happens and what to do about it. A faster repeat is not shown to be the work of one playbook change: it can also be a different target or a warmer system.
 
 #### The playbook loop
 
-`--series <series-id>`. The per-version stats `vault versions` prints, judged between the **first and the last version that has at least five runs**: success (resolved plus transitioned), steps, run time and, when each side has five evaluations, the diagnosis and remediation scores. A success rate or score that moved by ten points or a step count or time by a fifth, has changed; the verdict is **improving** when something got better and nothing got worse, **worse** the other way round, **mixed** when both happened and **flat** otherwise.   
+How good is that playbook really?  
+
+That's the question that the playbook loop attempts to answer. It requires a `--series <series-id>` input parameter, but in contrast to [vault versions`](VAULT.md#vault-versions), it presents the per-version stats judged between the **first and the last version that has at least five runs**: success (resolved plus transitioned), steps, run time and, when each side has five evaluations, the diagnosis and remediation scores.   
+
+A success rate or score that moved by ten points or a step count or time by a fifth, has changed. Changed how? The verdict is set to **improving** when something got better and nothing got worse, **worse** the other way round, **mixed** when both happened and **flat** otherwise.   
 
 Versions are put in release order ("1.10" after "1.2"). With fewer than two versions of enough runs, aiHelpDesk makes no claim. Most of a version's runs are fault-injection runs and the output says so. The verdict is followed by what it rests on ("Better: success. Same: steps, run time."), because a verdict that rests on one rate while the steps and the time did not move says less than one that moved all three.   
 
