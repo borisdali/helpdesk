@@ -147,13 +147,15 @@ See also the [Operational Guide](VAULT_FEEDBACK_FLOW.md) on how we turn Informed
 
 ## Related docs
 
-- [Blog post: You let AI operate on a production database without your consent](https://medium.com/google-cloud/you-let-ai-operate-on-production-database-without-your-consent-bd4ffb954266) — the external reference that motivated this framework
-- [OBJECTIVES.md](OBJECTIVES.md) — the RPO, RTO and availability SLO, the budget, the ledger and the recovery-time estimate that make the gate informed about a restore's cost
-- [VS_YOUR_SCRIPTS.md](VS_YOUR_SCRIPTS.md) — why a script that restores cleanly does not give an approver this
-- [PRINCIPLES.md §8](PRINCIPLES.md#8-informed-consent-human-in-the-loop-is-not-optional) — design principle
-- [PLAYBOOK_OPS.md §2.4](PLAYBOOK_OPS.md#24-step-4-provide-an-informed-consent-aka-reviewapprove-the-gate) — step-by-step gate operations with curl commands
-- [VAULT_FEEDBACK_FLOW.md](VAULT_FEEDBACK_FLOW.md) — how feedback enters the flywheel and what each `vault` command measures
-- [DECISIONS.md](DECISIONS.md) — Decision Hub reference
-- [MUTATION_TOOLS.md §2](MUTATION_TOOLS.md#2-two-step-review-and-confirm-process) — two-step review-and-confirm for mutation tools
-- [SAMPLE006.md](samples/SAMPLE006.md) — end-to-end walkthrough on Docker/Podman
-- [DEMO.md](../deploy/docker-compose/DEMO.md) — the 10-minute demo surfaces the INFORMED CONSENT GATE interactively, followed by a Right IV calibration record and Bill of Rights summary
+| Document | What it covers |
+|---|---|
+| [Blog post: You let AI operate on a production database without your consent](https://medium.com/google-cloud/you-let-ai-operate-on-production-database-without-your-consent-bd4ffb954266) | The external reference that motivated this framework |
+| [OBJECTIVES.md](OBJECTIVES.md) | The RPO, RTO and availability SLO, the budget, the ledger and the recovery-time estimate that make the gate informed about a restore's cost |
+| [VS_YOUR_SCRIPTS.md](VS_YOUR_SCRIPTS.md) | Why a script that restores cleanly does not give an approver this |
+| [PRINCIPLES.md §8](PRINCIPLES.md#8-informed-consent-human-in-the-loop-is-not-optional) | The design principle |
+| [PLAYBOOK_OPS.md §2.4](PLAYBOOK_OPS.md#24-step-4-provide-an-informed-consent-aka-reviewapprove-the-gate) | Step-by-step gate operations with curl commands |
+| [VAULT_FEEDBACK_FLOW.md](VAULT_FEEDBACK_FLOW.md) | How feedback enters the flywheel and what each `vault` command measures |
+| [DECISIONS.md](DECISIONS.md) | Decision Hub reference |
+| [MUTATION_TOOLS.md §2](MUTATION_TOOLS.md#2-two-step-review-and-confirm-process) | Two-step review-and-confirm for mutation tools |
+| [SAMPLE006.md](samples/SAMPLE006.md) | End-to-end walkthrough on Docker/Podman |
+| [DEMO.md](../deploy/docker-compose/DEMO.md) | The 10-minute demo surfaces the INFORMED CONSENT GATE interactively, followed by a Right IV calibration record and Bill of Rights summary |

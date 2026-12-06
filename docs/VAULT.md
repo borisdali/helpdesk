@@ -825,7 +825,7 @@ A class needs three occurrences (the first and two more) before the loop says **
 
 How good is that playbook really?  
 
-That's the question that the playbook loop attempts to answer. It requires a `--series <series-id>` input parameter, but in contrast to [vault versions`](VAULT.md#vault-versions), it presents the per-version stats judged between the **first and the last version that has at least five runs**: success (resolved plus transitioned), steps, run time and, when each side has five evaluations, the diagnosis and remediation scores.   
+That's the question that the playbook loop attempts to answer. It requires a `--series <series-id>` input parameter, but in contrast to [`vault versions`](VAULT.md#vault-versions), it presents the per-version stats judged between the **first and the last version that has at least five runs**: success (resolved plus transitioned), steps, run time and, when each side has five evaluations, the diagnosis and remediation scores.   
 
 A success rate or score that moved by ten points or a step count or time by a fifth, has changed. Changed how? The verdict is set to **improving** when something got better and nothing got worse, **worse** the other way round, **mixed** when both happened and **flat** otherwise.   
 

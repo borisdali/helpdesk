@@ -289,6 +289,7 @@ platforms we verify and the drills, and what we do not claim.
 
 | Document | What it covers |
 |----------|----------------|
+| [CUSTOMER_MATURITY_MODEL.md](CUSTOMER_MATURITY_MODEL.md) | Two tracks (incident handling, objectives) and six levels each: where you are, the pain at that level and what aiHelpDesk does about it |
 | [WHY_AI_SRE.md](WHY_AI_SRE.md) | Why an AI SRE is more than faster incident response; what the model does and does not do; what we do not claim |
 | [VS_YOUR_SCRIPTS.md](VS_YOUR_SCRIPTS.md) | What a restore script, runbook or operator already gives you and what aiHelpDesk adds in the path of the same action; where it does not help |
 | [JUDGMENT_LAYER.md](JUDGMENT_LAYER.md) | The three categories of irreplaceable DBA/SRE judgment; the manual improvement path when AI proposals regress |

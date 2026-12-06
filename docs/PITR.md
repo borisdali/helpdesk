@@ -779,9 +779,12 @@ make integration-k8s K8S_SYSADMIN_API_KEY=<key>                    # needs minik
 
 ## Related
 
-[BACKUP.md §3](BACKUP.md#3-restore-from-backup-after-data-loss) (restore-to-latest, the three layers) ·
-[MUTATION_TOOLS §1.15.1](MUTATION_TOOLS.md#1151-restore_to_point_in_time--restore-to-a-recovery-target) ·
-[DECISIONS.md](DECISIONS.md) (gates and the Decision Hub) ·
-[PLATFORMS.md](PLATFORMS.md) · [FAULTTEST.md §6.6](FAULTTEST.md#66-point-in-time-recovery-faults-pitr) ·
-[Tool reference](tools/sysadmin.md) ·
-[RESTORE_OPS.md](RESTORE_OPS.md) (drilling a restore before you need one)
+| Document | What it covers |
+|---|---|
+| [BACKUP.md §3](BACKUP.md#3-restore-from-backup-after-data-loss) | Restore-to-latest and the three layers |
+| [MUTATION_TOOLS.md §1.15.1](MUTATION_TOOLS.md#1151-restore_to_point_in_time--restore-to-a-recovery-target) | The `restore_to_point_in_time` tool |
+| [DECISIONS.md](DECISIONS.md) | Gates and the Decision Hub |
+| [PLATFORMS.md](PLATFORMS.md) | Where each piece runs and what is verified |
+| [FAULTTEST.md §6.6](FAULTTEST.md#66-point-in-time-recovery-faults-pitr) | The point-in-time recovery faults |
+| [tools/sysadmin.md](tools/sysadmin.md) | Tool reference |
+| [RESTORE_OPS.md](RESTORE_OPS.md) | Drilling a restore before you need one |

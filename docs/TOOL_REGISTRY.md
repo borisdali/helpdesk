@@ -390,7 +390,9 @@ An empty `schema_fingerprint` means the tool has no declared parameters or was r
 
 ## See also
 
-- [Fleet Management](FLEET.md) — fleet job definition, planner, approval gating, schema drift detection
-- [AI Governance](AIGOVERNANCE.md) — policy engine architecture
-- [Mutation Tools](MUTATION_TOOLS.md) — write and destructive tool safety
-- [Audit Trail](AUDIT.md) — event logging for tool calls
+| Document | What it covers |
+|---|---|
+| [FLEET.md](FLEET.md) | Fleet job definition, planner, approval gating, schema drift detection |
+| [AIGOVERNANCE.md](AIGOVERNANCE.md) | Policy engine architecture |
+| [MUTATION_TOOLS.md](MUTATION_TOOLS.md) | Write and destructive tool safety |
+| [AUDIT.md](AUDIT.md) | Event logging for tool calls |

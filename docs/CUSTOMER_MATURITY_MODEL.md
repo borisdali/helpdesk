@@ -1,0 +1,213 @@
+# Where You Are: A Customer Database Operational Maturity Model
+
+> DRAFT, unreviewed. Status labels reflect the plan on `release/v0.37.0` as of 2026-12-06; check each against the release before publishing.
+
+"We already have backups, an RTO and quarterly fire drills. Why would we need aiHelpDesk?"
+
+If you can honestly make this claim, your shop is well run and perhaps you don't need anything else. This page is designed to help you assess if this is indeed the case, what blind spots you may have and consider if you may make additional investments, short or long term, perhaps by adding automation to some of the steps to reach a higher level of maturity. But higher is not always better: a small shop with a few small databases and loosely objectives may be exactly right where it is and each step up costs effort. This page helps to see if it's worth it.
+
+## Two tracks, not one ladder
+
+Operating a database well is two different things and in our experience, it is not unusual to find a shop that is ahead on one and behind on the other:
+
+- **Inner track: how you handle incidents**   
+  The slow query, the exhausted connection pool, the lock pile-up, the full disk, the failover, the read replica, the restore. This is *competence*: how fast, how safely you rectify an [incident](INCIDENTS.md), but also whether the knowledge stays when the person leaves. It is the [Vault flywheel](VAULT.md#the-operational-sredba-flywheel).
+
+- **Outer track: what you promise and whether you keep it**   
+  Recovery (RTO / RPO) and availability (SLO) objectives, the budget they imply and evidence that they are met. This is *accountability*: the [objectives](OBJECTIVES.md).
+
+> [The two loops reinforce each other](OBJECTIVES.md#62-how-it-connects-to-the-vault-flywheel):   
+> The inner loop makes you better, but has no notion of whether that matters to the business. The outer loop has the yardstick, but no engine for improving. Each supplies what the other lacks.
+
+Place yourself on each track separately and you get a profile, for instance **inner 2, outer 3**. In our experience in helping customers assess where they stand in the database operational maturity, the profile is more useful than one number, because the gap between the two is usually where the pain points are.
+
+Two other pages complement this one. [VS_YOUR_SCRIPTS.md](VS_YOUR_SCRIPTS.md) asks seven questions of the scripts and runbooks you already have and says plainly where aiHelpDesk adds nothing. [WHY_AI_SRE.md](WHY_AI_SRE.md) explains why a model is involved at all and what it is not trusted to do. Read them if the objection is "scripts already do this" or "why AI".
+
+Each level is cumulative. For each one this page states the **pain** you feel there, **how aiHelpDesk helps** and **status**:
+
+- **Shipped**: in a released version.
+- **v0.37**: slated for the release in progress.
+- **v0.38**: planned for the next one.
+- **Not planned yet**: designed or wanted, no date.
+
+## Where this fits in business continuity planning
+
+Larger organisations review their readiness for unexpected outages as a whole as part of what's commonly known as the **business continuity planning** (BCP). It starts from the business, with which services matter and what an hour of their downtime costs, then asks what each depends on and what the options are when one of those fails. The database is one dependency among many (network, identity, storage, the application itself) and a BCP typically covers a menu of responses for it: **fail over** to a standby, **restore** from a backup, **restore to a point in time** (PITR) to undo a mistake rather than a loss or accept the outage and degrade.
+
+The outer track is where aiHelpDesk meets that process. A BCP says "the order database must be back within 30 minutes". The outer track is how that sentence becomes a tracked objective, a budget and an estimate and how the choice among failover, restore and PITR is made against them.   
+
+aiHelpDesk does not write your BCP and does not replace the business impact analysis behind it. It supplies the database-level evidence a BCP needs: what recovery has actually taken, what it is likely to take and what a decision to wait costs.
+
+## At a glance
+
+| Level | Inner track: handling incidents | Outer track: objectives and evidence |
+|---|---|---|
+| 0 | Knowledge is in people's heads | Backups exist, never restored |
+| 1 | Runbooks in a wiki | Backups tested ad hoc, no objectives |
+| 2 | Alerts and scripted runbooks, a human decides | Quarterly drills, RTO/RPO compared by hand |
+| 3 | An agent diagnoses and advises (read-only) | Availability SLO set, RTO derived from it |
+| 4 | An agent acts under policy and approval | Objectives tracked, ledger against budget, controls on overrun |
+| 5 | [Playbooks](PLAYBOOKS.md) versioned and certified before they go live | Drills calibrate objectives, estimates checked, cost of delay priced |
+| 6 | Resolution measured per playbook version, postmortems automatic | The loops compound: the system shows whether it improved |
+
+---
+
+# Inner track: how you handle incidents
+
+## Inner 0: Knowledge lives in people
+
+**Pain.** The one person in the team who knows why the connection count spikes on the first of the month is on holiday. Every incident is partly rediscovery.
+
+**How aiHelpDesk helps.** It does not, until knowledge is written down somewhere. Starting by recording what the best person does is the highest-value step at this level, with or without us.
+
+## Inner 1: Runbooks
+
+**Pain.** The wiki page exists, but nobody can say whether it is current, whether it works or which of three seemingly related pages is the right one. The runbook was written for the last incident, not this one.
+
+**How aiHelpDesk helps.** The [Vault](VAULT.md) holds runbooks as playbooks that are tested rather than merely written down: each is run against an injected fault before it is trusted and carries its own pass rate. Free-text symptoms are matched to the right playbook automatically ([routing](API.md#automatic-routing-and-playbook-selection)).
+
+**Status.** Shipped.
+
+## Inner 2: Alerts and scripted runbooks
+
+**Pain.** The pager fires at 2am and a half-awake oncall engineer runs the script, sometimes not even the right one and often not knowing or having a context of the thing the day shift knows (the the quarter end heavy loader session you must not kill even if it saturates the CPU, depletes the memory, throttles the I/O and slows everything else to a grinding halt).   
+
+In our experience, at this level of maturity, the triage takes considerably longer than the actual fix.
+
+**How aiHelpDesk helps.** The agent does the R/O triage first: pulls the evidence, narrows to a cause, forms the hypotheses and hands the person a diagnosis with its reasoning and the evidence behind it, the list of rejected hypotheses, instead of a blank terminal. The site-specific knowledge is added as a [site note](VAULT.md#vault-note) by a named expert and becomes part of the next playbook version.
+
+**Status.** Shipped.
+
+## Inner 3: An agent that diagnoses and advises
+
+**Pain.** The advice is just an advice: someone still has to do each step and a model that advises without responsibility for the outcome says things that sound right and are not. Hallucinated commands and invented targets are the real risk of introducing one (see the "stranger on the Web" vs. "Crystal Ball" vs. professionally authored, tested, certified playbooks [comparison](https://medium.com/google-cloud/dont-ask-your-ai-to-diagnose-production-unless-you-ve-given-it-a-structured-guided-playbook-46195c2aae71#c406)).
+
+**How aiHelpDesk helps.** The multi-layer [AI governance](AIGOVERNANCE.md) system: anti-hallucination checks on what the agent says it found, [a tool registry](TOOL_REGISTRY.md) that bounds what it can call and an audit trail of every call, including those that were rejected.
+
+**Status.** Shipped.
+
+## Inner 4: An agent that acts, under governance
+
+**Pain.** You want the remedy carried out, not just described, but not by something that can drop a table or cause some other irreversable damage or address the wrong problem / wrong databavse at 2am. Autonomy without limits is the thing you will not buy.
+
+**How aiHelpDesk helps.** Agents act through playbooks, with the human operator's approval [step by step](PLAYBOOKS.md#step-approval-gate) or autonomously where [you allow it](PLAYBOOKS.md#approval-modes), under the [policy engine](AIGOVERNANCE.md#3-policy-engine) and [blast-radius guardrails](AIGOVERNANCE.md#5-guardrails). A rule in a playbook is an advice. The policy engine and the approval gate are what hold. Everything is strictly recorded in the tamper-proof audit trail. aiHelpDesk only takes on a destructive action (e.g. a PITR with the data loss) if additional layers of post AI Governances [safeguards](BACKUP.md#three-layers-stand-between-a-diagnosis-and-restore_from_backup) allow it.
+
+**Status.** Shipped.
+
+## Inner 5: Playbooks certified before they go live
+
+**Pain.** A new playbook version "looks right" and goes live. You find out it is worse on the next real incident. Fixing one thing breaks another and nobody notices.
+
+**How aiHelpDesk helps.** The [consistency gate](CONSISTENCY.md): the same fault is injected N times and a playbook is certified STABLE on pass rate and spread before it enters rotation. Versions [are compared](VAULT.md#vault-playbook-compare) and can be [rolled back](VAULT.md#vault-rollback) with a reason on the audit trail. A state check reads the database, not the agent's account of what it did.
+
+**Status.** Shipped.
+
+## Inner 6: Resolution measured, postmortems automatic
+
+**Pain.** After the incident someone is meant to write the postmortem. They are tired, the timeline is in four tools and the action items are forgotten. And nobody can say whether the fourth incident of a kind went better than the first.
+
+**How aiHelpDesk helps.**
+- **Postmortem**: assembled from the audit trail and run history (timeline, diagnosis, actions, approvals, what changed in the playbook), for a person to review and add context to, not to rewrite from scratch. **Status: v0.37.**
+- **Institituional Operational knowledge the compounds**: Three loops: playbook, recurrence, estimates and [a dedicated command](VAULT.md#vault-learning) that for each loop compares an outcome with the same signal after a change and says "not enough data" rather than printing a trend it cannot support. **Status: v0.37.**
+
+---
+
+# Outer track: objectives and evidence
+
+## Outer 0: Hope
+
+**Pain.** Backups run and the dashboard is green. Nobody restored one (at least not regularly) end to end, so "we have backups" is a belief.
+
+**How aiHelpDesk helps.** Backup verification (e.g. [ensuring the continuity of a WAL chain](BACKUP.md#wal-continuity-the-restore-refuses-a-chain-it-cant-finish) *before* starting a restore) and fire drill restores onto a verified clone, so that it can be watched without touching production. A manual restore to a scratch host also works and is the highest-value step on this track.
+
+**Status.** Shipped.
+
+## Outer 1: Define
+
+**Pain.** A backup was tested once. Without a stated objective no restore can be called good or bad and an outage is judged by who is angriest.
+
+**How aiHelpDesk helps.** Per-database RTO and RPO as the formally [declared objectives](OBJECTIVES.md), which turn a restore from a story into a pass or a miss. Write the number down even if it is wrong: a drill can then prove it wrong.
+
+**Status.** Shipped.
+
+## Outer 2: Rehearse
+
+**Pain.** Quarterly drills and a set RTO, compared by a person afterwards. This is four data points a year, each on a good day with people ready and the comparison that lives in a document. Between drills nothing checks the number and a server that is rarely restored has an RTO that is a guess.
+
+**How aiHelpDesk helps.** Drills run as automated tests on a verified clone, with the formal [plan-versus-actual](PITR.md#plan-vs-actual) timings and a [DRILL OVERDUE](RESTORE_OPS.md#27-the-reminder) reminder when the interval lapses, so the practice does not depend on someone remembering. Drill results are kept apart from [real incident history](VAULT.md#vault-incidents).
+
+**Status.** Shipped. Drills run as a separate evidence set on a verified clone: v0.37.
+
+## Outer 3: Tie to the SLO
+
+**Pain.** The application promises 99.9% and nobody has worked out what that means for the database or for how long a restore may take. The RTO is a number someone picked unrelated to the app availability SLO (a common rule of thumb is to add a nine for each immediate downstream dependency such as the database, however that is just a heuristic and your own dependency maths may differ).
+
+**How aiHelpDesk helps.** Availability objective alongside RTO and RPO per database, with the [error budget](OBJECTIVES.md#52-the-availability-budget) they imply. Deriving and setting the database SLO from the application's is still your decision.
+
+**Status.** Shipped.
+
+## Outer 4: Track and govern
+
+**Pain.** There's no formal restore/downtime estimation practice. If there's, the remaining error budget is either not formally tracked or not compared against *before* a decision to restore is made. If a restore is projected to cost more than the remaining budget for this month, the decision is improvised under pressure, with nothing written down about who was allowed to decide it and based on what ground (e.g. what were the artifacts that supported this decision).
+
+**How aiHelpDesk helps.**   
+* All three objectives tracked automatically. 
+* Every outage and restore goes into a [**ledger**](OBJECTIVES.md#53-the-availability-ledger) compared with the **budget**
+* Formally defined, ahead of time [**controls**](OBJECTIVES.md#54-the-budget-at-the-gate) decide what happens when the budget is projected to be exceeded (for example, a PITR that would blow the budget needs a named approver and a justification, a ticket and a refusal is recorded as a decision too). This is where the BCP's menu of options becomes a governed choice.
+
+**Status.** Shipped.
+
+## Outer 5: Calibrate
+
+**Pain.** The plan said 20 minutes. The restore took 52. Next time the plan says 20 again and decisions made on it, such as whether to wait for a better answer or accept data loss, were made on a figure nobody had checked.
+
+**How aiHelpDesk helps.**
+- **Estimate-accuracy loop**: the [planned restore time](OBJECTIVES.md#55-the-recovery-time-estimate) is checked against what restores actually took, by basis (declared RTO, longest drill, past restores), with [a verdict](VAULT.md#the-recovery-estimate-loop) once there are enough samples. **Status:** Shipped.
+- **Declared versus demonstrated**: "RTO 30 min, met 40% of the time, p90 52 min", for a person to act on. The system never changes an objective on its own. **Status:** Planned.
+- **Cost of delay and priced alternatives**: what [waiting an hour costs](PITR.md#what-waiting-costs) against the budget and the cost of each option (failover, restore, PITR) side by side. **Status:** Shipped.
+
+## Outer 6: Compound
+
+**Pain.** The tracks do not talk. Incident handling may improve, but nobody can say whether that mattered to the business. Objectives are tracked, but nothing makes the next recovery better. And a "better" may not be formally defined.
+
+**How aiHelpDesk helps.** The loops close across the tracks. The inner loop's improvement shows up in the outer track's numbers and the outer track's evidence (what an hour of delay costs) tells the inner track where to improve first. Today the estimate loop is the part that crosses over; the rest of the connection is listed in [OBJECTIVES.md §6.2](OBJECTIVES.md#62-how-it-connects-to-the-vault-flywheel) with its status and several rows there are not built yet.
+
+---
+
+# High availability and disaster recovery
+
+Failover and promotion are not yet covered. They are the next step of the outer track: a standby, an automatic or approved promotion and the objectives applied to it, so that "restore" is one option among several in the BCP's menu and not the only one.   
+
+**Status: v0.38** ([HA_DR.md](HA_DR.md) describes the direction).
+
+---
+
+# Reading your profile
+
+| Profile | What it usually looks like | Where the pain is |
+|---|---|---|
+| **Inner 2, outer 2** | Well-run, manual. Alerts, scripts and quarterly drills. | Between drills; the knowledge that leaves with a person; slow triage at night. |
+| **Inner 4, outer 1** | Capable automation, no objectives. | You cannot say what good looks like or whether it is being met. |
+| **Inner 1, outer 4** | Strong on paper, weak in practice. | Objectives that nobody can act on quickly enough to meet. |
+| **Inner 5, outer 5** | Mature on both. | What is left is whether the loops compound; level 6. |
+
+## Where to start
+
+- **Level 0 or 1 on either track:** the highest return is a restore you have watched or a runbook you have tested. Start there, with or without us.
+- **Level 2 on both:** you probably do not need us to be safe. You may want us if the comparison against the RTO keeps lapsing between drills or the same incident keeps teaching the same lesson to a different person.
+- **Level 3 and above:** tracking, governance and the loops stop being nice to have, because the numbers are too many and too frequent for a person to keep.
+
+If a row says v0.38 or not planned yet, do not buy it as a feature. We would rather show you a gap than a claim you cannot check.
+
+## See also
+
+| Document | What it covers |
+|---|---|
+| [WHY_AI_SRE.md](WHY_AI_SRE.md) | Why an AI SRE is more than faster incident response; what the model does and does not do. Read it for why the inner track uses a model at all |
+| [VS_YOUR_SCRIPTS.md](VS_YOUR_SCRIPTS.md) | Seven questions to ask of the scripts and runbooks you already have, and where aiHelpDesk adds nothing. A companion for placing yourself on the outer track |
+| [OBJECTIVES.md](OBJECTIVES.md) | `rpo`, `rto`, `availability_slo`, the budget, the ledger and the estimate behind the outer track |
+| [VAULT.md](VAULT.md) | The flywheel behind the inner track, and the `vault learning` loops |
+| [RESTORE_OPS.md](RESTORE_OPS.md) | Drilling a restore before you need one |
+| [HA_DR.md](HA_DR.md) | The direction for failover and promotion (v0.38) |
+| [FOR_WHOM.md](FOR_WHOM.md) | Who aiHelpDesk is for, and whether it replaces DBAs and SREs |
+| [CUSTOMER_RIGHTS.md](CUSTOMER_RIGHTS.md) | The ten commitments aiHelpDesk makes to operators |

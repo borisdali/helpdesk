@@ -197,7 +197,13 @@ consistency by a published method, **certifies** against it and **gates** on it.
 
 ## 7. Related
 
-[Platforms](PLATFORMS.md) (where each piece runs) · [Consistency certification](CONSISTENCY.md) ·
-[Attribution-aware certs](ATTRIBUTION_CERTS.md) · [Objective evidence](OBJECTIVE_EVIDENCE.md) ·
-[Tool Registry principles](TOOL_REGISTRY.md#principles) · [Decision Hub](DECISIONS.md) ·
-[Authorization](AUTHZ.md) · [Design principles](PRINCIPLES.md)
+| Document | What it covers |
+|---|---|
+| [PLATFORMS.md](PLATFORMS.md) | Where each piece runs |
+| [CONSISTENCY.md](CONSISTENCY.md) | Consistency certification |
+| [ATTRIBUTION_CERTS.md](ATTRIBUTION_CERTS.md) | Attribution-aware certs |
+| [OBJECTIVE_EVIDENCE.md](OBJECTIVE_EVIDENCE.md) | Objective evidence |
+| [TOOL_REGISTRY.md](TOOL_REGISTRY.md#principles) | Tool Registry principles |
+| [DECISIONS.md](DECISIONS.md) | The Decision Hub |
+| [AUTHZ.md](AUTHZ.md) | Authorization |
+| [PRINCIPLES.md](PRINCIPLES.md) | Design principles |

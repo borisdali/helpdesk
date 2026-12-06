@@ -209,7 +209,9 @@ Together, these signals give you a complete picture: the playbook is stable, the
 
 ## See Also
 
-- [VAULT.md](VAULT.md) — command reference, artifact lifecycle and the three paths into the Vault
-- [VAULT_FEEDBACK_FLOW.md](VAULT_FEEDBACK_FLOW.md) — how operator feedback flows from gate prompt to accuracy rate
-- [CONSISTENCY.md](CONSISTENCY.md) — the stability certification gate before a playbook enters live rotation
-- [FAULTTEST.md](FAULTTEST.md) — fault injection testing, the primary source of per-version run data
+| Document | What it covers |
+|---|---|
+| [VAULT.md](VAULT.md) | Command reference, artifact lifecycle and the three paths into the Vault |
+| [VAULT_FEEDBACK_FLOW.md](VAULT_FEEDBACK_FLOW.md) | How operator feedback flows from gate prompt to accuracy rate |
+| [CONSISTENCY.md](CONSISTENCY.md) | The stability certification gate before a playbook enters live rotation |
+| [FAULTTEST.md](FAULTTEST.md) | Fault injection testing, the primary source of per-version run data |

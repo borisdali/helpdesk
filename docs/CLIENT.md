@@ -669,6 +669,8 @@ See [ROLLBACK.md](ROLLBACK.md) and [FLEET.md](FLEET.md#fleet-rollback) for detai
 
 ## 13. Related Documentation
 
-- [API.md](API.md) — Gateway REST API reference (all endpoints, request/response shapes)
-- [IDENTITY.md](IDENTITY.md) — Identity provider setup (static, JWT)
-- [AIGOVERNANCE.md](AIGOVERNANCE.md) — Governance framework overview
+| Document | What it covers |
+|---|---|
+| [API.md](API.md) | Gateway REST API reference (all endpoints, request/response shapes) |
+| [IDENTITY.md](IDENTITY.md) | Identity provider setup (static, JWT) |
+| [AIGOVERNANCE.md](AIGOVERNANCE.md) | Governance framework overview |
