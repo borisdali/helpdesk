@@ -12,6 +12,8 @@
 
 **AI is shipping database-backed apps faster than any DBA team can review them. Every AI tool promises a faster fix. aiHelpDesk is the one that proves it is safe.** See [who this is for →](docs/FOR_WHOM.md) and [is AI SRE just faster incident response? →](docs/WHY_AI_SRE.md)
 
+Not sure what aiHelpDesk can do you? The [customer maturity model](docs/CUSTOMER_MATURITY_MODEL.md) self-assessment guide places your shop on two tracks, incident handling and objectives and says what is worth automating at each level.
+
 aiHelpDesk is the accountability layer for teams using AI agents on production databases hosted on VM/Bare Metal, inside Docker/Podman containers or running on K8s. It diagnoses incidents, proposes remediation and actually fixes your database problems. All under a strict governance framework that ensures every consequential action is approved, audited and certified as consistent.
 
 A _productivity_ agent makes your team faster. An _accountability_ agent certifies that any actions taken were correct, safe and defensible. aiHelpDesk is the second kind. Exclusively. It does not do database migrations, optimize schemas or answer general SQL questions. It is for the moment something goes wrong in production database and an AI is about to recommend a write or destructive action. See [who this is for](docs/FOR_WHOM.md).
@@ -55,7 +57,7 @@ The [Vault](docs/VAULT.md) is the mechanism that closes this loop. It holds ever
 - **Incident diagnostics** — the incident agent collects database, K8s, OS and storage layers into a timestamped support bundle. On resolution, it automatically synthesises a playbook draft from the audit trace.
 - **A2A protocol** — built on Google ADK and the Agent-to-Agent protocol. Expert agents (Database, Kubernetes, Sysadmin, Incident, Orchestrator) can be swapped or extended independently.
 
-See [design principles](docs/PRINCIPLES.md), the [FAQ](docs/FAQ.md) and [who is it for](docs/FOR_WHOM.md) before diving in. Already have restore scripts or runbooks? See [what aiHelpDesk adds and where it does not help](docs/VS_YOUR_SCRIPTS.md). Not sure whether you need it? The [customer maturity model](docs/CUSTOMER_MATURITY_MODEL.md) places your shop on two tracks, incident handling and objectives, and says what is worth automating at each level.
+See [design principles](docs/PRINCIPLES.md), the [FAQ](docs/FAQ.md) and [who is it for](docs/FOR_WHOM.md) before diving in. Already have restore scripts or runbooks? See [what aiHelpDesk adds and where it does not help](docs/VS_YOUR_SCRIPTS.md). 
 
 ---
 

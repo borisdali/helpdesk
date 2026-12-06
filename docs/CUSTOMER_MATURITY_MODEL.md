@@ -1,7 +1,5 @@
 # Where You Are: A Customer Database Operational Maturity Model
 
-> DRAFT, unreviewed. Status labels reflect the plan on `release/v0.37.0` as of 2026-12-06; check each against the release before publishing.
-
 "We already have backups, an RTO and quarterly fire drills. Why would we need aiHelpDesk?"
 
 If you can honestly make this claim, your shop is well run and perhaps you don't need anything else. This page is designed to help you assess if this is indeed the case, what blind spots you may have and consider if you may make additional investments, short or long term, perhaps by adding automation to some of the steps to reach a higher level of maturity. But higher is not always better: a small shop with a few small databases and loosely objectives may be exactly right where it is and each step up costs effort. This page helps to see if it's worth it.
