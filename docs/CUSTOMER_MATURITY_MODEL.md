@@ -1,19 +1,32 @@
 # Where You Are: A Customer Database Operational Maturity Model
 
-"We already have backups, an RTO and quarterly fire drills. Why would we need aiHelpDesk?"
+There are four common objections / questions we hear in the field from potential customers when we pitch aiHelpDesk. All four are very reasonable and deserve proper answers. Here they are:
 
-If you can honestly make this claim, your shop is well run and perhaps you don't need anything else. This page is designed to help you assess if this is indeed the case, what blind spots you may have and consider if you may make additional investments, short or long term, perhaps by adding automation to some of the steps to reach a higher level of maturity.  
+❓ 1/ "We already have backups, an RTO and quarterly fire drills. Why would we need aiHelpDesk?"
 
-But higher is not always better: a small shop with a few small databases and loosely defined RTO/RPO (or no objectives at all) may be exactly right where it is and each step up costs not needed effort. This page helps to see if it's worth it.
+If you can honestly make this claim, your shop is well run and perhaps you don't need anything else. This page is designed to help you assess if this is indeed the case, what blind spots you may have and consider if adding any further automation is of any benefit to your team and your databases. Higher is not always better: a small shop with a few small databases and loosely defined RTO/RPO (or no objectives at all) may be exactly right where it is and each step up costs wasted effort. This page helps to see if it's worth it.
 
-## Two tracks, not one ladder
+But before we delve into this, let's list the other three common questions that usually go as follows:
 
-The hypothesis we'd like to propose based on our experience at aiHelpDesk is that operating a database well could be viewed as two different tracks that we present below (and in our experience, it is not unusual to find a shop that is ahead on one and behind on the other):
+❓ 2/ "I already have my dear, written by generations of DBAs in the company and proven-by-fire set of scripts and runbooks. Why would I dump them in favor of aiHelpDesk"?  
+   That's also a very fair question, but the answer is that: you won't. Here's [a longer answer](VS_YOUR_SCRIPTS.md) that asks you seven questions to see if aiHelpDesk may bring you any value.
 
-- **Inner track: how you handle incidents**   
+❓ 3/ "OK, fine, but why add AI to the mix? Is the fuss about AI SRE, AIOps, AI DBA, etc. all about reading log files faster?"  
+    Good question that deservers [a proper explanation](WHY_AI_SRE.md) on why a model is involved at all, how it can be trusted given it's probabilistic nature.  
+  
+❓ 4/ "OK, but why now? Can we defer adopting aiHelpDesk until... next Christmas?"  
+    Our answer is simple: many shops feel that the avalanche is coming. Soon. Real soon. Like it's already at your doorstep... and as they say, hope is not a strategy, right? [Here's](https://medium.com/google-cloud/your-sre-on-call-runbook-is-already-obsolete-heres-why-that-s-not-your-fault-0a82b3b0183c#5634) a longer answer.
+
+The rest of this page is dedicated to treating the first question in detail:
+
+## aiHelpDesk Customer Maturity Model: Two tracks, not one ladder
+
+At aiHelpDesk we came up with the following theory that appears to work well for us and we'd like to propose it for your consideration too: operating a database well could be viewed as two different buckets, two tracks if you will: inner and outer (and in our experience, it is not unusual to find a shop that is ahead on one and behind on the other):
+
+- 🔁 **Inner track: how you handle incidents**   
   The slow query, the exhausted connection pool, the lock pile-up, the full disk, the failover, the read replica, the restore. This is *competence*: how fast, how safely you rectify an [incident](INCIDENTS.md), but also whether the knowledge stays when the person leaves. It is the [Vault flywheel](VAULT.md#the-operational-sredba-flywheel).
 
-- **Outer track: what you promise and whether you keep it**   
+- 🔁 **Outer track: what you promise and whether you keep it**   
   Recovery (RTO / RPO) and availability (SLO) objectives, the budget they imply and evidence that they are met. This is *accountability*: the [objectives](OBJECTIVES.md).
 
 > [The two loops reinforce each other](OBJECTIVES.md#62-how-it-connects-to-the-vault-flywheel):   
@@ -24,11 +37,7 @@ The hypothesis we'd like to propose based on our experience at aiHelpDesk is tha
 </p>
 
 
-Each level is cumulative. Place yourself on each track separately and you get a profile, for instance **inner 2, outer 3**. In our experience in helping customers assess where they stand in the database operational maturity, the profile is more useful than one number, because the gap between the two is usually where the pain points are.
-
-Two other pages complement this one by addressing two common questions / objections to giving aiHelpDesk more than a passing glance: 
-* [Your own proved-by-fire scripts vs. aiHelpDesk](VS_YOUR_SCRIPTS.md) asks seven questions of the scripts and runbooks you already have and says plainly if and where aiHelpDesk adds anything at all.
-* [Why add AI in the mix?](WHY_AI_SRE.md) explains why a model is involved at all and what it is not trusted to do. Read it if the objection in your mind is "my scripts already do this, so... why AI?"
+Tracks consist of levels. Each level is cumulative. Place yourself on each track separately and you get a profile for your database fleet and how it's managed, for instance **inner 2, outer 3**. In our experience in helping customers assess where they stand in the database operational maturity, the profile is more useful than one number, because the gap between the two is usually where the pain points are.
 
 
 ## Where this fits in business continuity planning
@@ -53,7 +62,7 @@ aiHelpDesk does not write your BCP and does not replace the business impact anal
 
 ---
 
-# Inner track: how you handle incidents
+# 🔁 Inner track: how you handle incidents
 
 ## Inner 0: Knowledge lives in people
 
@@ -113,7 +122,7 @@ In our experience, at this level of maturity, the triage takes considerably long
 
 ---
 
-# Outer track: objectives and evidence
+# 🔁 Outer track: objectives and evidence
 
 ## Outer 0: Hope
 
