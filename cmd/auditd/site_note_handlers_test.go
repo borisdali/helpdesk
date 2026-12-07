@@ -546,15 +546,18 @@ func TestSiteNoteHandlers_ChangeStandsWhenTheAuditEventCannotBeWritten(t *testin
 	if got, err := s.store.Get(context.Background(), n.NoteID); err != nil || got.Status != audit.NoteConfirmed {
 		t.Errorf("the note was not stored: %+v %v", got, err)
 	}
-	for name, h := range map[string]struct {
+	// In this order, on one note: redacting also retires, and retiring a retired note is refused,
+	// so the reverse order would fail (a map here made it fail about half the time).
+	for _, h := range []struct {
+		name string
 		fn   http.HandlerFunc
 		body string
 	}{
-		"retire": {s.handleRetire, `{"reason":"gone"}`},
-		"redact": {s.handleRedact, `{"reason":"r"}`},
+		{"retire", s.handleRetire, `{"reason":"gone"}`},
+		{"redact", s.handleRedact, `{"reason":"r"}`},
 	} {
 		if w := noteCall(t, h.fn, "POST", "/x", h.body, root, "noteID", n.NoteID); w.Code != http.StatusOK {
-			t.Errorf("%s with a dead audit store: %d %s, want it to stand", name, w.Code, w.Body)
+			t.Errorf("%s with a dead audit store: %d %s, want it to stand", h.name, w.Code, w.Body)
 		}
 	}
 }
