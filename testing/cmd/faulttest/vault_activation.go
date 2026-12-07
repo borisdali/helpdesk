@@ -26,6 +26,8 @@ type playbookRef struct {
 	IsActive     bool   `json:"is_active"`
 	JudgeVerdict string `json:"judge_verdict"`
 	JudgeModel   string `json:"judge_model"`
+	// CreatedAt is when the version was stored, which is not when it went live.
+	CreatedAt time.Time `json:"created_at"`
 }
 
 func getJSON(gatewayURL, apiKey, path string, into any) error {

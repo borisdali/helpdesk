@@ -9,10 +9,14 @@ package main
 // incidents grouped by the root-cause class they were attributed to, the first of
 // each class against the later ones. Both make no claim on too little data, and
 // neither says why a number moved: a faster repeat is not shown to be the work of
-// any one playbook. Everything here is pure, so it can be checked without a gateway.
+// any one playbook. Beside a number that moved, vault_learning_changes.go lists what the
+// vault has on record in the same window and vault_learning_hypothesis.go, when asked,
+// adds a model's labelled hypothesis; neither changes a verdict. Everything here is pure,
+// so it can be checked without a gateway.
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -234,6 +238,9 @@ type occurrence struct {
 	// DraftCaptured says a playbook draft was made from this incident: the memory
 	// was written down.
 	DraftCaptured bool
+	// Series are the playbook series the incident's runs used, in the order they started,
+	// each once. The runs do not say which version of a series they used.
+	Series []string
 }
 
 // recurrenceGroup is one failure class and how often and how fast it was handled.
@@ -287,6 +294,11 @@ func recurrenceGroups(l *audit.IncidentListing) (groups []recurrenceGroup, unatt
 				continue
 			}
 			o := occurrence{IncidentID: i.IncidentID, RunID: i.EntryRunID, At: i.DetectedAt, Origin: i.Origin, WorkSeconds: work, DraftCaptured: i.DraftPlaybookID != ""}
+			for _, r := range inc.Runs {
+				if r.SeriesID != "" && !slices.Contains(o.Series, r.SeriesID) {
+					o.Series = append(o.Series, r.SeriesID)
+				}
+			}
 			if !i.ResolvedAt.IsZero() && i.ResolvedAt.After(i.DetectedAt) {
 				o.WallSeconds = int64(i.ResolvedAt.Sub(i.DetectedAt).Round(time.Second) / time.Second)
 			}

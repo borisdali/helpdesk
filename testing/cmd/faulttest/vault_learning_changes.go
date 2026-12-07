@@ -1,0 +1,225 @@
+package main
+
+// "What changed": beside a number that moved in `faulttest vault learning`, the changes the
+// system has on record in the same window. It is the first of two sections that say more than
+// "it moved" (the second is vault_learning_hypothesis.go) and it is deliberately the plain one:
+// every line is a fact read from the vault, with the id to check it, and nothing here says one
+// of them is the cause. A list of what changed is where to look, not what to conclude.
+//
+// It also says what it cannot see. The runs do not record the model or the agent build that
+// ran them, and a version is listed by when it was stored, not when it went live, so a change
+// of either kind would not show up. A reader who sees "no recorded change" must not take it for
+// "nothing changed". The same two types are what a postmortem timeline reads, which is why the
+// assembly here is pure over injected sources and knows nothing about the gateway.
+
+import (
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"helpdesk/internal/audit"
+)
+
+// changeItem is one recorded change.
+type changeItem struct {
+	// Ref is the id of what changed (a playbook version or a site note): what a reader
+	// checks it against, and what a hypothesis may cite.
+	Ref string
+	// At is when it was recorded, zero when the record has no time.
+	At   time.Time
+	What string
+}
+
+// changeSet is the recorded changes of one comparison, and what was not looked at.
+type changeSet struct {
+	// Scope says what was compared ("pbs_x, v3 → v5" or "the recurrences of a class").
+	Scope string
+	Items []changeItem
+	// NotRecorded lists what could have changed and is not on record, so that an empty
+	// Items is read as "none recorded" and not "none".
+	NotRecorded []string
+}
+
+// Refs is the set of ids the change set can be cited by.
+func (c changeSet) Refs() map[string]bool {
+	out := map[string]bool{}
+	for _, it := range c.Items {
+		if it.Ref != "" {
+			out[it.Ref] = true
+		}
+	}
+	return out
+}
+
+// Standing gaps in the record, printed with every change set.
+const (
+	notRecordedModel   = "the model and the agent build behind each run: runs do not record them, so a change of either would not show here"
+	notRecordedLive    = "when a version went live: versions are listed by when they were stored"
+	notRecordedTarget  = "the state, size and load of the target database at each run"
+	notRecordedVersion = "which version of a series each run used: the runs record the series only"
+)
+
+// changeSources is where change sets read from. Each is a gateway call in the command and a
+// stub in a test.
+type changeSources struct {
+	// Versions lists every stored version of a series.
+	Versions func(seriesID string) ([]playbookRef, error)
+	// Playbook reads one version's text.
+	Playbook func(playbookID string) (*diffPlaybook, error)
+	// NotesUsedBy lists the site notes a version was built with.
+	NotesUsedBy func(playbookID string) ([]audit.SiteNote, error)
+	// SeriesNotes lists every site note of a series, whatever its status.
+	SeriesNotes func(seriesID string) ([]audit.SiteNote, error)
+}
+
+func changeStamp(t time.Time) string {
+	if t.IsZero() {
+		return "(no date)"
+	}
+	return t.UTC().Format("2006-01-02 15:04")
+}
+
+// playbookChanges lists what is recorded between the baseline and the latest judged version of
+// a series: each version stored after the baseline up to the latest, what its text changed
+// against the version before it, the site notes it was built with and the judge's verdict.
+func playbookChanges(l playbookLoop, src changeSources) changeSet {
+	cs := changeSet{NotRecorded: []string{notRecordedModel, notRecordedLive, notRecordedTarget}}
+	if l.Baseline == nil || l.Latest == nil {
+		return cs
+	}
+	cs.Scope = fmt.Sprintf("%s, %s → %s", l.SeriesID, l.Baseline.Version, l.Latest.Version)
+	stored, err := src.Versions(l.SeriesID)
+	if err != nil {
+		cs.NotRecorded = append(cs.NotRecorded, fmt.Sprintf("the versions of %s could not be read: %v", l.SeriesID, err))
+		return cs
+	}
+	from := slices.IndexFunc(stored, func(p playbookRef) bool { return p.Version == l.Baseline.Version })
+	to := slices.IndexFunc(stored, func(p playbookRef) bool { return p.Version == l.Latest.Version })
+	if from < 0 || to < 0 || to <= from {
+		cs.NotRecorded = append(cs.NotRecorded, fmt.Sprintf("the stored versions between %s and %s could not be found", l.Baseline.Version, l.Latest.Version))
+		return cs
+	}
+	for i := from + 1; i <= to; i++ {
+		prev, cur := stored[i-1], stored[i]
+		what := fmt.Sprintf("%s stored (source %s", cur.Version, blankOr(cur.Source, "unknown"))
+		if cur.JudgeVerdict != "" {
+			what += ", judge " + cur.JudgeVerdict
+			if cur.JudgeModel != "" {
+				what += " by " + cur.JudgeModel
+			}
+		}
+		what += ")"
+		before, errB := src.Playbook(prev.PlaybookID)
+		after, errA := src.Playbook(cur.PlaybookID)
+		switch {
+		case errB != nil || errA != nil:
+			what += "; its text could not be compared with " + prev.Version
+		default:
+			what += ": " + strings.Join(summarizeTextChange(before, after), "; ") + " (against " + prev.Version + ")"
+		}
+		cs.Items = append(cs.Items, changeItem{Ref: cur.PlaybookID, At: cur.CreatedAt, What: what})
+
+		notes, err := src.NotesUsedBy(cur.PlaybookID)
+		if err != nil {
+			cs.NotRecorded = append(cs.NotRecorded, fmt.Sprintf("the site notes %s was built with could not be read: %v", cur.Version, err))
+			continue
+		}
+		for _, n := range notes {
+			line := fmt.Sprintf("%s was built with site note %s: %q", cur.Version, n.NoteID, n.Text)
+			if n.Status != audit.NoteConfirmed {
+				line += " (now " + n.Status + ")"
+			}
+			cs.Items = append(cs.Items, changeItem{Ref: n.NoteID, At: n.ConfirmedAt, What: line})
+		}
+	}
+	sortChanges(cs.Items)
+	return cs
+}
+
+// recurrenceChanges lists what is recorded for the playbook series a failure class used,
+// between the first time it was seen and the last: versions stored in that window and site
+// notes confirmed, retired or redacted in it. The runs do not say which version they used,
+// so this is what could have been in force, not what was.
+func recurrenceChanges(g recurrenceGroup, src changeSources) changeSet {
+	cs := changeSet{NotRecorded: []string{notRecordedVersion, notRecordedModel, notRecordedLive, notRecordedTarget}}
+	if len(g.Occurrences) < 2 {
+		return cs
+	}
+	start, end := g.Occurrences[0].At, g.Occurrences[len(g.Occurrences)-1].At
+	cs.Scope = fmt.Sprintf("%s, %s → %s", g.Attribution, changeStamp(start), changeStamp(end))
+	var series []string
+	for _, o := range g.Occurrences {
+		for _, s := range o.Series {
+			if !slices.Contains(series, s) {
+				series = append(series, s)
+			}
+		}
+	}
+	sort.Strings(series)
+	in := func(t time.Time) bool { return !t.IsZero() && !t.Before(start) && !t.After(end) }
+	for _, s := range series {
+		versions, err := src.Versions(s)
+		if err != nil {
+			cs.NotRecorded = append(cs.NotRecorded, fmt.Sprintf("the versions of %s could not be read: %v", s, err))
+		}
+		for _, v := range versions {
+			if in(v.CreatedAt) {
+				cs.Items = append(cs.Items, changeItem{Ref: v.PlaybookID, At: v.CreatedAt,
+					What: fmt.Sprintf("%s: version %s stored (source %s)", s, v.Version, blankOr(v.Source, "unknown"))})
+			}
+		}
+		notes, err := src.SeriesNotes(s)
+		if err != nil {
+			cs.NotRecorded = append(cs.NotRecorded, fmt.Sprintf("the site notes of %s could not be read: %v", s, err))
+		}
+		for _, n := range notes {
+			for _, ev := range []struct {
+				at   time.Time
+				verb string
+			}{{n.ConfirmedAt, "confirmed"}, {n.RetiredAt, "retired"}, {n.RedactedAt, "redacted"}} {
+				if in(ev.at) {
+					text := n.Text
+					if n.Redacted() {
+						text = "[text removed]"
+					}
+					cs.Items = append(cs.Items, changeItem{Ref: n.NoteID, At: ev.at,
+						What: fmt.Sprintf("%s: site note %s %s: %q", s, n.NoteID, ev.verb, text)})
+				}
+			}
+		}
+	}
+	sortChanges(cs.Items)
+	return cs
+}
+
+func sortChanges(items []changeItem) {
+	sort.SliceStable(items, func(i, j int) bool { return items[i].At.Before(items[j].At) })
+}
+
+func blankOr(s, alt string) string {
+	if strings.TrimSpace(s) == "" {
+		return alt
+	}
+	return s
+}
+
+// formatChangeSet prints the section. It is printed whenever a number moved, including when
+// nothing is on record, because "none recorded" next to a moved number is itself the finding.
+func formatChangeSet(cs changeSet) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n  What changed, as recorded (%s)\n", cs.Scope)
+	if len(cs.Items) == 0 {
+		b.WriteString("    No change on record in this window.\n")
+	}
+	for _, it := range cs.Items {
+		fmt.Fprintf(&b, "    %s  %s\n", changeStamp(it.At), it.What)
+	}
+	b.WriteString("  These are changes the vault has on record, listed where a number moved. None is shown to be\n")
+	b.WriteString("  the cause. Not on record, so not listed:\n")
+	for _, n := range cs.NotRecorded {
+		fmt.Fprintf(&b, "    - %s\n", n)
+	}
+	return b.String()
+}

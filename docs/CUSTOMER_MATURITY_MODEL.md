@@ -4,15 +4,15 @@ There are four common objections / questions we hear in the field from potential
 
 ❓ 1/ "We already have backups, an RTO and quarterly fire drills. Why would we need aiHelpDesk?"
 
-If you can honestly make this claim, your shop is well run and perhaps you don't need anything else. This page is designed to help you assess if this is indeed the case, what blind spots you may have and consider if adding any further automation (especially AI-based) is of any benefit to your team for managing databases. Higher is not always better: a small shop with a few small databases and loosely defined RTO/RPO (or no objectives at all) may be exactly right where it is and each step up costs wasted effort. This page helps to see if it's worth it.
+If you can honestly make this claim, your shop is well run and perhaps you don't need anything else. This page is designed to help you assess if this is indeed the case, what blind spots you may be not aware of and consider if adding any further automation (especially AI-based) is of any benefit to your team for managing databases. Higher is not always better: a small shop with a few small databases and loosely defined RTO/RPO (or no objectives at all) may be exactly right where it is and each step up costs wasted effort. This page helps to see if it's worth it.
 
 But before we delve into this, let's list the other three common questions that usually go as follows:
 
 ❓ 2/ "I already have my dear, written by generations of DBAs in the company and proven-by-fire set of scripts and runbooks. Why would I dump them in favor of aiHelpDesk"?  
-   That's also a very fair question, but the answer is that: you won't. aiHelpDesk helps driving your toolset. It doesn't replace it. Here's [a longer answer](VS_YOUR_SCRIPTS.md) that asks you seven questions to see if aiHelpDesk may bring you any value.
+   That's also a very fair question, but the answer is that: you won't. aiHelpDesk helps drive your toolset. It doesn't replace it. Here's [a longer answer](VS_YOUR_SCRIPTS.md) that asks you seven questions to see if aiHelpDesk may bring you any value.
 
 ❓ 3/ "OK, fine, but why add AI to the mix? Is the fuss about AI SRE, AIOps, AI DBA, etc. all about reading log files faster and faster incident response in general?"  
-    Good question that deservers [a proper explanation](WHY_AI_SRE.md) on why a model is involved at all, how it can be trusted given it's probabilistic nature and why you may consider an AI SRE tool like aiHelpDesk.  
+    Good question that deserves [a proper explanation](WHY_AI_SRE.md) on why a model is involved at all, how it can be trusted given its probabilistic nature and why you may consider an AI SRE tool like aiHelpDesk.  
   
 ❓ 4/ "OK, but why now? Can we defer adopting aiHelpDesk until... next Christmas?"  
     Our answer is simple: many shops feel that the avalanche is coming. Soon. Real soon. Like it's already at your doorstep... and as they say, hope is not a strategy, right? [Here's](https://medium.com/google-cloud/your-sre-on-call-runbook-is-already-obsolete-heres-why-that-s-not-your-fault-0a82b3b0183c#5634) a longer answer.
@@ -188,9 +188,9 @@ In our experience, at this level of maturity, the triage takes considerably long
 
 ## Outer 6: Compound
 
-**Pain Point**: The tracks do not talk. Incident handling may improve, but nobody can say whether that mattered to the business. Objectives are tracked, but nothing makes the next recovery better. And a "better" may not be formally defined.
+**Pain Point**: The tracks do not talk. Incident handling may improve, but nobody can say whether that mattered to the business and if so, to what extent. Objectives are tracked, but nothing makes the next recovery better. And a "better" may not be formally defined either.
 
-**How aiHelpDesk helps**: The loops close across the tracks. The inner loop's improvement shows up in the outer track's numbers and the outer track's evidence (what an hour of delay costs) tells the inner track where to improve first. Today the estimate loop is the part that crosses over; the rest of the connection is listed in [OBJECTIVES.md §6.2](OBJECTIVES.md#62-how-it-connects-to-the-vault-flywheel) with its status and several rows there are not built yet.
+**How aiHelpDesk helps**: The loops close across the tracks. The inner loop's improvement shows up in the outer track's numbers and the outer track's evidence (e.g. what an hour of delay costs) tells the inner track where to improve first. Today the estimate loop is the part that crosses over; the rest of the connection is listed in [OBJECTIVES.md §6.2](OBJECTIVES.md#62-how-it-connects-to-the-vault-flywheel) with its status and several rows there are not built yet.
 
 ---
 

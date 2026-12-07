@@ -9,6 +9,7 @@ package main
 // checked without a gateway.
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 
 	"helpdesk/internal/audit"
 	"helpdesk/internal/availability"
+	"helpdesk/testing/faultlib"
 )
 
 // learningMaxLimit is the most incidents the incident list returns in a page;
@@ -444,6 +446,44 @@ func learningQuery(origin, database string, limit int, withRuns bool) neturl.Val
 // learningReport is the loops that belong to one database, as text: the recovery
 // estimate and the recurrence of its failures.
 func learningReport(gatewayURL, apiKey, database, origin string, limit int) (string, error) {
+	return learningReportWith(gatewayURL, apiKey, database, origin, limit, learningOpts{})
+}
+
+// learningOpts is what a report may add: a model for the hypothesis section, which is off
+// when Completer is nil.
+type learningOpts struct {
+	Completer faultlib.TextCompleter
+	Model     string
+}
+
+// gatewayChangeSources reads change sets from the gateway. Version lists are read once per
+// series however many classes use it.
+func gatewayChangeSources(gatewayURL, apiKey string) changeSources {
+	versions := map[string][]playbookRef{}
+	return changeSources{
+		Versions: func(seriesID string) ([]playbookRef, error) {
+			if v, ok := versions[seriesID]; ok {
+				return v, nil
+			}
+			v, err := fetchSeriesVersions(gatewayURL, apiKey, seriesID)
+			if err == nil {
+				versions[seriesID] = v
+			}
+			return v, err
+		},
+		Playbook: func(id string) (*diffPlaybook, error) { return fetchPlaybookByID(gatewayURL, apiKey, id) },
+		NotesUsedBy: func(id string) ([]audit.SiteNote, error) {
+			return fetchNotesUsedBy(gatewayURL, apiKey, id)
+		},
+		SeriesNotes: func(seriesID string) ([]audit.SiteNote, error) {
+			var notes []audit.SiteNote
+			err := getJSON(gatewayURL, apiKey, "/api/v1/fleet/site-notes?series_id="+neturl.QueryEscape(seriesID), &notes)
+			return notes, err
+		},
+	}
+}
+
+func learningReportWith(gatewayURL, apiKey, database, origin string, limit int, opts learningOpts) (string, error) {
 	// The database is asked for by the server, so an older restore of it is not
 	// pushed out of the page by other databases' incidents.
 	l, err := fetchIncidentListing(gatewayURL, apiKey, learningQuery(origin, database, limit, true))
@@ -487,6 +527,22 @@ func learningReport(gatewayURL, apiKey, database, origin string, limit int) (str
 	}
 	groups, unattributed := recurrenceGroups(l)
 	out += "\n" + formatRecurrence(database, origin, groups, unattributed)
+	// Where a class's number moved, say what is recorded in that window, and, when asked,
+	// what a model makes of it. A class that did not move has nothing to explain.
+	src := gatewayChangeSources(gatewayURL, apiKey)
+	for _, g := range groups {
+		if g.Verdict != recurrenceFaster && g.Verdict != recurrenceSlower {
+			continue
+		}
+		cs := recurrenceChanges(g, src)
+		out += fmt.Sprintf("\n  %s: %s\n", g.Attribution, g.Verdict) + formatChangeSet(cs)
+		var runIDs []string
+		for _, o := range g.Occurrences {
+			runIDs = append(runIDs, o.RunID)
+		}
+		out += hypothesize(context.Background(), opts.Completer, opts.Model, "recurrence of "+g.Attribution,
+			formatRecurrence(database, origin, []recurrenceGroup{g}, 0), cs, runIDs)
+	}
 	out += learningPlaybookHint
 	return out, nil
 }
@@ -498,11 +554,25 @@ const learningPlaybookHint = "\n  For playbook versions: faulttest vault learnin
 
 // learningPlaybook is the playbook loop of one series, as text.
 func learningPlaybook(gatewayURL, apiKey, seriesID string) (string, error) {
+	return learningPlaybookWith(gatewayURL, apiKey, seriesID, learningOpts{})
+}
+
+func learningPlaybookWith(gatewayURL, apiKey, seriesID string, opts learningOpts) (string, error) {
 	vs, err := fetchVersionStats(gatewayURL, apiKey, seriesID)
 	if err != nil {
 		return "", err
 	}
-	return formatPlaybookLoop(assessPlaybookLoop(seriesID, vs)), nil
+	l := assessPlaybookLoop(seriesID, vs)
+	out := formatPlaybookLoop(l)
+	// A verdict that moved gets the recorded changes beside it, and a model's reading of
+	// them when asked. Flat, or too little data, has nothing to explain.
+	switch l.Verdict {
+	case learningImproving, learningWorse, playbookMixed:
+		cs := playbookChanges(l, gatewayChangeSources(gatewayURL, apiKey))
+		out += formatChangeSet(cs)
+		out += hypothesize(context.Background(), opts.Completer, opts.Model, "playbook loop of "+seriesID, formatPlaybookLoop(l), cs, nil)
+	}
+	return out, nil
 }
 
 // learningDiscover lists the databases that have a resolved restore on record.
@@ -519,6 +589,10 @@ func vaultLearning(args []string) {
 	origin := fs.String("origin", "real", "Which incidents to read: real, faulttest or all")
 	limit := fs.Int("limit", learningMaxLimit, "How many of the most recent incidents to look through (1 to 200)")
 	series := fs.String("series", "", "A playbook series id (pbs_...): whether it is better in its latest version than in an earlier one")
+	hypothesizeFlag := fs.Bool("hypothesize", false, "Beside a number that moved, add a model's labelled hypothesis about it (the recorded changes are always shown)")
+	judgeModel := fs.String("judge-model", "", "Model name for --hypothesize (default: HELPDESK_MODEL_NAME)")
+	judgeVendor := fs.String("judge-vendor", "", "Model vendor for --hypothesize: anthropic or google (default: HELPDESK_MODEL_VENDOR)")
+	judgeAPIKey := fs.String("judge-api-key", os.Getenv("HELPDESK_API_KEY"), "API key for --hypothesize")
 	cfg := loadConfig(fs, args)
 	if cfg.GatewayURL == "" {
 		fmt.Fprintln(os.Stderr, "Error: --gateway URL is required for vault learning")
@@ -541,13 +615,25 @@ func vaultLearning(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: --limit must be from 1 to %d (the incident list does not return more in a page)\n", learningMaxLimit)
 		os.Exit(1)
 	}
+	var opts learningOpts
+	if *hypothesizeFlag {
+		completer, cerr := newJudgeCompleter(context.Background(), &HarnessConfig{HarnessConfig: faultlib.HarnessConfig{
+			JudgeVendor: *judgeVendor, JudgeModel: *judgeModel, JudgeAPIKey: *judgeAPIKey,
+		}})
+		if cerr != nil {
+			fmt.Fprintf(os.Stderr, "Error: could not start the model for --hypothesize: %v\n", cerr)
+			fmt.Fprintln(os.Stderr, "  Set HELPDESK_MODEL_VENDOR / HELPDESK_MODEL_NAME / HELPDESK_API_KEY or use --judge-* flags.")
+			os.Exit(1)
+		}
+		opts = learningOpts{Completer: completer, Model: blankOr(*judgeModel, os.Getenv("HELPDESK_MODEL_NAME"))}
+	}
 	var out string
 	var err error
 	switch {
 	case *series != "":
-		out, err = learningPlaybook(cfg.GatewayURL, cfg.GatewayAPIKey, *series)
+		out, err = learningPlaybookWith(cfg.GatewayURL, cfg.GatewayAPIKey, *series, opts)
 	case len(fs.Args()) == 1:
-		out, err = learningReport(cfg.GatewayURL, cfg.GatewayAPIKey, fs.Args()[0], *origin, *limit)
+		out, err = learningReportWith(cfg.GatewayURL, cfg.GatewayAPIKey, fs.Args()[0], *origin, *limit, opts)
 	default:
 		out, err = learningDiscover(cfg.GatewayURL, cfg.GatewayAPIKey, *origin, *limit)
 	}

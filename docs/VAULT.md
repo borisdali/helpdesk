@@ -780,7 +780,7 @@ How exactly does aiHelpDesk help you learn from your incidents? The command answ
 * whether a failure that happened before is handled faster the next time (the **recurrence loop**) 
 * whether a playbook is better in its latest version than in an earlier one (the **playbook loop**)  
 
-All three come from what the Gateway already records; the command computes nothing beyond the comparison. None of them says *why* a number moved.
+All three come from what the Gateway already records; the command computes nothing beyond the comparison. A loop says *that* a number moved, not *why*. Beside a number that moved, the command lists [what changed, as recorded](#what-changed-and-the-optional-hypothesis) in the same window and, if you ask for it, adds a model's hypothesis, labelled as one.
 
 #### The recovery-estimate loop
 
@@ -832,6 +832,33 @@ A success rate or score that moved by ten points or a step count or time by a fi
 Versions are put in release order ("1.10" after "1.2"). With fewer than two versions of enough runs, aiHelpDesk makes no claim. Most of a version's runs are fault-injection runs and the output says so. The verdict is followed by what it rests on ("Better: success. Same: steps, run time."), because a verdict that rests on one rate while the steps and the time did not move says less than one that moved all three.   
 
 Every run of a version counts, including ones that failed for a reason outside the playbook (a broken fault, an unreachable database), so a version's figures are only as clean as its runs. A rate or an average reads the same in `vault versions`, `vault list`, `vault judge-accuracy` and here: rounded to the nearest, never truncated.
+
+#### What changed and the optional hypothesis
+
+A number that moved raises the question *why*. Two sections follow it and they are kept apart on purpose: one is a record and the other is a guess.
+
+```bash
+faulttest vault learning --series pbs_connection_remediate                 # the recorded changes, when the verdict moved
+faulttest vault learning --series pbs_connection_remediate --hypothesize   # ... and a model's labelled hypothesis
+faulttest vault learning prod-orders --hypothesize                         # the same, for each failure class that got faster or slower
+```
+
+**What changed, as recorded**   
+Printed whenever a verdict is **improving**, **worse** or **mixed** (playbook loop) or **faster** or **slower** (recurrence loop) and not for a number that did not move. It is read from the vault and involves no model:
+
+* For the playbook loop: each version stored after the baseline up to the latest judged one, with what its text changed against the version before it (lines of guidance added and removed, symptoms, escalation conditions, operational fields), the site notes it was built with and the judge's verdict.
+* For the recurrence loop: the versions of the playbook series the runs used that were stored between the first and the last occurrence and the site notes of those series confirmed, retired or redacted in that window.
+
+Every line carries the id it can be checked against. **None is shown to be the cause** and the section says so. It also lists what it cannot see: the runs do not record the model or the agent build that ran them, a version is listed by when it was stored and not when it went live and for a recurrence the runs name the series but not the version. "No change on record in this window" therefore does not mean nothing changed.
+
+**Hypothesis (`--hypothesize`)**   
+Off by default. A model is given the loop's own text, the recorded changes and the ids it may cite and offers at most three possibilities under a fixed label: *Hypothesis, not a finding: a model's reading of the changes above. It does not affect the verdict.* Each one is held to rules the code enforces, not only the prompt:
+
+* it must **cite** what it rests on and every cited id must be in the recorded changes or the listed runs; one that cites nothing or cites an id that does not exist, is discarded and the output says how many were;
+* it must name a **test**, what would show it right or wrong (typically `vault playbook-compare` of one version against another on the same fault);
+* it never feeds the verdict or the figures.
+
+A failed model call or an answer that was not usable, is printed in the section and never fails the report. The model is chosen with `--judge-model`, `--judge-vendor` and `--judge-api-key`, as for `vault diff --judge`. The same two sections are what a postmortem timeline reads.
 
 ### vault journey
 
