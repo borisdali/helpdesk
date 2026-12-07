@@ -2,11 +2,13 @@
 
 "We already have backups, an RTO and quarterly fire drills. Why would we need aiHelpDesk?"
 
-If you can honestly make this claim, your shop is well run and perhaps you don't need anything else. This page is designed to help you assess if this is indeed the case, what blind spots you may have and consider if you may make additional investments, short or long term, perhaps by adding automation to some of the steps to reach a higher level of maturity. But higher is not always better: a small shop with a few small databases and loosely objectives may be exactly right where it is and each step up costs effort. This page helps to see if it's worth it.
+If you can honestly make this claim, your shop is well run and perhaps you don't need anything else. This page is designed to help you assess if this is indeed the case, what blind spots you may have and consider if you may make additional investments, short or long term, perhaps by adding automation to some of the steps to reach a higher level of maturity.  
+
+But higher is not always better: a small shop with a few small databases and loosely defined RTO/RPO (or no objectives at all) may be exactly right where it is and each step up costs not needed effort. This page helps to see if it's worth it.
 
 ## Two tracks, not one ladder
 
-Operating a database well is two different things and in our experience, it is not unusual to find a shop that is ahead on one and behind on the other:
+The hypothesis we'd like to propose based on our experience at aiHelpDesk is that operating a database well could be viewed as two different tracks that we present below (and in our experience, it is not unusual to find a shop that is ahead on one and behind on the other):
 
 - **Inner track: how you handle incidents**   
   The slow query, the exhausted connection pool, the lock pile-up, the full disk, the failover, the read replica, the restore. This is *competence*: how fast, how safely you rectify an [incident](INCIDENTS.md), but also whether the knowledge stays when the person leaves. It is the [Vault flywheel](VAULT.md#the-operational-sredba-flywheel).
@@ -16,6 +18,7 @@ Operating a database well is two different things and in our experience, it is n
 
 > [The two loops reinforce each other](OBJECTIVES.md#62-how-it-connects-to-the-vault-flywheel):   
 > The inner loop makes you better, but has no notion of whether that matters to the business. The outer loop has the yardstick, but no engine for improving. Each supplies what the other lacks.
+
 
 Place yourself on each track separately and you get a profile, for instance **inner 2, outer 3**. In our experience in helping customers assess where they stand in the database operational maturity, the profile is more useful than one number, because the gap between the two is usually where the pain points are.
 
