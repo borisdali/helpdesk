@@ -821,6 +821,26 @@ The recurrence loop is meant to answer this. The data is shown under a database 
 
 A class needs three occurrences (the first and two more) before the loop says **faster**, **same** or **slower**, with the same one-quarter rule as above. With one or two it shows the numbers and says so. An incident with no root-cause class or one the classifier could not name, cannot be grouped and is counted apart; [PLAYBOOK_OPS.md §3.1](PLAYBOOK_OPS.md#31-root-cause-attribution) says when that happens and what to do about it. A faster repeat is not shown to be the work of one playbook change: it can also be a different target or a warmer system.
 
+```
+Recurrence loop: faulttest-db-local
+  117 resolved incident(s) in 14 failure class(es) (all incidents)
+
+  FAILURE CLASS                      SEEN       FIRST  LATER (MEDIAN)  VERDICT
+  autovacuum-not-running               10         52s             58s  same
+  bloat-exceeds-threshold               7         51s          1m 16s  slower
+  connection-pool-saturation            4      1m 08s          1m 32s  slower
+  idle-connection-accumulation         47      1m 19s          1m 30s  same
+  long-running-transaction             18         59s             57s  same
+  ...
+
+  bloat-exceeds-threshold
+     1  2026-11-02 10:14  plr_1c93a0b2   worked 51s        wall 2m 21s     [faulttest]
+     2  2026-11-03 09:40  plr_5e07d1c4   worked 1m 04s     wall 2m 40s     draft captured  [faulttest]
+     ...
+```
+
+(The table is from our own lab, from fault-injection incidents with `--origin all`; the per-occurrence rows are abbreviated and their ids illustrative.) Read it as it is: in this data **no class got faster**, nine are the same and two are slower. That is a result and the command prints it. The time compared is mostly how fast the model and the tools answered that day, which is a poor measure of what a playbook can change; a metric on steps and escalations is a better fit and is on the list.
+
 #### The playbook loop
 
 How good is that playbook really?  
@@ -832,6 +852,27 @@ A success rate or score that moved by ten points or a step count or time by a fi
 Versions are put in release order ("1.10" after "1.2"). With fewer than two versions of enough runs, aiHelpDesk makes no claim. Most of a version's runs are fault-injection runs and the output says so. The verdict is followed by what it rests on ("Better: success. Same: steps, run time."), because a verdict that rests on one rate while the steps and the time did not move says less than one that moved all three.   
 
 Every run of a version counts, including ones that failed for a reason outside the playbook (a broken fault, an unreachable database), so a version's figures are only as clean as its runs. A rate or an average reads the same in `vault versions`, `vault list`, `vault judge-accuracy` and here: rounded to the nearest, never truncated.
+
+```
+Playbook loop: pbs_connection_remediate
+
+  VERSION     RUNS   SUCCESS  AVG STEPS   AVG TIME
+  1.2           12       58%        8.1        59s  ← baseline
+  1.3            3       67%        7.0        51s  (under 5 runs, not judged)
+  1.4 *         10       90%        4.2        30s  ← latest judged
+  * = the active version   SUCCESS = resolved + transitioned
+
+  1.2 (12 runs) against 1.4 (10 runs):
+    success               58% → 90%     better
+    steps                 8.1 → 4.2     better
+    run time              59s → 30s     better
+
+  Improving.
+  Better: success, steps, run time.
+  ...
+```
+
+(Illustrative, not from a run.) Version 1.3 has fewer than five runs, so it is shown and not judged: the verdict compares 1.2 with 1.4. `vault playbook-compare` is the cleaner comparison, on certification batches that inject the same fault each time.
 
 #### What changed and the optional hypothesis
 
@@ -851,6 +892,36 @@ Printed whenever a verdict is **improving**, **worse** or **mixed** (playbook lo
 
 Every line carries the id it can be checked against. **None is shown to be the cause** and the section says so. It also lists what it cannot see: the runs do not record the model or the agent build that ran them, a version is listed by when it was stored and not when it went live and for a recurrence the runs name the series but not the version. "No change on record in this window" therefore does not mean nothing changed.
 
+Under the playbook loop above the section reads (illustrative):
+
+```
+  What changed, as recorded (pbs_connection_remediate, 1.2 → 1.4)
+    2026-11-20 09:14  1.3 stored (source system, judge APPROVE by claude-haiku-4-5): guidance: +2 −0 lines (against 1.2)
+    2026-11-24 15:02  1.4 stored (source system, judge APPROVE by claude-haiku-4-5): guidance: +1 −0 lines (against 1.3)
+    2026-11-24 15:02  1.4 was built with site note note_71a36eb5: "ldgr_sync is the nightly ledger loader ..."
+  These are changes the vault has on record, listed where a number moved. None is shown to be
+  the cause. Not on record, so not listed:
+    - the model and the agent build behind each run: runs do not record them, so a change of either would not show here
+    - when a version went live: versions are listed by when they were stored
+    - the state, size and load of the target database at each run
+```
+
+and under a recurrence class that got slower (illustrative):
+
+```
+  bloat-exceeds-threshold: slower
+
+  What changed, as recorded (bloat-exceeds-threshold, 2026-11-02 10:14 → 2026-11-19 16:30)
+    No change on record in this window.
+  These are changes the vault has on record, listed where a number moved. None is shown to be
+  the cause. Not on record, so not listed:
+    - which version of a series each run used: the runs record the series only
+    - the model and the agent build behind each run: runs do not record them, so a change of either would not show here
+    ...
+```
+
+Here the empty list is itself the finding: a number moved and the vault has nothing to point at, so the difference is more likely the target, the model or the load than a playbook.
+
 **Hypothesis (`--hypothesize`)**   
 Off by default. A model is given the loop's own text, the recorded changes and the ids it may cite and offers at most three possibilities under a fixed label: *Hypothesis, not a finding: a model's reading of the changes above. It does not affect the verdict.* Each one is held to rules the code enforces, not only the prompt:
 
@@ -859,6 +930,20 @@ Off by default. A model is given the loop's own text, the recorded changes and t
 * it never feeds the verdict or the figures.
 
 A failed model call or an answer that was not usable, is printed in the section and never fails the report. The model is chosen with `--judge-model`, `--judge-vendor` and `--judge-api-key`, as for `vault diff --judge`. The same two sections are what a postmortem timeline reads.
+
+With `--hypothesize`, the section follows the recorded changes (illustrative):
+
+```
+  Hypothesis, not a finding: a model's reading of the changes above. It does not affect the verdict.
+  Model: claude-haiku-4-5
+    1. The rule added in 1.4 for ldgr_sync may have cut the number of sessions the agent tries to terminate,
+       which could explain fewer steps.
+       Rests on: note_71a36eb5, pb_5d2e91
+       To test:  faulttest vault playbook-compare pbs_connection_remediate (1.2 against 1.4 on the same fault)
+    1 proposed hypothesis(es) were discarded for citing nothing recorded or naming no test.
+```
+
+The discarded line matters as much as the kept one: a model that proposes a cause with no recorded evidence under it is shown to have done so, instead of being quietly trusted or quietly ignored.
 
 ### vault journey
 
