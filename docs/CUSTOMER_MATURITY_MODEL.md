@@ -19,18 +19,17 @@ The hypothesis we'd like to propose based on our experience at aiHelpDesk is tha
 > [The two loops reinforce each other](OBJECTIVES.md#62-how-it-connects-to-the-vault-flywheel):   
 > The inner loop makes you better, but has no notion of whether that matters to the business. The outer loop has the yardstick, but no engine for improving. Each supplies what the other lacks.
 
-<img alt="aiHelpDesk_inner_outer_tracks" src="https://github.com/user-attachments/assets/81b78b72-2068-468e-8a0e-7ec37fa0c7dd" width="40%"/>
+<p align="center">
+  <img alt="aiHelpDesk_inner_outer_tracks" src="https://github.com/user-attachments/assets/81b78b72-2068-468e-8a0e-7ec37fa0c7dd" width="80%"/>
+</p>
 
-Place yourself on each track separately and you get a profile, for instance **inner 2, outer 3**. In our experience in helping customers assess where they stand in the database operational maturity, the profile is more useful than one number, because the gap between the two is usually where the pain points are.
 
-Two other pages complement this one. [VS_YOUR_SCRIPTS.md](VS_YOUR_SCRIPTS.md) asks seven questions of the scripts and runbooks you already have and says plainly where aiHelpDesk adds nothing. [WHY_AI_SRE.md](WHY_AI_SRE.md) explains why a model is involved at all and what it is not trusted to do. Read them if the objection is "scripts already do this" or "why AI".
+Each level is cumulative. Place yourself on each track separately and you get a profile, for instance **inner 2, outer 3**. In our experience in helping customers assess where they stand in the database operational maturity, the profile is more useful than one number, because the gap between the two is usually where the pain points are.
 
-Each level is cumulative. For each one this page states the **pain** you feel there, **how aiHelpDesk helps** and **status**:
+Two other pages complement this one by addressing two common questions / objections to giving aiHelpDesk more than a passing glance: 
+* [Your own proved-by-fire scripts vs. aiHelpDesk](VS_YOUR_SCRIPTS.md) asks seven questions of the scripts and runbooks you already have and says plainly if and where aiHelpDesk adds anything at all.
+* [Why add AI in the mix?](WHY_AI_SRE.md) explains why a model is involved at all and what it is not trusted to do. Read it if the objection in your mind is "my scripts already do this, so... why AI?"
 
-- **Shipped**: in a released version.
-- **v0.37**: slated for the release in progress.
-- **v0.38**: planned for the next one.
-- **Not planned yet**: designed or wanted, no date.
 
 ## Where this fits in business continuity planning
 
