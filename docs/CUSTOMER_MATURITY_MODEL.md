@@ -19,6 +19,7 @@ The hypothesis we'd like to propose based on our experience at aiHelpDesk is tha
 > [The two loops reinforce each other](OBJECTIVES.md#62-how-it-connects-to-the-vault-flywheel):   
 > The inner loop makes you better, but has no notion of whether that matters to the business. The outer loop has the yardstick, but no engine for improving. Each supplies what the other lacks.
 
+<img alt="aiHelpDesk_inner_outer_tracks" src="https://github.com/user-attachments/assets/81b78b72-2068-468e-8a0e-7ec37fa0c7dd" width="40%"/>
 
 Place yourself on each track separately and you get a profile, for instance **inner 2, outer 3**. In our experience in helping customers assess where they stand in the database operational maturity, the profile is more useful than one number, because the gap between the two is usually where the pain points are.
 
