@@ -122,7 +122,7 @@ In our experience, at this level of maturity, the triage takes considerably long
 
 **How aiHelpDesk helps**:
 - **Postmortem**: assembled from the audit trail and run history (timeline, diagnosis, actions, approvals, what changed in the playbook), for a person to review and add context to, not to rewrite from scratch. **Status**: v0.37.
-- **Institituional Operational knowledge the compounds**: Three loops: playbook, recurrence, estimates and [a dedicated command](VAULT.md#vault-learning) that for each loop compares an outcome with the same signal after a change and says "not enough data" rather than printing a trend it cannot support. **Status**: v0.37.
+- **Institutional operational knowledge that compounds**: Three loops: playbook, recurrence, estimates and [a dedicated command](VAULT.md#vault-learning) that for each loop compares an outcome with the same signal after a change and says "not enough data" rather than printing a trend it cannot support. **Status**: v0.37.
 
 ---
 
@@ -192,6 +192,25 @@ In our experience, at this level of maturity, the triage takes considerably long
 
 **How aiHelpDesk helps**: The loops close across the tracks. The inner loop's improvement shows up in the outer track's numbers and the outer track's evidence (e.g. what an hour of delay costs) tells the inner track where to improve first. Today the estimate loop is the part that crosses over; the rest of the connection is listed in [OBJECTIVES.md §6.2](OBJECTIVES.md#62-how-it-connects-to-the-vault-flywheel) with its status and several rows there are not built yet.
 
+## Level 6 on both tracks: four things institutional memory can do
+
+"Institutional memory that compounds" is one of four properties and a shop may need the others more than the first. Each has its own evidence and its own status and none is claimed beyond it.
+
+| Property | The pain it answers | What aiHelpDesk does | Evidence and status |
+|---|---|---|---|
+| **Rises**: the record gets better over time | The fourth incident of a kind is handled no better than the first | The three loops ([`vault learning`](VAULT.md#vault-learning)): playbook, recurrence and estimate | Not yet. As of v0.37 we haven't yet proven that a recurrence loop shows **a speed-up** |
+| **Holds**: it does not degrade when something changes | A rigid runbook breaks when the environment, the database or the commands change. The people who knew how to adapt it are not there | [Playbooks](PLAYBOOKS.md) are guidance an agent applies, not a script and a version is certified against the fault before it goes live and can be re-certified after a change ([`vault certify`](VAULT.md#vault-certify), [`vault playbook-compare`](VAULT.md#vault-playbook-compare)) | Partial. One version spared a protected session on a small flood and on one of about ninety idle sessions, but the two settings differed by accident. A deliberate certification under changed conditions, against a scripted baseline, is not done |
+| **Remembers what not to do**: a path that went wrong is not taken again | A recovery that exceeded an objective is repeated by the next person who has not heard | A [site note](VAULT.md#vault-note) from a named person is built into the next playbook version; the estimate loop makes the next plan price a slow path honestly | The mechanism is shipped. The link from a recorded breach to a *proposed* note awaiting confirmation is not built (v0.38). A note is advice: a path that must never be taken belongs in policy |
+| **Transfers**: it outlives the person and crosses teams | The person who handled the last incident left. A second team faces the same failure on a different database | Playbooks and confirmed notes are shared across a deployment. [Stability certification](CONSISTENCY.md) measures whether the agent's result is the same run to run | Untested across teams and platforms. Needs scoped notes with a promotion step and a view of a new database's *first* occurrence against the history elsewhere (v0.38); access between teams must be checked first |
+
+These are the three questions of the AWS [DVT framing](https://www.linkedin.com/pulse/compounding-enterprise-rahul-pathak-3xqtc/) (data, velocity, time) as it applies to database operations: 
+
+* *Rises* is velocity times data. 
+* *Holds* is a property of time: it can only be shown by surviving changes over a long period and cannot be backfilled. 
+* *Transfers* pools the data across databases and teams and a breach is the costliest, most valuable data there is, which is what *remembers what not to do* keeps.
+
+Across a large enterprise with many teams and databases, transfer is where shared memory pays most and where it needs the most care. A local fact ("this loader's sessions must not be killed") must stay local, while a general lesson ("beyond about 1 TB a PITR took three times the plan") should reach every team and the step between them is a person with authority promoting it, as a note is confirmed today. This mechanism elevates team-specific lessions to the org-wide knowledge, however nothing crosses to another customer, so the scope is limited to one organisation.
+
 ---
 
 # High availability and disaster recovery
@@ -206,10 +225,10 @@ Failover and promotion are not yet covered. They are the next step of the outer 
 
 | Profile | What it usually looks like | Where the pain is |
 |---|---|---|
-| **Inner 2, outer 2** | Well-run, manual. Alerts, scripts and quarterly drills. | Between drills; the knowledge that leaves with a person; slow triage at night. |
-| **Inner 4, outer 1** | Capable automation, no objectives. | You cannot say what good looks like or whether it is being met. |
-| **Inner 1, outer 4** | Strong on paper, weak in practice. | Objectives that nobody can act on quickly enough to meet. |
-| **Inner 5, outer 5** | Mature on both. | What is left is whether the loops compound; level 6. |
+| **inner 2, outer 2** | Well-run, manual. Alerts, scripts and quarterly drills. | Between drills; the knowledge that leaves with a person; slow triage at night. |
+| **inner 4, outer 1** | Capable automation, no objectives. | You cannot say what good looks like or whether it is being met. |
+| **inner 1, outer 4** | Strong on paper, weak in practice. | Objectives that nobody can act on quickly enough to meet. |
+| **inner 5, outer 5** | Mature on both. | What is left is whether the loops compound; level 6. |
 
 ## Where to start
 
@@ -224,10 +243,10 @@ If a row says v0.38 or not planned yet, do not buy it as a feature. We would rat
 | Document | What it covers |
 |---|---|
 | [WHY_AI_SRE.md](WHY_AI_SRE.md) | Why an AI SRE is more than faster incident response; what the model does and does not do. Read it for why the inner track uses a model at all |
-| [VS_YOUR_SCRIPTS.md](VS_YOUR_SCRIPTS.md) | Seven questions to ask of the scripts and runbooks you already have, and where aiHelpDesk adds nothing. A companion for placing yourself on the outer track |
+| [VS_YOUR_SCRIPTS.md](VS_YOUR_SCRIPTS.md) | Seven questions to ask of the scripts and runbooks you already have and where aiHelpDesk adds nothing. A companion for placing yourself on the outer track |
 | [OBJECTIVES.md](OBJECTIVES.md) | `rpo`, `rto`, `availability_slo`, the budget, the ledger and the estimate behind the outer track |
-| [VAULT.md](VAULT.md) | The flywheel behind the inner track, and the `vault learning` loops |
+| [VAULT.md](VAULT.md) | The flywheel behind the inner track and the `vault learning` loops |
 | [RESTORE_OPS.md](RESTORE_OPS.md) | Drilling a restore before you need one |
 | [HA_DR.md](HA_DR.md) | The direction for failover and promotion (v0.38) |
-| [FOR_WHOM.md](FOR_WHOM.md) | Who aiHelpDesk is for, and whether it replaces DBAs and SREs |
+| [FOR_WHOM.md](FOR_WHOM.md) | Who aiHelpDesk is for and whether it replaces DBAs and SREs |
 | [CUSTOMER_RIGHTS.md](CUSTOMER_RIGHTS.md) | The ten commitments aiHelpDesk makes to operators |
