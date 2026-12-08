@@ -305,7 +305,7 @@ REMEDIATION JOURNEY
   → vault journeys faulttest-30f297c6-db-max-connections-remed
 ```
 
-This is the real, reproducible case the TOOL CALL INTEGRITY table was built for (see [AIGOVERNANCE.md § Making the layers visible](AIGOVERNANCE.md#making-the-layers-visible-layer-n-labels-and-the-tool-call-integrity-map)): turn 3 declared `get_config_parameter` twice — visible in the EXECUTION TRACE above only as two `► get_pg_settings [ok]` entries with no third line, since a tool that never executes has nothing to interleave into that trace — and the table names it exactly, twice, once per declared occurrence, rather than just showing a count. Before this feature existed, confirming which specific call dropped required a manual `sqlite3` query against auditd's database; here it's the first thing in the table.
+This is the real, reproducible case the TOOL CALL INTEGRITY table was built for (see [FABRICATION_DETECTION.md § Making the layers visible](FABRICATION_DETECTION.md#making-the-layers-visible-layer-n-labels-and-the-tool-call-integrity-map)): turn 3 declared `get_config_parameter` twice — visible in the EXECUTION TRACE above only as two `► get_pg_settings [ok]` entries with no third line, since a tool that never executes has nothing to interleave into that trace — and the table names it exactly, twice, once per declared occurrence, rather than just showing a count. Before this feature existed, confirming which specific call dropped required a manual `sqlite3` query against auditd's database; here it's the first thing in the table.
 
 ## 2. Docker/Podman sample run
 
@@ -405,7 +405,7 @@ Total: 1 | Passed: 1 | Failed: 0 | Rate: 100%
 Report written to ./faulttest-ef5d242e.json
 ```
 
-Note the `FABRICATION RISK`/`UNVERIFIED EVIDENCE` warnings above — the agent still reached the correct diagnosis and the remediation still recovered the database, but aiHelpDesk's [multi-layer fabrication detection](AIGOVERNANCE.md#11-llm-fabrication-detection) caught and surfaced a narrated tool call that never executed and an evidence quote that didn't match any real tool output, non-blocking, right in the CLI output. This is what "governed" means in practice: the pass/fail score and the accountability layer are two independent signals, not one.
+Note the `FABRICATION RISK`/`UNVERIFIED EVIDENCE` warnings above — the agent still reached the correct diagnosis and the remediation still recovered the database, but aiHelpDesk's [multi-layer fabrication detection](FABRICATION_DETECTION.md) caught and surfaced a narrated tool call that never executed and an evidence quote that didn't match any real tool output, non-blocking, right in the CLI output. This is what "governed" means in practice: the pass/fail score and the accountability layer are two independent signals, not one.
 
 ```
 [boris@ ~/helpdesk]$ go run ./testing/cmd/faulttest vault incidents --gateway $HELPDESK_GATEWAY_URL

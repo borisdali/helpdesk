@@ -55,7 +55,7 @@ after the fact, not just at gate time.
 human, a deterministic, code-derived backstop can also force the gate — not another party
 forming a judgment, but a plain comparison between a typed value read off a tool's real
 result and the value the agent's own response quoted. See
-[AIGOVERNANCE.md §1.1 Layer 4](AIGOVERNANCE.md#11-llm-fabrication-detection) and
+[FABRICATION_DETECTION.md Layer 4](FABRICATION_DETECTION.md#layer-4--objective-evidence-content-verification) and
 [OBJECTIVE_EVIDENCE.md](OBJECTIVE_EVIDENCE.md) for the full mechanism — it's deliberately
 outside this document's opinion-counting scheme, since it isn't an opinion at all.
 
@@ -220,7 +220,7 @@ been reliable.
 | [INFORMED_CONSENT.md](INFORMED_CONSENT.md) | The gate in detail — informed, consent, right to refuse |
 | [JUDGMENT_LAYER.md](JUDGMENT_LAYER.md) | When the second opinion layer fails: the manual improvement path |
 | [LLM_AS_JUDGE.md](LLM_AS_JUDGE.md) | How the Judge works; APPROVE/NEEDS_REVIEW/REJECT schema |
-| [AIGOVERNANCE.md §1.1](AIGOVERNANCE.md#11-llm-fabrication-detection) | The three LLM fabrication-detection layers — a related but distinct concept from the opinions on this page: checks for whether a claim is *true*, not checks for whether a conclusion is *good* |
+| [FABRICATION_DETECTION.md](FABRICATION_DETECTION.md) | The four LLM fabrication-detection layers — a related but distinct concept from the opinions on this page: checks for whether a claim is *true*, not checks for whether a conclusion is *good* |
 | [OBJECTIVE_EVIDENCE.md](OBJECTIVE_EVIDENCE.md) | The deterministic, code-derived backstop referenced in Layer 1 |
 | [VAULT.md](VAULT.md) | vault calibration, vault accuracy, vault versions |
 | [CONSISTENCY.md](CONSISTENCY.md) | Stability certification — how STABLE(N) is earned |

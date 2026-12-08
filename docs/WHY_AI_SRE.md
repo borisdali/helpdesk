@@ -30,7 +30,7 @@ verify the result: those are code and people. See
 the [design principles](PRINCIPLES.md).
 
 The reason for the split is that models are good at reading messy evidence and poor at exact arithmetic and at
-holding to a safety rule every time. [Multiple layers](AIGOVERNANCE.md#11-llm-fabrication-detection) of safeguards exist in aiHelpDesk because the model can be wrong: a quoted piece of
+holding to a safety rule every time. [Multiple layers](FABRICATION_DETECTION.md) of safeguards exist in aiHelpDesk because the model can be wrong: a quoted piece of
 evidence must appear in the real tool output and a restore is refused when the WAL chain is broken however
 sure the model sounds. The model's judgment is not perfectly stable either, which is why it proposes and code
 and people decide and why every release is tested by [fault injection](FAULTTEST.md).

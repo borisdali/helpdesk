@@ -617,9 +617,9 @@ force-mode auto-chain doesn't flag every chapter sharing that trace_id. See
 [MUTATION_TOOLS.md §5](MUTATION_TOOLS.md#5-delegation-verification-zero-trust-in-agent-outcome)
 and [§5.6](MUTATION_TOOLS.md#56-target-scope-drift-detection-checktargetscope) for what sets each.
 Every line carries an explicit `[Layer N]` tag matching
-[AIGOVERNANCE.md §1.1](AIGOVERNANCE.md#11-llm-fabrication-detection)'s own numbering — the
+[FABRICATION_DETECTION.md](FABRICATION_DETECTION.md)'s own numbering — the
 `unverified`/`target drift` lines are Layer 2 (inter-agent delegation verification); the
-`unverified evidence` line is [Layer 3](AIGOVERNANCE.md#layer-3--content-provenance-verification)
+`unverified evidence` line is [Layer 3](FABRICATION_DETECTION.md#layer-3--content-provenance-verification)
 (content-provenance verification, v0.28.0) — same underlying event type as the two lines
 above it, a new field (`UnverifiedEvidence`) alongside `Mismatch`/`TargetDrift`. A run with a
 *secondary* (rejected-hypothesis) fabricated quote prints a second, otherwise-identical line
@@ -627,7 +627,7 @@ with `(secondary, non-blocking)` in place of `(non-blocking)`.
 
 **Objective-evidence lines appear inline too (v0.27.0)**, same placement, right under a
 chapter's `Findings` — the incident-narrative counterpart to
-[AIGOVERNANCE.md §1.1's Layer 4](AIGOVERNANCE.md#layer-4--objective-evidence-content-verification),
+[FABRICATION_DETECTION.md's Layer 4](FABRICATION_DETECTION.md#layer-4--objective-evidence-content-verification),
 tagged `[Layer 4]` accordingly. `⚠` marks a signal the chapter's own response never
 demonstrably engaged with (real, code-derived tool evidence — worth investigating); `✓`
 marks one the response correctly cited — corroboration, not a concern:
@@ -1045,7 +1045,7 @@ INCIDENT LINK
 
 The INCIDENT LINK section appears when the journey's `trace_id` is associated with a playbook run. Use the navigation hint (`→ vault incidents <plr_>`) to jump to the incident narrative for the WHY behind these tool calls.
 
-When the journey's outcome is `verified_warning`, `verified_failed` or `escalation_required` — the Layer 1 post-mutation re-verification outcomes [JOURNEYS.md](JOURNEYS.md) documents — a `Verification:` line appears next to `Retries:` in the header block, tagged with [AIGOVERNANCE.md §1.1's Layer 1](AIGOVERNANCE.md#layer-1--intra-agent-post-mutation-verification):
+When the journey's outcome is `verified_warning`, `verified_failed` or `escalation_required` — the Layer 1 post-mutation re-verification outcomes [JOURNEYS.md](JOURNEYS.md) documents — a `Verification:` line appears next to `Retries:` in the header block, tagged with [FABRICATION_DETECTION.md's Layer 1](FABRICATION_DETECTION.md#layer-1--intra-agent-post-mutation-verification):
 
 ```
   Retries:           1

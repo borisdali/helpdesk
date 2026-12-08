@@ -6,7 +6,7 @@ another opinion — a plain comparison between a typed value read directly off a
 result and the value the model quoted back in its own required evidence line.
 
 This is Layer 4 of aiHelpDesk's LLM fabrication detection — see
-[AIGOVERNANCE.md §1.1](AIGOVERNANCE.md#11-llm-fabrication-detection) for how it relates to
+[FABRICATION_DETECTION.md](FABRICATION_DETECTION.md) for how it relates to
 Layer 1 (intra-agent post-mutation verification), Layer 2 (inter-agent audit-based
 delegation verification), and Layer 3 (content-provenance verification — checks that an
 EVIDENCE quote is real for *any* tool with no registration needed, but not that it's the
@@ -358,7 +358,7 @@ of silently making a fault fail every live run thereafter.
 - **The broader, unscoped version of this idea shipped separately, as its own layer
   (v0.28.0).** Cross-checking any `EVIDENCE:` quote against the real `tool_execution`
   audit output — regardless of whether a declarative rule exists for that specific
-  tool/signal — is now [AIGOVERNANCE.md §1.1's Layer 3](AIGOVERNANCE.md#layer-3--content-provenance-verification)
+  tool/signal — is now [FABRICATION_DETECTION.md's Layer 3](FABRICATION_DETECTION.md#layer-3--content-provenance-verification)
   (content-provenance verification), not a fold-in of this mechanism's own confirmation
   half. Complements this layer rather than replacing it: Layer 3 checks a quote is *real*
   for any tool with no registration; this layer (now Layer 4) checks it's the *correct*
@@ -368,7 +368,7 @@ of silently making a fault fail every live run thereafter.
 
 | Document | What it covers |
 |----------|----------------|
-| [AIGOVERNANCE.md §1.1](AIGOVERNANCE.md#11-llm-fabrication-detection) | The three fabrication-detection layers and where this one fits |
+| [FABRICATION_DETECTION.md](FABRICATION_DETECTION.md) | The four fabrication-detection layers and where this one fits |
 | [PLAYBOOKS.md § Objective-evidence gate](PLAYBOOKS.md#objective-evidence-gate) | Full request/response JSON shapes at the API level |
 | [SECOND_OPINION.md](SECOND_OPINION.md) | The broader independent-verification philosophy this mechanism serves |
 | [ATTRIBUTION_CERTS.md §9](ATTRIBUTION_CERTS.md#9-the-clean-axis) | How `objective_evidence_signals` feeds the CLEAN axis on a stability cert |

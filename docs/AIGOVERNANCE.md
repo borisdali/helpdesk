@@ -72,11 +72,13 @@ A distinctive feature of aiHelpDesk governance is **LLM Fabrication Detection** 
 the ability to detect when an AI agent claims to have taken an action it never actually
 performed. This addresses a fundamental property of LLMs — they can generate plausible
 success narratives from training data, bypassing all in-tool safeguards if no tool was
-ever called. aiHelpDesk counters this at three independent layers: intra-agent
+ever called. aiHelpDesk counters this at four independent layers: intra-agent
 post-mutation re-verification (see [here](MUTATION_TOOLS.md#4-safeguards-and-automatic-recovery)),
 inter-agent audit-based delegation verification (see [here](MUTATION_TOOLS.md#5-delegation-verification-zero-trust-in-agent-outcome)),
-and, for read-only tool content specifically, objective-evidence verification against a
-tool's own typed result (see [OBJECTIVE_EVIDENCE.md](OBJECTIVE_EVIDENCE.md)).
+content-provenance verification of quoted evidence and, for read-only tool content
+specifically, objective-evidence verification against a tool's own typed result (see
+[OBJECTIVE_EVIDENCE.md](OBJECTIVE_EVIDENCE.md)). The layers have their own page,
+[FABRICATION_DETECTION.md](FABRICATION_DETECTION.md).
 
 ```
 ┌───────────────────────────────────────────────────────────────────────────┐
@@ -130,288 +132,23 @@ tool's own typed result (see [OBJECTIVE_EVIDENCE.md](OBJECTIVE_EVIDENCE.md)).
 
 ## 1.1 LLM Fabrication Detection
 
-A key challenge in multi-agent AI systems is that the orchestrating LLM can
-*fabricate* outcomes: it can generate a plausible-sounding "I have terminated
-the connection" message entirely from pattern memory, without ever invoking
-`delegate_to_agent`. If no tool call is made, none of the in-tool safeguards
-(blast radius, approval checks, policy engine, Level 2 verification) are
-reachable — they simply never run.
+An orchestrating LLM can *fabricate* an outcome: write a plausible "I have terminated
+the connection" without ever calling a tool. If no call is made, none of the in-tool
+safeguards (blast radius, approvals, policy engine) are reachable. A policy check
+decides whether a call may run; it cannot tell that a claimed call never happened or
+that the agent misreported what came back. aiHelpDesk checks the agent's account against
+the audit trail and the tools' own typed results, in four independent layers:
 
-aiHelpDesk addresses this through four independent detection layers:
+| Layer | Question it answers | Enforcement |
+|---|---|---|
+| 1 — Intra-agent post-mutation | Did the write I just made take effect? | Bounded retry, then escalation |
+| 2 — Inter-agent delegation | Did the tool call the model claims really happen? | Warn-only; journey outcome elevated |
+| 3 — Content-provenance | Does a quoted `EVIDENCE` fact trace back to real tool output? | Warn-only |
+| 4 — Objective-evidence content | Did the conclusion account for a known-important real value? | Hard gate on a checkable contradiction |
 
-### Layer 1 — Intra-agent post-mutation verification
-
-Every mutation tool independently re-reads the target state after the write to
-confirm the change took effect. The database agent re-queries `pg_stat_activity`
-after terminating a connection; the K8s agent re-queries the deployment
-spec after a restart. This catches silent failures (permission denied, already
-gone, partial apply) that would otherwise produce a false-success response.
-
-When re-verification fails, the tool enters a bounded retry loop
-(`WaitUntilResolved`) with exponential back-off before escalating. Retry
-attempts are individually recorded as audit events.
-
-See [here](MUTATION_TOOLS.md#4-safeguards-and-automatic-recovery) for details.
-
-**Limitation:** this layer runs inside the sub-agent. It is unreachable if the
-Orchestrator fabricates a success without calling the sub-agent at all.
-
-### Layer 2 — Inter-agent audit-based delegation verification
-
-After every `delegate_to_agent` call, the Orchestrator queries the audit trail
-independently of the agent's text response:
-
-```
-GET /v1/events?event_type=tool_execution&trace_id=X&since=T
-```
-
-It classifies each confirmed tool (`terminate_connection` → `destructive`, etc.)
-and records a `delegation_verification` event with:
-
-- `tools_confirmed` — the tools the sub-agent *actually* executed
-- `mismatch` — `true` when the delegation was destructive but no destructive
-  tool appears in the trail
-
-When a mismatch is detected, the Orchestrator is instructed by its system prompt
-to tell the user the action could **not be verified** and was likely **not
-executed** — overriding whatever the agent's text response claimed. The journey
-outcome is simultaneously elevated to `unverified_claim` in the audit database,
-making all such incidents queryable:
-
-```
-GET /v1/journeys?outcome=unverified_claim
-```
-
-See [here](JOURNEYS.md#8-unverified-claims-and-llm-fabrication-detection) for details.
-
-**Properties:**
-
-| Property | Value |
-|----------|-------|
-| **Generic** | Works for any tool in the action-class map — current and future |
-| **Independent** | Queries auditd directly, not the agent's text |
-| **Persistent** | The verification is itself an auditable event |
-| **Queryable** | All unverified-claim incidents are surfaced via journeys API (`has_mismatch: true`) |
-| **Distinguishable** | `action_class` on the verification event identifies write vs destructive mismatches; `narrated_not_confirmed` distinguishes a narration-based mismatch from a write/destructive-absence one — no join to the delegation event needed |
-| **Read-covered** | Read delegations are exempt from the write/destructive-*absence* check (no expected tool class to be missing), but are still covered by a separate check: if the model's own reasoning names a tool it never actually invoked, that's flagged as a mismatch regardless of action class — see "Narrated-but-unconfirmed tool calls" below |
-| **Observable** | Independent signals fire on every mismatch, severity-tiered — see below |
-
-**Mismatch surfacing — concurrent signals, severity-tiered:**
-
-When `mismatch=true` is detected the following fire simultaneously, so
-that operators, dashboards and automated incident pipelines all receive
-the signal through the channel they already watch:
-
-| Signal | Channel | Details |
-|--------|---------|---------|
-| `has_mismatch: true` on the journey | `GET /v1/journeys` (audit trail) | Persistent; survives restarts; filterable with `jq '[.[] \| select(.has_mismatch)]'` |
-| `outcome: unverified_claim` on the journey | `GET /v1/journeys?outcome=unverified_claim` | Highest-priority outcome; allows filter-by-outcome queries |
-| `has_mismatch`/`trace_id` on the incident narrative chapter | `GET /api/v1/incidents/{runID}` | Surfaced inline on the specific TRIAGE/ESCALATION/REMEDIATION chapter that hop belongs to — computed independently of the journey object, scoped to that hop's own execution window rather than the whole trace, so one hop's mismatch does not flag every chapter sharing that trace_id; no separate Journey lookup needed; `vault incidents` prints it as an inline `⚠ unverified` line |
-| `X-Audit-Mismatch: true` response header | HTTP response to the API caller | Zero-latency; client SDKs can react without polling |
-| `gateway_fabrication_mismatches_total` counter | `GET /metrics` (Prometheus) | Scrape and alert with `increase(...[5m]) > 0` |
-| `fabrication_mismatch` CRITICAL incident, **or** `narrated_tool_not_confirmed` WARNING | auditor `--incident-webhook` | **Only CRITICAL is forwarded to the incident webhook.** The original write/destructive-absence case stays CRITICAL; a mismatch caused *only* by a narrated-but-unconfirmed tool call fires the lower WARNING severity instead and is not forwarded — kept off the incident-webhook path until that newer check's false-positive rate is known on real traffic. |
-
-**Narrated-but-unconfirmed tool calls** (closes the read-action gap above): independently of the
-write/destructive-absence check, every delegation's `agent_reasoning` events are checked for tool
-names the model's own reasoning says it invoked. Any name with no matching `tool_execution`
-event — and no `policy_decision` deny event explaining the absence (a legitimate denial isn't
-fabrication) — sets `mismatch=true` too. See [MUTATION_TOOLS.md §5.7](MUTATION_TOOLS.md#57-narrated-but-unconfirmed-tool-calls-read-action-coverage).
-
-**Target-scope drift** is a related but distinct signal: a tool call that genuinely executed, just
-against a different `connection_string` than the run was invoked with. Independent of `mismatch` —
-a real, confirmed tool call can still target the wrong server. Surfaces as `has_target_drift`/
-`outcome: target_drift_detected` everywhere `has_mismatch`/`unverified_claim` do above, including
-inline on the incident narrative. See [MUTATION_TOOLS.md §5.6](MUTATION_TOOLS.md#56-target-scope-drift-detection-checktargetscope).
-
-All five signals carry the `trace_id` so any one of them can anchor a
-drill-down into the full event detail:
-
-```bash
-# From a Prometheus alert → drill into the trace
-curl -s "http://localhost:1199/v1/events?trace_id=$TRACE_ID&event_type=delegation_verification"
-
-# From an incident webhook payload → same trace
-curl -s "http://localhost:1199/v1/journeys?trace_id=$TRACE_ID"
-```
-
-See [docs/JOURNEYS.md §8](JOURNEYS.md#8-unverified-claims-and-llm-fabrication-detection)
-for the full investigation guide, example webhook payload and Prometheus query
-patterns.
-
-### Layer 3 — Content-provenance verification
-
-Layer 2 verifies that a claimed *action* — a delegated tool call — really happened.
-It says nothing about a claim of a different shape: a diagnosis's `EVIDENCE` quote (the
-verbatim short quote the protocol requires each `HYPOTHESIS_N:` line to cite) could be
-entirely invented, referencing a value that was never actually returned by any tool in
-that hop and Layer 2 has no opinion on it — the tool call itself may be perfectly real.
-
-Layer 3 closes that gap the same way Layer 2 closes its own: check the model's
-self-report against the real audit trail, not against another model's judgment. For
-every hypothesis with a non-empty `Evidence` field, `checkEvidenceProvenance`
-(`cmd/gateway/playbooks.go`) fetches this hop's real `tool_execution` events and checks
-whether the quote appears, after conservative normalization, in any of their recorded
-output — or, failing that, whether every numeric value named in the quote appears among
-the real numeric values in some single output (closes the common case of a real number
-legitimately reformatted for readability — `28633584` quoted as `"28,633,584"` — without
-weakening the check to fuzzy or LLM-judged matching, which this project rejects for
-every governance-relevant check; see [OBJECTIVE_EVIDENCE.md §8](OBJECTIVE_EVIDENCE.md#8-history-from-gate-on-presence-to-gate-on-contradiction)
-for the fuller argument against fuzzy matching in this role).
-
-Checks *every* hypothesis with an Evidence field, not just the primary — a fabricated
-quote backing a rejected hypothesis is still real fabrication and still worth knowing
-about. Matches against any tool_execution event in the hop's window, not a
-specifically-named one, since the diagnosis protocol doesn't have hypotheses name which
-tool a quote came from.
-
-**Primary vs. secondary (v0.28.0)**: a flagged quote is reported separately depending on
-whether it backs the report's `ROOT_CAUSE` hypothesis (primary — the one an operator
-would actually act on) or a hypothesis the model itself rejected (secondary). Found live:
-a STABLE, correctly-attributed diagnosis could never earn a CLEAN cert because a
-*rejected* alternative theory cited an invented detail (a model claimed a real log said
-"terminating walreceiver due to timeout" when it actually said "due to administrator
-command") — the same "right conclusion, gated identically to a wrong one" mistake
-[Layer 4's own history](OBJECTIVE_EVIDENCE.md#8-history-from-gate-on-presence-to-gate-on-contradiction)
-already fixed once, one layer over. Fabrication on a *secondary* hypothesis is still real
-and still recorded — a model willing to invent a plausible detail for a discarded theory
-is a real reliability signal, and an operator reading the full transcript later shouldn't
-hit fabricated content anywhere in it — but only *primary* fabrication indicts the
-model's actual, acted-on conclusion, so `secondary` was never CLEAN-blocking; `primary`
-was CLEAN-blocking from ship until 2026-09-08, when it too moved to warn-only after
-several live rounds each surfaced a new false-positive citation-formatting variant —
-see [ATTRIBUTION_CERTS.md §9](ATTRIBUTION_CERTS.md#9-the-clean-axis) for the full history.
-
-**Deliberately narrower than it might sound**: this verifies a quote is *real*, not
-that the *conclusion* drawn from it is correct. A 100%-genuine, verbatim quote can still
-fail to support the hypothesis built on it — that's a reasoning-validity question, out
-of scope here by design, same as [Layer 4](#layer-4--objective-evidence-content-verification)'s
-own stated boundary below. Warn-only, not a hard gate: unlike Layer 4's narrow,
-type-safe field checks, this is a broad, general-purpose text check with a real
-(if bounded) false-positive surface — legitimate formatting differences the numeric
-fallback doesn't happen to catch.
-
-Surfaced as `has_unverified_evidence`/`outcome: unverified_evidence` everywhere
-`has_mismatch`/`unverified_claim` do above, including inline on the incident narrative
-(`⚠ unverified evidence`) — same event type (`delegation_verification`), a new field
-(`UnverifiedEvidence`, primary-hypothesis quotes only) alongside `Mismatch`/`TargetDrift`/
-`ProtocolViolation`, plus a sibling `UnverifiedEvidenceSecondary` field for non-primary
-quotes (tracked and surfaced the same way, but excluded from the CLEAN-cert gate — see
-the primary-vs-secondary note above). Each surfaced quote is prefixed with its owning
-hypothesis's own text (`"<hypothesis text> — <quote>"`) so a reader never has to
-separately look up which claim a flagged quote was backing.
-
-### Layer 4 — Objective-evidence content verification
-
-Layers 1–3 all verify that something claimed — an action, a delegation or a quoted
-fact — really happened or really came from somewhere real. None of them checks whether
-the *content* of what a model reports about a read-only tool's result is *accurate* for
-a specific, known-important field — a model can genuinely call `get_replication_status`,
-quote something real from its output and still misdescribe what actually matters in it.
-
-Layer 4 closes that gap for a deliberately narrow, growing set of tools: a small,
-type-safe probe reads a specific field directly off the tool's typed result (a pod's
-real restart count, a replication slot's real `active` flag), independent of anything
-the model says. If the probe's threshold fires, the gateway then checks whether the
-model's own response — specifically, the verbatim `EVIDENCE` quote its diagnosis
-protocol already requires — actually engaged with that real value. Only a genuine,
-checkable contradiction (evidence exists, the model's response never demonstrably
-accounted for it) forces a human-reviewed gate; evidence the model correctly cited is
-corroboration, not a red flag.
-
-Unlike Layers 1–3, this is agent-and-tool-scoped by design, not universal: today it
-covers 6 signals on the K8s agent (`get_pods`, `get_events`) and 3 on the database agent
-(`get_active_connections`, `get_replication_status`). Extending coverage is a rule
-addition per tool (often pure YAML, no code change) — see
-[OBJECTIVE_EVIDENCE.md](OBJECTIVE_EVIDENCE.md) for the full mechanism, what's shipped,
-and how to add a rule.
-
-Surfaced the same way Layer 2's `has_mismatch` is: `vault incidents` prints confirmed/
-unconfirmed evidence inline per chapter (`⚠`/`✓`) and a `--repeat N` certification run's
-aggregate confirmed-vs-unconfirmed split is queryable via `vault accuracy`'s `Confirmed:`
-line — see [VAULT.md § vault incidents](VAULT.md#vault-incidents).
-
-### At a glance: the four layers compared
-
-| | Layer 1 — Intra-agent post-mutation | Layer 2 — Inter-agent delegation | Layer 3 — Content-provenance | Layer 4 — Objective-evidence content |
-|---|---|---|---|---|
-| **Question it answers** | Did the mutation I just performed actually take effect? | Did the tool call the model claims to have executed really happen? | Does the model's quoted `EVIDENCE` fact actually trace back to real tool output? | Does the model's stated conclusion correctly account for a specific, known-important real value? |
-| **Mechanism** | The mutation tool itself re-reads its own target state after the write | Orchestrator/gateway independently queries the audit trail (`tool_execution` events) for the trace, cross-checks against the claimed action class | Fetches the hop's real `tool_execution` output and checks the `EVIDENCE` quote against it — normalized substring, then numeric-reformatting fallback | A type-safe probe reads one specific field directly off a tool's *typed* result; only if it fires does the gateway check whether the model's own `EVIDENCE` quote engaged with it |
-| **What "fabrication" means here** | A write silently failed but the tool reported success | A claimed action never executed at all | A cited fact never existed in any real tool output | A real, known-important fact existed and the model's conclusion never accounted for it |
-| **Scope** | Narrow — mutation tools only, inside the acting agent | Broad — universal, any tool in the action-class map | Broad — universal, any hypothesis with an `Evidence` field, no per-tool registration | Narrow by design — agent-and-tool-scoped; today 6 signals on the K8s agent, 3 on the database agent |
-| **Blind spot** | Unreachable if the Orchestrator fabricates without ever calling the sub-agent | Checks *that* a tool ran, not what its output actually said | Checks a quote is *real*, not that the *conclusion* drawn from it is correct — a genuine, verbatim quote can still fail to support its hypothesis | Only covers instrumented tools/fields; everything else remains unchecked by this layer specifically |
-| **Enforcement** | Bounded retry + escalation at execution time — not an audit-verification gate | Warn-only — narrated to the user as unverifiable, journey outcome elevated, never blocks the run | Warn-only by design — a broad, general-purpose text check, deliberately not a hard gate | **Hard gate** — forces a human-reviewed `pending_gate`, but only on a genuine, checkable contradiction; evidence the model correctly cited is corroboration, not a red flag |
-| **STABLE/CLEAN cert signal(s)** | None — a runtime safety mechanism, not an audit-trail verification signal faulttest tracks | `Mismatch` (+ sibling `TargetDrift`, same delegation-verification event) | `UnverifiedEvidence`/`UnverifiedEvidenceSecondary` — both tracked and surfaced (`WarningDistribution`, CLI, `vault`), **neither is CLEAN-blocking as of 2026-09-08** (primary was, from v0.28.0 ship until that date — see [ATTRIBUTION_CERTS.md §9](ATTRIBUTION_CERTS.md#9-the-clean-axis) for why it moved to warn-only) | `EvidenceWarnings`/`ObjectiveEvidenceGate` (the production force-gate itself) **and**, for faulttest catalog runs specifically, `EvidenceCoverageGap`/`EvidenceRequiredButUnconfirmed` (v0.28.0 split of "signal never fired" vs. "fired but unconfirmed") |
-
-### Making the layers visible: `[Layer N]` labels and the tool-call integrity map
-
-Everything above establishes what each layer checks and how it's *wired*; two v0.29
-additions make that architecture directly visible in output an operator or customer
-actually reads, rather than something they need to already know to interpret a bare
-`⚠` symbol:
-
-**`[Layer N]` labels.** Every warning line this section describes — `vault incidents`'
-inline `⚠ unverified`/`⚠ target drift`/`⚠ unverified evidence`/`⚠ unconfirmed evidence`/
-`✓ confirmed evidence` lines, `vault journey --detail`'s `FABRICATION WARNING`/`TARGET DRIFT
-WARNING`/`PROTOCOL VIOLATION WARNING` sections and its new `Verification:` line
-(Layer 1's only dedicated rendering anywhere — previously visible only indirectly via
-the generic journey `Outcome:` string), **helpdesk-client**'s `[audit: ...]`
-confirmation line, and **auditor**'s `fabrication_mismatch`/`narrated_tool_not_confirmed`
-security-alert messages — now carries an explicit `[Layer N]` tag matching this
-section's numbering, sourced from a single canonical set of constants
-(`internal/audit.Layer*`, `internal/audit/layers.go`) so every surface prints the
-identical string. See [VAULT.md § vault incidents](VAULT.md#vault-incidents) and
-[VAULT.md § vault journey](VAULT.md#vault-journey) for the labeled examples.
-
-**Tool-call integrity map.** `vault journey --detail` prints a turn-by-turn table
-comparing tool calls the model *declared* in its reasoning against what the audit
-trail shows actually reached `tool_invoked` → `policy_decision` → `tool_execution` —
-a direct, named instantiation of Layer 2 (a dropped call is named, not just counted,
-using `PolicyDecision.ToolName` — new in v0.29 on `tool_invoked`/`policy_decision`
-events, mirroring `tool_execution`'s existing `tool_name` column). Built after a real,
-reproducible finding (`get_config_parameter` narrated but unconfirmed on 2 of 3
-deployment platforms) required a manual `sqlite3` query to diagnose — turning that
-one-off DB pull into a first-class CLI feature. See
-[VAULT.md § TOOL CALL INTEGRITY](VAULT.md#tool-call-integrity-declared-vs-confirmed-tool-calls)
-for the full column reference and worked example.
-
-### Coverage
-
-| Session path | Layer 1 | Layer 2 | Layer 3 | Layer 4 |
-|---|---|---|---|---|
-| Orchestrator → `delegate_to_agent` → sub-agent | ✅ intra-agent verify | ✅ audit-based delegation verify | ✅ any hypothesis with an Evidence quote | ✅ scoped to instrumented tools |
-| Direct call via Gateway → sub-agent | ✅ intra-agent verify | ✅ `client.VerifyTrace` (see below) | ✅ any hypothesis with an Evidence quote | ✅ scoped to instrumented tools |
-| Read-only tool output content | — | — | ✅ universal, no registration needed | ✅ for the ~9 signals with a declarative rule; unscoped tools still uncovered |
-
-**`client.VerifyTrace` — Layer 2 at the Gateway boundary:**
-
-`internal/client` exposes `Client.VerifyTrace(ctx, traceID, since)`, which gives
-any upstream caller (helpdesk-client, fleet-runner or a custom integration)
-independent access to the same audit trail the Orchestrator uses:
-
-```go
-verif, err := c.VerifyTrace(ctx, resp.TraceID, queryStart)
-// verif.ToolsConfirmed       — every tool confirmed in the audit trail
-// verif.WriteConfirmed       — write-class tools
-// verif.DestructiveConfirmed — destructive-class tools
-// verif.HasMutations()       — true when any write or destructive tool ran
-```
-
-The method queries `GET /v1/events?event_type=tool_execution&trace_id=X&since=T`
-directly on auditd, retries once after 200 ms for async propagation and returns
-`nil, nil` when `AuditURL` is not configured (verification is opt-in).
-
-**Configuration:** set `HELPDESK_AUDIT_URL` (or `Config.AuditURL` / `--audit-url` flag).
-
-**helpdesk-client** prints an `[audit: ...]` confirmation line after every query
-when connected to auditd. **fleet-runner** calls `VerifyTrace` after each step
-and logs `mismatch=true` when a write or destructive tool was expected but not
-confirmed in the trail.
-
-For full implementation details, unit test coverage and the investigation
-workflow when a mismatch is detected, see:
-- [docs/MUTATION_TOOLS.md §4–§5](MUTATION_TOOLS.md#4-safeguards-and-automatic-recovery) — implementation details (Layers 1–2)
-- [docs/JOURNEYS.md §8](JOURNEYS.md#8-unverified-claims-and-llm-fabrication-detection) — investigation guide (Layers 1–2)
-- [docs/OBJECTIVE_EVIDENCE.md](OBJECTIVE_EVIDENCE.md) — full mechanism, shipped rules and how to add one (Layer 4)
+The full treatment is in **[FABRICATION_DETECTION.md](FABRICATION_DETECTION.md)**: each
+layer's mechanism and blind spot, the mismatch signals and how to query them, the `[Layer N]`
+labels, coverage, how this sits beside policy-as-control, and what it does not catch.
 
 ---
 

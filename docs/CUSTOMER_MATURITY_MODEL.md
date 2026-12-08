@@ -209,7 +209,7 @@ These are the three questions of the AWS [DVT framing](https://www.linkedin.com/
 * *Holds* is a property of time: it can only be shown by surviving changes over a long period and cannot be backfilled. 
 * *Transfers* pools the data across databases and teams and a breach is the costliest, most valuable data there is, which is what *remembers what not to do* keeps.
 
-Across a large enterprise with many teams and databases, transfer is where shared memory pays most and where it needs the most care. A local fact ("this loader's sessions must not be killed") must stay local, while a general lesson ("beyond about 1 TB a PITR took three times the plan") should reach every team and the step between them is a person with authority promoting it, as a note is confirmed today. This mechanism elevates team-specific lessions to the org-wide knowledge, however nothing crosses to another customer, so the scope is limited to one organisation.
+Across a large enterprise with many teams and databases, *transfer* is where shared memory pays most and where it needs the most care. A local fact ("this loader's sessions must not be killed") must stay local, while a general lesson ("beyond about 1 TB a PITR took three times the plan") should reach every team and the step between them is a person with authority promoting it, as a note is confirmed today. This mechanism elevates team-specific lessions to the org-wide knowledge, however nothing crosses to another customer, so the scope is limited to one organisation.
 
 ---
 

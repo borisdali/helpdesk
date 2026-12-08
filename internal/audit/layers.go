@@ -1,6 +1,6 @@
 package audit
 
-// The 4 fabrication-detection layers documented in docs/AIGOVERNANCE.md §1.1.
+// The 4 fabrication-detection layers documented in docs/FABRICATION_DETECTION.md.
 // These constants are the single canonical source for the human-readable
 // label attached to a layer's findings wherever they're rendered to an
 // operator (testing/cmd/faulttest/vault.go, cmd/helpdesk-client/main.go,

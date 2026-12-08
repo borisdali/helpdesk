@@ -502,7 +502,7 @@ func TestHandleGetIncident_UnverifiedEvidence_SurfaceOnEscalationAndRemediation(
 // TestHandleGetIncident_ObjectiveEvidence_SurfaceOnChapter verifies that real
 // objective_evidence events, cross-checked against the run's own stored
 // response, surface as ObjectiveEvidenceConfirmed/Unconfirmed inline on the
-// Triage chapter — the Layer 4 (docs/AIGOVERNANCE.md §1.1) counterpart to
+// Triage chapter — the Layer 4 (docs/FABRICATION_DETECTION.md) counterpart to
 // HasMismatch/HasTargetDrift above, proven through the real handler, not just
 // hopObjectiveEvidence in isolation.
 func TestHandleGetIncident_ObjectiveEvidence_SurfaceOnChapter(t *testing.T) {

@@ -3066,7 +3066,7 @@ func printJourneyDetail(gatewayURL, apiKey, traceID string, detail bool) {
 	if j.RetryCount > 0 {
 		fmt.Printf("  %-18s %d\n", "Retries:", j.RetryCount)
 	}
-	// Layer 1 (docs/AIGOVERNANCE.md §1.1): a mutation tool's own post-action
+	// Layer 1 (docs/FABRICATION_DETECTION.md): a mutation tool's own post-action
 	// re-verification found the change didn't stick, or never confirmed it
 	// did within the retry budget. Previously this had no dedicated warning
 	// anywhere — only visible indirectly via the generic Outcome string above.
@@ -3449,7 +3449,7 @@ func multisetDiff(a, b []string) []string {
 }
 
 // printToolCallIntegrity renders the turn-by-turn declared → invoked →
-// policy-checked → executed map — Layer 2 (docs/AIGOVERNANCE.md §1.1) made
+// policy-checked → executed map — Layer 2 (docs/FABRICATION_DETECTION.md) made
 // visible without a raw DB pull. Built directly from a manual sqlite3
 // investigation this same pipeline required to catch a real, reproducible
 // tool-call drop (get_config_parameter, found live 2026-09-19/20 on 2 of 3
@@ -5491,7 +5491,7 @@ func printIncidentJourney(gatewayURL, apiKey, runID string, summary bool) {
 			fmt.Printf("           ⚠ [%s] unverified evidence (secondary, non-blocking) — %s\n", audit.LayerContentProvenance, q)
 		}
 	}
-	// printObjectiveEvidence surfaces Layer 4 (docs/AIGOVERNANCE.md §1.1) inline,
+	// printObjectiveEvidence surfaces Layer 4 (docs/FABRICATION_DETECTION.md) inline,
 	// same reasoning as printFlags above for Layers 1-3: a reader shouldn't have
 	// to separately know to look for this. Unconfirmed is the one worth a
 	// warning glyph — real, code-derived tool evidence this chapter's own

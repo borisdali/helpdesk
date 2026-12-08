@@ -324,7 +324,7 @@ chapter's own window" (fail-open by design).
 `has_unverified_evidence` is scoped to the report's **primary/root-cause hypothesis** only (as of
 the same v0.28.0 pass, following a live case where a rejected alternative hypothesis's own
 fabricated detail was blocking a correct diagnosis's trust status identically to a real one — see
-[AIGOVERNANCE.md §1.1's Layer 3](AIGOVERNANCE.md#layer-3--content-provenance-verification)).
+[FABRICATION_DETECTION.md's Layer 3](FABRICATION_DETECTION.md#layer-3--content-provenance-verification)).
 `unverified_evidence` (an array, alongside the bool) carries the actual flagged quote(s), each
 already prefixed with its owning hypothesis's own text (`"<hypothesis text> — <quote>"`) so a
 caller doesn't have to separately look up which claim was flagged. Its sibling

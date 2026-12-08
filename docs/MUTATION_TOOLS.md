@@ -1739,7 +1739,7 @@ while the tool call itself is perfectly real and correctly confirmed by
 fabricated the one thing an operator is most likely to actually read.
 
 This shipped as fabrication-detection **Layer 3** (v0.28.0) — see
-[AIGOVERNANCE.md §1.1](AIGOVERNANCE.md#layer-3--content-provenance-verification)
+[FABRICATION_DETECTION.md](FABRICATION_DETECTION.md#layer-3--content-provenance-verification)
 for where it sits relative to the other three layers. The closest sibling
 here is §5.9's fabrication-risk check: both verify a self-report against the
 real audit trail rather than trusting the model's own account, just applied
@@ -1989,7 +1989,7 @@ which already covers every hop, so it follows that scope instead.
 *real*, not that the *conclusion* drawn from it is correct — a 100%-genuine,
 verbatim quote can still fail to support the hypothesis built on it, which
 is a reasoning-validity question and explicitly out of scope, same boundary
-[Layer 4](AIGOVERNANCE.md#layer-4--objective-evidence-content-verification)
+[Layer 4](FABRICATION_DETECTION.md#layer-4--objective-evidence-content-verification)
 states for itself. **Warn-only by design, not a hard gate**: unlike Layer 4's
 narrow, type-safe field checks, this is a broad, general-purpose text check
 with a real (if bounded) false-positive surface that Layer 4's exact-value
