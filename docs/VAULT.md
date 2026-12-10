@@ -968,14 +968,20 @@ The report is built from the incident's narrative, its recovery decisions and th
 | **Follow-ups proposed** | A proposed site note for each recorded breach, **shown and not filed** |
 | **For a person to write** | Impact on the business, contributing factors, what went well, what to change and who owns it. Left blank, because nothing records them |
 
-**Names are shown as recorded and the wording is blameless.** The operator who raised the incident and the person who acknowledged the gate appear where the audit trail names them, because accountability is the point. No sentence passes a judgment on a person and the note text the report proposes names none.
+**Names are shown as recorded and the wording is blameless**   
+The operator who raised the incident and the person who acknowledged the gate appear where the audit trail names them, because accountability is the point. No sentence passes a judgment on a person and the note text the report proposes names none.
 
 **What counts as a breach**   
 Three recorded comparisons, kept apart because they answer different questions:
 
-* **Acknowledged at the gate**: an objective (`rpo`, `availability_budget`) stood in the way of the recovery and the person who approved it acknowledged the breach. A denied gate or a refused restore accepted nothing.
-* **Against the rto**: the incident's length when the recovery finished (the figure the availability ledger charges, **including the wait for approval**) is longer than the rto in force.
-* **Against the plan**: the recovery hop took longer than the duration its plan assumed, when that figure came from this server's past restores or its drills.
+* **Acknowledged at the gate**:   
+  An objective (`rpo`, `availability_budget`) stood in the way of the recovery and the person who approved it acknowledged the breach. A denied gate or a refused restore accepted nothing.
+
+* **Against the rto**:   
+  The incident's length when the recovery finished (the figure the availability ledger charges, **including the wait for approval**) is longer than the rto in force.
+
+* **Against the plan**:   
+  The recovery hop took longer than the duration its plan assumed, when that figure came from this server's past restores or its drills.
 
 The two durations are not interchangeable. The recovery hop alone is set against the plan and the incident length is set against the rto. Setting the hop against the rto would call a restore that met its objective a breach or miss one that did not. A plan whose figure was simply the declared rto is not checked a second time and every line says which figure it used. A comparison whose two sides were not both recorded is not made.
 
@@ -1017,7 +1023,6 @@ Nothing here is recorded anywhere; it is yours to add.
 **Limits to know about**
 * The runs do not record the model or the agent build that ran them and do not say which version of a series they used. The section on what changed lists those gaps every time and does not show any change to be the cause.
 * A recorded breach is a figure set against a figure. It does not say *why* the recovery was slow and the note it proposes does not either: it asks a person to decide whether the path should be used again.
-* The report has not yet been read against a real production incident; the example above is illustrative.
 
 ### vault journey
 
