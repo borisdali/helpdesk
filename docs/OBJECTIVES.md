@@ -615,9 +615,10 @@ yardstick and no engine for getting better. Each supplies what the other lacks:
 | Certification (STABLE on pass rate and spread) also requires "recovers within the environment's `rto` at p90" | Objectives → Vault | Not built |
 | The flywheel's improvement is stated in the customer's terms: "about 25% of a month's downtime budget saved per incident" | Both | Not built |
 | A declared-versus-demonstrated report: "RTO 30 min, met 40% of the time, p90 52 min", for a person to act on (invest in HA or renegotiate; the system never changes the objective) | Both | Not built |
+| A recovery that **breached** an objective or took longer than its plan, is shown by [`vault postmortem`](VAULT.md#vault-postmortem) with a *proposed* [site note](VAULT.md#vault-note) ("consider whether this path should be used again for this server"). Filed on request under a named person's name, it waits for someone with authority to confirm it and then reaches the next playbook version | Objectives → Vault | Built (v0.37); not yet run on a real incident. The note is advice: a path that must never be taken belongs in policy |
 | Practice restores (**drills**) on a clone of the server feed the estimate, **labelled as rehearsals and kept apart from real history** (never merged into it), so a server that is rarely restored still has a number. The clone is linked to the server by the PostgreSQL system identifier read from both, not by a name; a drill counts only if it is verified, of a similar size (±20%) and recent (90 days). Real restores take over from three samples | Both | Built ([RESTORE_OPS.md](RESTORE_OPS.md)); not yet run live through the gateway |
 | A database with an objective that has no verified drill in a quarter (`drill_interval`, default 90 days) is flagged **DRILL OVERDUE** in the plan and in `get_pgbackrest_status`, so the practice does not depend on someone remembering | Objectives → Vault | Built (warning only; not part of the `objective_exposure` verdict) |
-| Drills are not Vault incidents: they are not in the playbook statistics, the resolution rate or the certification, and cost no budget | (none) | By design: a rehearsal on a copy says nothing about how well a playbook handles a real outage |
+| Drills are not Vault incidents: they are not in the playbook statistics, the resolution rate or the certification and cost no budget | (none) | By design: a rehearsal on a copy says nothing about how well a playbook handles a real outage |
 
 **What closes the loop is a person.**   
 The system measures and shows the gap between what was declared and what has been
@@ -630,7 +631,7 @@ The flywheel learns from incidents and the objectives are checked against recove
 has gone wrong. A well-run server may go years without a real restore, so its loop has nothing to learn from and
 its `rto` is a guess. A drill is the "act, then measure again" step run on a quiet day: the plan says "30 min
 declared, 52 min demonstrated on a copy" (`RTO CHECK (!)`), a person acts (a faster backup path, more resources,
-a more honest `rto`), and the next drill measures the change. The restore then is no longer the first time the procedure runs or the first time the
+a more honest `rto`) and the next drill measures the change. The restore then is no longer the first time the procedure runs or the first time the
 number is known. Drilling regularly is therefore part of keeping an objective, not an extra: a declared
 `rto` that has never been demonstrated is the promise nobody has checked. The reminder (`drill_interval`) is the
 outer loop's nudge to run that step.

@@ -25,6 +25,7 @@ The Vault is the library where these Playbooks live. Tracked, versioned and cont
    - [vault budget](#vault-budget)
    - [vault drills](#vault-drills)
    - [vault learning](#vault-learning)
+   - [vault postmortem](#vault-postmortem)
    - [vault journey](#vault-journey) — [`--detail`: reasoning interleaved with tool calls](#--detail-reasoning-interleaved-with-tool-calls), [TOOL CALL INTEGRITY: declared vs. confirmed tool calls](#tool-call-integrity-declared-vs-confirmed-tool-calls)
    - [vault status](#vault-status)
    - [vault drift](#vault-drift)
@@ -929,7 +930,7 @@ Off by default. A model is given the loop's own text, the recorded changes and t
 * it must name a **test**, what would show it right or wrong (typically `vault playbook-compare` of one version against another on the same fault);
 * it never feeds the verdict or the figures.
 
-A failed model call or an answer that was not usable, is printed in the section and never fails the report. The model is chosen with `--judge-model`, `--judge-vendor` and `--judge-api-key`, as for `vault diff --judge`. The same two sections are what a postmortem timeline reads.
+A failed model call or an answer that was not usable, is printed in the section and never fails the report. The model is chosen with `--judge-model`, `--judge-vendor` and `--judge-api-key`, as for `vault diff --judge`. The same two sections are what [`vault postmortem`](#vault-postmortem) reads.
 
 With `--hypothesize`, the section follows the recorded changes (illustrative):
 
@@ -944,6 +945,79 @@ With `--hypothesize`, the section follows the recorded changes (illustrative):
 ```
 
 The discarded line matters as much as the kept one: a model that proposes a cause with no recorded evidence under it is shown to have done so, instead of being quietly trusted or quietly ignored.
+
+### vault postmortem
+
+```
+faulttest vault postmortem <run-id> [--save report.md] [--file-notes --operator WHO] [--hypothesize]
+```
+
+After an incident someone is meant to write the postmortem. They are tired, the timeline is in four tools and what was learned is forgotten. `vault postmortem` assembles it from what was recorded, so that nobody writes it from scratch and a person reviews it and adds what only a person knows. The run is the incident's entry run (`plr_...`), as [`vault incidents`](#vault-incidents) lists it.
+
+The report is built from the incident's narrative, its recovery decisions and the other incidents of its failure class. It involves **no model** except the optional hypothesis. Asked twice on the same record it says the same thing, so it is not stored: ask again or keep a copy with `--save`.
+
+| Section | What it holds |
+|---|---|
+| **Summary** | The incident, database, failure class, status, times, who raised it and its **origin**. A fault-injected incident says so on the first lines |
+| **Timeline** | The diagnosing and repairing runs in the order they ran, then the events that carry a time: detection, the gate and who acknowledged it, each recovery decision stage and the resolution |
+| **Diagnosis** | The root cause the agent gave and the hypotheses it rejected, with each hop's verification result tagged by the layer that raised it (`[Layer 2]` to `[Layer 4]`, see [AIGOVERNANCE.md](AIGOVERNANCE.md#11-llm-fabrication-detection)) |
+| **Objectives** | The rto, rpo and availability budget in force, with where each came from, set against what the recovery took and any breach (below) |
+| **What changed since the class was last seen** | The versions stored and the site notes confirmed, retired or redacted **between the previous occurrence of the class and this one**, as in [`vault learning`](#what-changed-and-the-optional-hypothesis), with the same list of what is not on record |
+| **The same class before** | How often the class was seen and how this one compared. With fewer than three occurrences it says so and draws nothing |
+| **Hypothesis** | Only with `--hypothesize`, labelled, capped and validated exactly as in `vault learning` |
+| **Follow-ups proposed** | A proposed site note for each recorded breach, **shown and not filed** |
+| **For a person to write** | Impact on the business, contributing factors, what went well, what to change and who owns it. Left blank, because nothing records them |
+
+**Names are shown as recorded and the wording is blameless.** The operator who raised the incident and the person who acknowledged the gate appear where the audit trail names them, because accountability is the point. No sentence passes a judgment on a person and the note text the report proposes names none.
+
+**What counts as a breach**   
+Three recorded comparisons, kept apart because they answer different questions:
+
+* **Acknowledged at the gate**: an objective (`rpo`, `availability_budget`) stood in the way of the recovery and the person who approved it acknowledged the breach. A denied gate or a refused restore accepted nothing.
+* **Against the rto**: the incident's length when the recovery finished (the figure the availability ledger charges, **including the wait for approval**) is longer than the rto in force.
+* **Against the plan**: the recovery hop took longer than the duration its plan assumed, when that figure came from this server's past restores or its drills.
+
+The two durations are not interchangeable. The recovery hop alone is set against the plan and the incident length is set against the rto. Setting the hop against the rto would call a restore that met its objective a breach or miss one that did not. A plan whose figure was simply the declared rto is not checked a second time and every line says which figure it used. A comparison whose two sides were not both recorded is not made.
+
+**Filing the follow-ups**   
+`--file-notes` files each breach as a [site note](#vault-note) with the source `postmortem`. It is a proposal, like a gate flag: born `proposed`, linked to the run and it changes nothing until a person with the `dba_lead` role confirms it. It is filed under the name given with `--operator`, because a note has a named author and a machine may not write one. The words are fixed by the recorded figures (for example, *"On run plr_3f9a1c20, recovery of prod-orders by point-in-time restore took 5h 00m of incident time against an rto of 1h 00m. Consider whether this path should be used again for this server."*), never by a model.
+
+Filing is idempotent: a breach that already has a note on that run, including one that has since been retired or redacted, is not filed again, so a decision against it is not undone by running the command twice. An incident that is fault-injected may file too (a demonstration needs it) and `vault note list` then leaves those notes out unless asked, see [below](#vault-note).
+
+A note is advice the agent weighs. A path that must never be taken belongs in policy, where a model's memory is not what holds it.
+
+Part of a report, for an incident whose restore overran its rto and its plan (illustrative: the ids and the figures are invented):
+
+```
+## Objectives
+
+- In force: rto 1h 00m (database), rpo 5m 00s (environment:prod)
+- The incident ran 5h 00m when the recovery finished (this includes the wait for approval; it is the figure set against the rto)
+- The recovery hop took 40m 00s, outcome resolved (the hop alone; it is the figure set against the plan)
+- Breach: incident time 5h 00m against an rto of 1h 00m
+- Breach: the recovery hop took 40m 00s against the 30m 00s its plan assumed (the p90 of past restores)
+
+## Follow-ups proposed
+
+- On run plr_3f9a1c20, recovery of prod-orders by point-in-time restore took 5h 00m of incident time against an rto of 1h 00m. Consider whether this path should be used again for this server.
+
+Nothing above is filed. To file them as proposed site notes under your name, for a person with the dba_lead role to confirm:
+  faulttest vault postmortem plr_3f9a1c20 --file-notes --operator <you>
+
+## For a person to write
+
+Nothing here is recorded anywhere; it is yours to add.
+
+- Impact on the business:
+- Contributing factors:
+- What went well:
+- What to change and who owns it:
+```
+
+**Limits to know about**
+* The runs do not record the model or the agent build that ran them and do not say which version of a series they used. The section on what changed lists those gaps every time and does not show any change to be the cause.
+* A recorded breach is a figure set against a figure. It does not say *why* the recovery was slow and the note it proposes does not either: it asks a person to decide whether the path should be used again.
+* The report has not yet been read against a real production incident; the example above is illustrative.
 
 ### vault journey
 
@@ -1764,7 +1838,7 @@ A weak row can be a defect of the fault or the harness and not a weakness of the
 ```
 faulttest vault note add <series-id> "<text>" [--applies-to "..."] [--valid-until DATE] [--review-by DATE] --operator WHO
 faulttest vault note flag <run-id> "<text>" [--series <series-id>] --operator WHO
-faulttest vault note list [--series <series-id>] [--status proposed|confirmed|retired|all]
+faulttest vault note list [--series <series-id>] [--status proposed|confirmed|retired|all] [--origin real|faulttest|all]
 faulttest vault note show <note-id>
 faulttest vault note confirm <note-id> --operator WHO
 faulttest vault note retire <note-id> --reason "..." --operator WHO
@@ -1782,7 +1856,9 @@ The database cannot tell the agent that one of its idle sessions is the nightly 
 | `--valid-until` | after this date the note is left out of new versions. A bare date runs to the end of that day |
 | `--review-by` | from this date `list` shows the note as due for review |
 
-**Two ways in, one mechanism**   
+**Three ways in, one mechanism**   
+A third source, `postmortem`, is not typed by hand: [`vault postmortem --file-notes`](#vault-postmortem) files a proposal for a recorded breach of an objective or a plan, in the name of the person who ran it. It is born `proposed` and linked to the run, like a flag and the words are fixed by the recorded figures.
+
 `add` is the main path: knowledge written ahead of time, in daytime and reviewed. It is born `confirmed` when the author holds the `dba_lead` role (the role that may already override an approval to force) and `proposed` otherwise. `flag` is the small path for the middle of an incident: one line from the on-call ("this was the ETL, don't kill it"), linked to the run. A flag is always `proposed`, whoever raises it. Nothing changes until someone with `dba_lead` runs `confirm`, which is a separate act made later and on purpose. Writing a note needs `--operator` (or `HELPDESK_OPERATOR`): a note has a named author and the role check is made against that person. The note's text is **one quoted argument**: extra words after it are refused rather than joined, because a stray word (the second half of a flag value split by a space) would otherwise enter a durable note without a sign. An operator that is plainly not a whole identity, such as an address cut after the `@`, is refused before anything is sent. The service enforces the same thing: recording, confirming, retiring and redacting need a person it knows. A request from a service account acting for nobody it can match (the gateway's own account with a misspelled `X-User`) is refused, so a note is never written in a machine's name.
 
 `confirm` and `retire` take `dba_lead`. `retire` needs a reason, which is kept.
@@ -1798,6 +1874,9 @@ Recording, confirming, retiring, redacting and building a draft with a note each
 
 **`list` shows what needs a person and what a note has already done**   
 Proposals come first, then confirmed notes, then retired ones. For each note it shows the playbook versions it was built into. A note that has been retired or has expired is not removed from a version that already carries its rule: the rule stays until the next version replaces it. `list` therefore says so, on a line starting `STALE` or `EXPIRED`, when an active version still has the rule and it shows `REVIEW DUE` once a note is past its review date.
+
+**Notes from lab incidents are left out by default**   
+A note raised on a fault-injected incident (a flag during a demo, a `postmortem` follow-up on a lab run) is lab output and would fill the list of proposals. `list` leaves it out unless `--origin all` or `--origin faulttest` is given and its last line says how many it left out. A note's origin is the origin of the incident its run belongs to, read when listing; a note tied to no run was written by a person and is always listed and so is one whose incident cannot be read, because a failed lookup must never hide a note. `show` says when a note came from a lab incident. `confirm` says so too and adds that the series is shared with real incidents, so a confirmed lab-derived line reaches real playbook versions: leaving a note out of the list does not stop anyone confirming it by its id.
 
 **Limits to know about**
 * Scope is free text and it is a condition. A rule for `ledger-db` lives in a series-level playbook as guidance that mentions it and the agent decides whether it applies. It decides literally: in our own testing a note that said "never terminate this loader's sessions" with `--applies-to "ledger-db, nightly 01:00-03:00"` became a rule for that server and those hours and the agent, running against a differently named database at another hour, wrote that the rule did not apply and terminated the loader. If a note means "always", do not give it a scope; put a schedule in the text only if the rule is meant to depend on it.
