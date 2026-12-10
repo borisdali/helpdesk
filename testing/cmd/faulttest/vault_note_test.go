@@ -25,6 +25,7 @@ type notesGateway struct {
 	uses      map[string][]audit.SiteNoteUse
 	versions  map[string][]playbookRef // by series
 	runs      map[string]string        // run ID -> series
+	origins   map[string]string        // run ID -> the origin of its incident (absent: the incident is not found)
 	detailBad bool                     // GET one note fails
 	// versionsBad makes the playbook versions lookup fail, as opposed to finding none.
 	versionsBad    bool
@@ -42,8 +43,17 @@ func newNotesGateway(t *testing.T) *notesGateway {
 		uses:     map[string][]audit.SiteNoteUse{},
 		versions: map[string][]playbookRef{},
 		runs:     map[string]string{},
+		origins:  map[string]string{},
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/incidents/{id}", func(w http.ResponseWriter, r *http.Request) {
+		origin, ok := g.origins[r.PathValue("id")]
+		if !ok {
+			http.Error(w, "incident not found", http.StatusNotFound)
+			return
+		}
+		g.reply(w, http.StatusOK, map[string]any{"incident_id": r.PathValue("id"), "incident_record": map[string]string{"origin": origin}})
+	})
 	mux.HandleFunc("POST /api/v1/fleet/site-notes", g.create)
 	mux.HandleFunc("GET /api/v1/fleet/site-notes", g.list)
 	mux.HandleFunc("GET /api/v1/fleet/site-notes/{id}", g.get)

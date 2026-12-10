@@ -33,8 +33,9 @@ const noteUsage = `Usage: faulttest vault note <add|flag|list|show|confirm|retir
   flag <run-id> "<text>" [--series <series-id>]
         Flag a line at a gate, during an incident. Always proposed, and linked to the run:
         confirming it is a separate act, later.
-  list  [--series <series-id>] [--status proposed|confirmed|retired|all]
-        The notes, proposals first, with the versions that embed each.
+  list  [--series <series-id>] [--status proposed|confirmed|retired|all] [--origin real|faulttest|all]
+        The notes, proposals first, with the versions that embed each. Notes raised on
+        fault-injected incidents are left out unless --origin says otherwise.
   show  <note-id>
         One note in full, with the versions built with it.
   confirm <note-id>
@@ -253,6 +254,11 @@ func runNoteConfirm(out io.Writer, cfg *HarnessConfig, id string) error {
 	}
 	fmt.Fprintf(out, "Confirmed %s for %s (written by %s, confirmed by %s)\n", n.NoteID, n.SeriesID, n.CreatedBy, n.ConfirmedBy)
 	fmt.Fprintf(out, "It will be used when a new version of %s is generated.\n", n.SeriesID)
+	// A lab incident shares its series with real ones, so a confirmed lab note reaches real
+	// playbook versions all the same. Say so, so that confirming it is a decision.
+	if (originCache{}).of(cfg, n) == audit.IncidentOriginFaulttest {
+		fmt.Fprintf(out, "Note: it was raised on a fault-injected incident (run %s). The series is shared with real incidents, so this lab-derived line will reach real playbook versions.\n", n.RunID)
+	}
 	return nil
 }
 
@@ -484,7 +490,54 @@ func readNoteRow(cfg *HarnessConfig, n audit.SiteNote, cache seriesCache) noteRo
 	return row
 }
 
-func runNoteList(out io.Writer, cfg *HarnessConfig, series, status string, now time.Time) error {
+// originCache remembers the origin of the incident each run belongs to, for one command.
+type originCache map[string]string
+
+// of is where a note came from: the origin of the incident its run belongs to. A note tied to no
+// run was written by a person ahead of time, so it is real. When the incident cannot be read the
+// answer is empty, which every filter treats as shown: a failed lookup must never hide a note.
+func (c originCache) of(cfg *HarnessConfig, n audit.SiteNote) string {
+	if n.RunID == "" {
+		return audit.IncidentOriginReal
+	}
+	if o, ok := c[n.RunID]; ok {
+		return o
+	}
+	base := cfg.GatewayURL
+	if base == "" {
+		base = "http://localhost:8080"
+	}
+	o := ""
+	if nar, err := fetchIncidentNarrative(base, cfg.GatewayAPIKey, n.RunID); err == nil && nar.IncidentRecord != nil {
+		o = nar.IncidentRecord.Origin
+	}
+	c[n.RunID] = o
+	return o
+}
+
+// noteOriginShown says whether a note of this origin is listed under the --origin filter. The
+// default, real, leaves out the notes raised on fault-injected incidents, which would otherwise
+// fill the list of proposals with lab output.
+func noteOriginShown(filter, origin string) bool {
+	switch filter {
+	case "all":
+		return true
+	case audit.IncidentOriginFaulttest:
+		return origin == audit.IncidentOriginFaulttest
+	default:
+		return origin != audit.IncidentOriginFaulttest
+	}
+}
+
+func runNoteList(out io.Writer, cfg *HarnessConfig, series, status, origin string, now time.Time) error {
+	if origin == "" {
+		origin = audit.IncidentOriginReal
+	}
+	switch origin {
+	case audit.IncidentOriginReal, audit.IncidentOriginFaulttest, "all":
+	default:
+		return fmt.Errorf("--origin %q: want real, faulttest or all", origin)
+	}
 	q := neturl.Values{}
 	if series != "" {
 		q.Set("series_id", series)
@@ -507,7 +560,31 @@ func runNoteList(out io.Writer, cfg *HarnessConfig, series, status string, now t
 	if err := noteAPI(cfg, http.MethodGet, path, nil, &notes); err != nil {
 		return fmt.Errorf("reading the notes: %w", err)
 	}
+	// A note raised on a fault-injected incident is lab output: not listed unless asked for, and
+	// the footer says how many were left out.
+	origins := originCache{}
+	var shown []audit.SiteNote
+	for _, n := range notes {
+		if noteOriginShown(origin, origins.of(cfg, n)) {
+			shown = append(shown, n)
+		}
+	}
+	hidden := len(notes) - len(shown)
+	hiddenLine := ""
+	switch {
+	case hidden == 0:
+	case origin == audit.IncidentOriginFaulttest:
+		hiddenLine = fmt.Sprintf("%d note(s) not raised on a fault-injected incident not shown (--origin all).\n", hidden)
+	default:
+		hiddenLine = fmt.Sprintf("%d note(s) raised on fault-injected incidents not shown (--origin all).\n", hidden)
+	}
+	notes = shown
 	if len(notes) == 0 {
+		if hidden > 0 {
+			fmt.Fprintln(out, "No site notes of this origin.")
+			fmt.Fprint(out, hiddenLine)
+			return nil
+		}
 		fmt.Fprintln(out, "No site notes.")
 		fmt.Fprintln(out, "Record one with: faulttest vault note add <series-id> \"<what you know>\" --operator <you>")
 		return nil
@@ -537,6 +614,7 @@ func runNoteList(out io.Writer, cfg *HarnessConfig, series, status string, now t
 	}
 	fmt.Fprintf(out, "%d note(s): %d proposed (need a dba_lead), %d confirmed, %s.\n",
 		len(notes), counts[audit.NoteProposed], counts[audit.NoteConfirmed], retired)
+	fmt.Fprint(out, hiddenLine)
 	return nil
 }
 
@@ -546,6 +624,9 @@ func runNoteShow(out io.Writer, cfg *HarnessConfig, id string, now time.Time) er
 		return err
 	}
 	fmt.Fprint(out, formatNote(readNoteRow(cfg, n, seriesCache{}), now, true))
+	if (originCache{}).of(cfg, n) == audit.IncidentOriginFaulttest {
+		fmt.Fprintf(out, "Raised on a fault-injected incident (run %s): lab output, not something that happened in production.\n", n.RunID)
+	}
 	return nil
 }
 
@@ -565,7 +646,7 @@ func vaultNote(args []string) {
 // runNoteCommand runs one `vault note` subcommand. Its errors are the caller's to print.
 func runNoteCommand(out io.Writer, sub string, args []string, now time.Time) error {
 	fs := flag.NewFlagSet("vault note "+sub, flag.ContinueOnError)
-	var appliesTo, validUntil, reviewBy, series, status, reason string
+	var appliesTo, validUntil, reviewBy, series, status, reason, origin string
 	switch sub {
 	case "add":
 		fs.StringVar(&appliesTo, "applies-to", "", "The condition under which the note holds (a server, a window), carried into the rule as written. The agent reads it as a CONDITION: leave it empty for a note that holds everywhere and at every hour")
@@ -576,6 +657,7 @@ func runNoteCommand(out io.Writer, sub string, args []string, now time.Time) err
 	case "list":
 		fs.StringVar(&series, "series", "", "Only the notes of this series")
 		fs.StringVar(&status, "status", "", "proposed, confirmed, retired or all (default: all)")
+		fs.StringVar(&origin, "origin", "real", "real (default; leaves out notes raised on fault-injected incidents), faulttest or all")
 	case "retire":
 		fs.StringVar(&reason, "reason", "", "Why the note is retired (required, recorded)")
 	case "redact":
@@ -606,7 +688,7 @@ func runNoteCommand(out io.Writer, sub string, args []string, now time.Time) err
 		}
 		return runNoteFlag(out, cfg, pos[0], text, series)
 	case "list":
-		return runNoteList(out, cfg, series, status, now)
+		return runNoteList(out, cfg, series, status, origin, now)
 	case "show":
 		if len(pos) != 1 {
 			return fmt.Errorf("show needs a note ID\n%s", noteUsage)

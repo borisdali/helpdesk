@@ -75,6 +75,8 @@ func TestSiteNote_CreateRefusesWhatABoundedNoteNeeds(t *testing.T) {
 		{"unknown source", func(n *SiteNote) { n.Source = "hearsay" }, "source"},
 		{"gate flag without a run", func(n *SiteNote) { n.Source = NoteGateFlag; n.Status = NoteProposed }, "run_id"},
 		{"gate flag born confirmed", func(n *SiteNote) { n.Source = NoteGateFlag; n.RunID = "plr_1" }, "born proposed"},
+		{"postmortem note without a run", func(n *SiteNote) { n.Source = NotePostmortem; n.Status = NoteProposed }, "run_id"},
+		{"postmortem note born confirmed", func(n *SiteNote) { n.Source = NotePostmortem; n.RunID = "plr_1" }, "born proposed"},
 		{"born retired", func(n *SiteNote) { n.Status = NoteRetired }, "new note is"},
 	}
 	for _, c := range cases {
@@ -116,6 +118,30 @@ func TestSiteNote_GateFlagIsProposedUntilConfirmed(t *testing.T) {
 		t.Errorf("after confirm: %+v (the confirmer and the author are different people and both are recorded)", got)
 	}
 	if el, _ := s.Eligible(ctx, "pbs_x", now); len(el) != 1 {
+		t.Errorf("eligible after confirm = %d, want 1", len(el))
+	}
+}
+
+// A follow-up filed from a postmortem is a proposal too: it names the run it came from, is not
+// eligible for synthesis, and is confirmed by someone other than whoever filed it.
+func TestSiteNote_PostmortemNoteIsProposedUntilConfirmed(t *testing.T) {
+	ctx := context.Background()
+	s := siteNoteTestStore(t)
+	n := &SiteNote{SeriesID: "pbs_x", Text: "On run plr_abc, recovery of prod took 4h 00m of incident time against an rto of 1h 00m.",
+		Source: NotePostmortem, Status: NoteProposed, RunID: "plr_abc", CreatedBy: "oncall@example.com"}
+	if err := s.Create(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Get(ctx, n.NoteID); got.Source != NotePostmortem || got.RunID != "plr_abc" || got.Status != NoteProposed {
+		t.Errorf("stored note = %+v, want a proposed postmortem note linked to plr_abc", got)
+	}
+	if el, _ := s.Eligible(ctx, "pbs_x", time.Now()); len(el) != 0 {
+		t.Fatalf("a proposed note is eligible for synthesis: %v", el)
+	}
+	if _, err := s.Confirm(ctx, n.NoteID, "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if el, _ := s.Eligible(ctx, "pbs_x", time.Now()); len(el) != 1 {
 		t.Errorf("eligible after confirm = %d, want 1", len(el))
 	}
 }

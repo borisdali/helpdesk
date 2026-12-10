@@ -237,8 +237,8 @@ func writeNoteJSON(w http.ResponseWriter, status int, v any) {
 // handleCreate: POST /v1/fleet/site-notes.
 //
 // A pre-registered note is born confirmed when its author holds the confirming
-// role, and proposed otherwise. A gate flag is always born proposed, whoever raises
-// it: confirming it is a later, deliberate act.
+// role, and proposed otherwise. A gate flag, or a follow-up filed from a postmortem, is
+// always born proposed, whoever raises it: confirming it is a later, deliberate act.
 func (s *siteNoteServer) handleCreate(w http.ResponseWriter, r *http.Request) {
 	var req createSiteNoteRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {

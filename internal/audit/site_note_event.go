@@ -39,7 +39,7 @@ type SiteNoteChange struct {
 
 	// Status is the note's status after the change.
 	Status string `json:"status"`
-	// Source is pre-registered or gate-flag, with the run a flag was raised on.
+	// Source is pre-registered, gate-flag or postmortem, with the run a flag or a follow-up was raised on.
 	Source string `json:"source,omitempty"`
 	RunID  string `json:"run_id,omitempty"`
 

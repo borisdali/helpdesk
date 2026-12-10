@@ -25,7 +25,16 @@ const (
 	// NoteGateFlag is a line flagged at a gate during an incident. It is always
 	// born proposed and linked to the run it was flagged on.
 	NoteGateFlag = "gate-flag"
+	// NotePostmortem is a follow-up filed from a postmortem for a recorded breach (a restore
+	// that overran its objective or its plan). Like a gate flag it is always born proposed and
+	// linked to the run it was recorded on, and a person with authority confirms it later.
+	NotePostmortem = "postmortem"
 )
+
+// linkedToRun says a note of this source is born proposed and names the run it came from.
+func linkedToRun(source string) bool {
+	return source == NoteGateFlag || source == NotePostmortem
+}
 
 const (
 	maxNoteTextLen      = 2000
@@ -191,12 +200,12 @@ func (s *SiteNoteStore) Create(ctx context.Context, n *SiteNote) error {
 		return invalidNote("applies_to is %d characters, the limit is %d", len(n.AppliesTo), maxNoteAppliesToLen)
 	case n.CreatedBy == "":
 		return invalidNote("created_by is required: there are no anonymous notes")
-	case n.Source != NotePreRegistered && n.Source != NoteGateFlag:
-		return invalidNote("source must be %q or %q, got %q", NotePreRegistered, NoteGateFlag, n.Source)
-	case n.Source == NoteGateFlag && n.RunID == "":
-		return invalidNote("a gate flag must name the run it was raised on (run_id)")
-	case n.Source == NoteGateFlag && n.Status == NoteConfirmed:
-		return invalidNote("a gate flag is born proposed; confirming it is a separate, later act")
+	case n.Source != NotePreRegistered && !linkedToRun(n.Source):
+		return invalidNote("source must be %q, %q or %q, got %q", NotePreRegistered, NoteGateFlag, NotePostmortem, n.Source)
+	case linkedToRun(n.Source) && n.RunID == "":
+		return invalidNote("a %s note must name the run it was raised on (run_id)", n.Source)
+	case linkedToRun(n.Source) && n.Status == NoteConfirmed:
+		return invalidNote("a %s note is born proposed; confirming it is a separate, later act", n.Source)
 	case n.Status != NoteProposed && n.Status != NoteConfirmed:
 		return invalidNote("a new note is %q or %q, got %q", NoteProposed, NoteConfirmed, n.Status)
 	}
