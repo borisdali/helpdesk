@@ -25,6 +25,7 @@ At aiHelpDesk we came up with the following theory that appears to work well for
 
 - 🔁 **Inner track: how you handle incidents**   
   The slow query, the exhausted connection pool, the lock pile-up, the full disk, the failover, the read replica, the restore. This is *competence*: how fast, how safely you rectify an [incident](INCIDENTS.md), but also whether the knowledge stays when the person leaves. It is the [Vault flywheel](VAULT.md#the-operational-sredba-flywheel).
+  Competence has two halves. **Act** is the agent handling the incident: diagnosing and remediating under policy and approval. **Remember** is what the system keeps afterwards, including the insight a named person writes down, so that the next run is better and still holds when people and systems change. The first is shown by resolution and certification, the second by whether a recorded change moved a number.
 
 - 🔁 **Outer track: what you promise and whether you keep it**   
   Recovery (RTO / RPO) and availability (SLO) objectives, the budget they imply and evidence that they are met. This is *accountability*: the [objectives](OBJECTIVES.md).
@@ -194,7 +195,7 @@ In our experience, at this level of maturity, the triage takes considerably long
 
 ## Level 6 on both tracks: four things institutional memory can do
 
-"Institutional memory that compounds" is one of four properties and a shop may need the others more than the first. Each has its own evidence and its own status and none is claimed beyond it.
+"Institutional memory that compounds" is one of four properties and a shop may need the others more than the first. All four describe the **Remember** half of the inner track, each with a counterpart on the outer track (an estimate that improves, a drill that re-tests an objective). Each has its own evidence and its own status and none is claimed beyond it.
 
 | Property | The pain it answers | What aiHelpDesk does | Evidence and status |
 |---|---|---|---|
