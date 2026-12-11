@@ -453,6 +453,10 @@ func (s *ApprovalStore) ExpireRequests(ctx context.Context) (int, error) {
 	return int(affected), nil
 }
 
+// waitPollInterval is how often a waiter re-reads its approval from the database. A package
+// variable so a test can shorten it.
+var waitPollInterval = 2 * time.Second
+
 // WaitForResolution blocks until the approval is resolved or context is cancelled.
 func (s *ApprovalStore) WaitForResolution(ctx context.Context, approvalID string) (*StoredApproval, error) {
 	// First check if already resolved
@@ -485,11 +489,26 @@ func (s *ApprovalStore) WaitForResolution(ctx context.Context, approvalID string
 		s.waiterMu.Unlock()
 	}()
 
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case req := <-ch:
-		return req, nil
+	// The waiter map is this process's memory, and an approval may be made, denied or expired
+	// through another auditd instance (several pods behind one Service, or the old and the new
+	// pod of a rolling update), which would never wake it. So it also re-reads the database
+	// every waitPollInterval: the wake-up above is the fast path on one instance, the poll is
+	// what makes the answer arrive on any. It also covers an approval resolved between the
+	// check above and the registration.
+	ticker := time.NewTicker(waitPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case req := <-ch:
+			return req, nil
+		case <-ticker.C:
+			// A failed read is not an answer: keep waiting for the next one.
+			if cur, err := s.GetRequest(ctx, approvalID); err == nil && cur.Status != "pending" {
+				return cur, nil
+			}
+		}
 	}
 }
 

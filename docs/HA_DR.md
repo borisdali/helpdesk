@@ -6,6 +6,10 @@ the dedicated home for a domain that doesn't fit [FAULTTEST.md](FAULTTEST.md#6-f
 catalog table, which is organized by injection mechanism (Docker, SSH, Kubernetes, pure-SQL),
 not by failure domain.
 
+This page is about the availability of **the databases aiHelpDesk looks after**. The availability of
+aiHelpDesk itself, running more than one copy of a component such as `auditd`, is
+[MULTI_INSTANCE.md](MULTI_INSTANCE.md).
+
 Backup-taking health (WAL archiving, pgBackRest) is documented separately in
 [BACKUP.md](BACKUP.md) — a different concern (data durability vs. availability) with its own,
 growing set of failure modes, not an advanced/optional feature the way replication/failover is.

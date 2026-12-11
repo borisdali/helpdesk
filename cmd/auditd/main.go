@@ -270,7 +270,7 @@ func main() {
 		}
 	}
 
-	srv := &server{store: store}
+	srv := &server{store: store, authorizer: authzr}
 	approvalSrv := &approvalServer{store: approvalStore, notifier: approvalNotifier, authorizer: authzr}
 	govSrv := newGovernanceServer(store, approvalStore, approvalNotifier)
 	govbotSrv := &govbotServer{store: govbotStore}
@@ -303,6 +303,7 @@ func main() {
 	mux.HandleFunc("POST /v1/events/{eventID}/outcome", auth("POST /v1/events/{eventID}/outcome", srv.handleRecordOutcome))
 	mux.HandleFunc("GET /v1/events", auth("GET /v1/events", srv.handleQueryEvents))
 	mux.HandleFunc("GET /v1/verify", auth("GET /v1/verify", srv.handleVerifyChain))
+	mux.HandleFunc("POST /v1/verify/acknowledge", auth("POST /v1/verify/acknowledge", srv.handleAcknowledgeForks))
 
 	// Approval endpoints
 	mux.HandleFunc("POST /v1/approvals", auth("POST /v1/approvals", approvalSrv.handleCreateApproval))
@@ -479,6 +480,9 @@ func main() {
 
 type server struct {
 	store *audit.Store
+	// authorizer is for the checks a handler makes itself, beyond the route's permission entry.
+	// Nil means none, as in tests that exercise a handler directly.
+	authorizer *authz.Authorizer
 }
 
 func (s *server) handleRecordEvent(w http.ResponseWriter, r *http.Request) {
@@ -719,6 +723,52 @@ func (s *server) handleVerifyChain(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(status)
+}
+
+// handleAcknowledgeForks: POST /v1/verify/acknowledge {"reason": "..."}. Admin only. It writes
+// one chain_checkpoint event, in the caller's name, that accepts every fork in the chain not yet
+// acknowledged, and answers with what it accepted and the chain's status afterwards. It never
+// alters an event: a fork is two writers that appended from the same tip, both branches are
+// present and every hash is valid, so what is recorded is accepted as it is. A missing link or a
+// hash that does not match is not a fork and stays reported as broken.
+func (s *server) handleAcknowledgeForks(w http.ResponseWriter, r *http.Request) {
+	if s.authorizer != nil && s.authorizer.Require(authz.PrincipalFromContext(r.Context()), s.authorizer.AdminRole()) != nil {
+		http.Error(w, "acknowledging a fork in the audit chain takes the "+s.authorizer.AdminRole()+" role", http.StatusForbidden)
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		http.Error(w, `a reason is required: {"reason": "..."}`, http.StatusBadRequest)
+		return
+	}
+	by, err := requirePerson(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	acked, err := s.store.AcknowledgeForks(r.Context(), by, body.Reason)
+	switch {
+	case errors.Is(err, audit.ErrCheckpointInvalid):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	case err != nil:
+		slog.Error("failed to acknowledge forks in the audit chain", "err", err)
+		http.Error(w, "failed to acknowledge forks", http.StatusInternalServerError)
+		return
+	}
+	status, err := s.store.VerifyIntegrity(r.Context())
+	if err != nil {
+		slog.Error("failed to verify chain after acknowledging", "err", err)
+		http.Error(w, "failed to verify chain", http.StatusInternalServerError)
+		return
+	}
+	if len(acked) > 0 {
+		slog.Warn("audit chain forks acknowledged", "by", by, "forks", len(acked), "reason", body.Reason)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"acknowledged": acked, "status": status})
 }
 
 func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {

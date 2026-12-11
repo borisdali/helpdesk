@@ -640,7 +640,18 @@ Single event by ID.
 
 #### `GET /v1/verify`
 
-Audit chain integrity check (same as gateway `/api/v1/governance/verify`).
+Audit chain integrity check (same as gateway `/api/v1/governance/verify`). Besides `valid` it returns `state`
+(`valid`, `valid_with_explained_forks`, `fork` or `broken`), the counts of forks and acknowledged forks and every
+problem found: verification does not stop at the first. A **fork** (two writers appended from the same tip, every
+hash valid) is told apart from a **broken link** (what an altered or removed event looks like). See
+[AUDIT.md §10](AUDIT.md#10-chain-verification).
+
+#### `POST /v1/verify/acknowledge`
+
+`{"reason": "..."}`. Writes one `chain_checkpoint` event that accepts every fork not yet accepted, in the caller's
+name. **Admin role**, a named person and a reason are required. It changes nothing already recorded and cannot
+excuse a broken link or an altered event. Answers `{"acknowledged": [...], "status": {...}}`; with nothing to
+acknowledge it writes nothing and answers an empty list. See [AUDIT.md §10.5](AUDIT.md#105-acknowledging-a-fork).
 
 ---
 

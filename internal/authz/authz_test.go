@@ -566,6 +566,7 @@ var auditdRoutes = []string{
 	"POST /v1/events/{eventID}/outcome",
 	"GET /v1/events",
 	"GET /v1/verify",
+	"POST /v1/verify/acknowledge",
 	"POST /v1/approvals",
 	"GET /v1/approvals",
 	"GET /v1/approvals/pending",

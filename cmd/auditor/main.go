@@ -321,11 +321,30 @@ func runVerifyMode(cfg Config) {
 		fmt.Println()
 	}
 
-	if status.Valid {
+	switch {
+	case status.Valid && status.ExplainedForks > 0:
+		fmt.Println("Status: ✓ VALID (with explained forks)")
+		fmt.Printf("%d fork(s) in the chain were acknowledged by an administrator; nothing else is wrong.\n", status.ExplainedForks)
+		for _, p := range status.Problems {
+			if p.Explained {
+				fmt.Printf("  %s: %s, acknowledged by %s: %s\n", p.EventID, p.Kind, p.AcknowledgedBy, p.Reason)
+			}
+		}
+		os.Exit(0)
+	case status.Valid:
 		fmt.Println("Status: ✓ VALID")
 		fmt.Println("The audit chain has not been tampered with.")
 		os.Exit(0)
-	} else {
+	case status.State == audit.ChainForked:
+		fmt.Println("Status: ✗ FORKED (not tampering)")
+		fmt.Printf("%d unacknowledged fork(s). First at event index %d: %s\n", status.Forks-status.ExplainedForks, status.BrokenAt, status.Error)
+		fmt.Println()
+		fmt.Println("A fork means two writers appended to the chain from the same tip (for example two auditd")
+		fmt.Println("instances that were not coordinated). Every event is present and every hash is valid.")
+		fmt.Println("An administrator can accept it, with a reason, without altering anything recorded:")
+		fmt.Println("  faulttest vault chain acknowledge --reason \"...\" --operator <admin>")
+		os.Exit(1)
+	default:
 		fmt.Println("Status: ✗ INVALID")
 		fmt.Printf("Chain broken at event index: %d\n", status.BrokenAt)
 		fmt.Printf("Error: %s\n", status.Error)
@@ -1533,6 +1552,25 @@ func (a *Auditor) verifyChainFromService(auditServiceURL string) {
 			"total_events", status.TotalEvents,
 			"hashed_events", status.HashedEvents,
 			"legacy_events", status.LegacyEvents)
+	} else if status.State == audit.ChainForked {
+		// Two writers appended from one tip: nothing was altered or removed. A warning to act
+		// on (acknowledge it, and find the second writer), not a tampering alert.
+		slog.Warn("AUDIT CHAIN FORK DETECTED: two writers appended from the same tip; every event is present and every hash is valid",
+			"unacknowledged_forks", status.Forks-status.ExplainedForks,
+			"error", status.Error,
+			"total_events", status.TotalEvents)
+		syntheticEvent := &audit.Event{
+			EventID:   fmt.Sprintf("verify_%d", time.Now().Unix()),
+			Timestamp: time.Now(),
+			EventType: "security_alert",
+			TraceID:   "periodic_verification",
+		}
+		a.recordSecurityAlert("chain_fork", AlertWarning,
+			"AUDIT CHAIN FORK - two writers appended from the same tip (not tampering)",
+			syntheticEvent,
+			"unacknowledged_forks", status.Forks-status.ExplainedForks,
+			"error", status.Error,
+			"total_events", status.TotalEvents)
 	} else {
 		// Chain is broken - this is a critical security alert
 		slog.Error("CHAIN INTEGRITY VIOLATION DETECTED",

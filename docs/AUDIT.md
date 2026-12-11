@@ -44,6 +44,8 @@ For end-to-end request journeys see [JOURNEYS.md](JOURNEYS.md).
     - [10.1 Via API](#101-via-api)
     - [10.2 Via auditor (one-shot)](#102-via-auditor-one-shot)
     - [10.3 Via SQL](#103-via-sql)
+    - [10.4 A fork is not tampering](#104-a-fork-is-not-tampering)
+    - [10.5 Acknowledging a fork](#105-acknowledging-a-fork)
 11. [Tool Result Store](#11-tool-result-store)
     - [11.1 What gets recorded](#111-what-gets-recorded)
     - [11.2 Schema](#112-schema)
@@ -140,7 +142,15 @@ Each event is linked to its predecessor by a SHA-256 hash chain:
 - `prev_hash` = `event_hash` of the immediately preceding event (`"genesis"` for event 1)
 
 Any modification to a **hashed field** of a stored event breaks the chain at that point and at every
-subsequent event. `GET /v1/verify` reports the first broken link.
+subsequent event. `GET /v1/verify` reports every problem it finds (it does not stop at the first) and tells a
+**fork** from a **broken link** ([§10](#10-chain-verification)).
+
+**Several auditd instances, one chain.** Each append runs in one database transaction that holds a database-level
+lock (a PostgreSQL advisory lock; a write lock on SQLite) and reads the chain's current tip *inside* it. No
+instance trusts a tip it remembers, so containers, VMs or pods that share one database extend one chain and the
+old and the new pod of a rolling update cannot fork it. Before v0.37 each instance cached the tip in memory and
+two writers did fork it. [MULTI_INSTANCE.md](MULTI_INSTANCE.md) covers what running more than one `auditd`
+requires.
 
 **What the hash covers.** `event_id`, `timestamp`, `event_type`, `trace_id`, `parent_id`, `action_class`,
 `prev_hash`, `session`, `input`, `output`, `tool`, `approval`, `decision` and `outcome` and, since v0.34, the
@@ -150,7 +160,8 @@ payloads that were added after the hash was defined (`policy_decision`, `agent_r
 whole, but editing one afterwards would not break the chain. Adding them to the hash now would invalidate the
 chain for every event already recorded with them, so they stay out until a chain version can be introduced.
 `recovery_decision` is covered because it is the record that someone accepted a loss knowingly; an event without
-one hashes exactly as it always did.
+one hashes exactly as it always did. So is `chain_checkpoint` (v0.37), the record that an administrator accepted
+a fork in the chain: who, why and which fork cannot be edited afterwards without breaking the chain.
 
 ---
 
@@ -348,7 +359,7 @@ The payload (`recovery_decision`):
 | `recovery_target`, `plan_digest`, `plan_status` | where the restore stops, the plan approved and whether it was feasible |
 | `restore_bytes` | execution stage: the size of the cluster in the backup the restore used (pgBackRest's `info.size`, not the repository's), what the restore writes back and so mostly what its duration depends on. Kept so restore times can later be compared across a server's growth; absent when pgBackRest reported none and before v0.35 |
 | `objectives` | what was in force: `rpo_seconds`, `rto_seconds`, `availability_slo`, the `availability_window_seconds` and `availability_budget_seconds` it gave (`availability_window_source` is `built-in default` when no level set a window; absent on events recorded before v0.35), `recovery_preference`, `enforcement` and `availability_enforcement` (the effective one: `warn` when none is set, `acknowledge` when it could not be trusted; absent before v0.35), each with the level it came from (`*_source`: `database`, `environment:<name>`, `default`), the `environment`, any config `problems` and the `config_digest` of the `infrastructure.json` they were read from |
-| `options[]` | the courses of action in front of the stage: `name`, `chosen`, the measured loss (`loss_seconds`, `loss_bytes`, `loss_basis`, `loss_upper_bound`, `loss_as_of`, `loss_unmeasured` and for an LSN target `loss_at_least_seconds` with the `loss_at_least_basis` it rests on), the `verdict` against the `rpo` and the `gate` it demands and for the downtime budget `budget_verdict`, `budget_verdict_detail`, `budget_gate` and `budget_remaining_seconds` (negative when overspent; absent on a record from before v0.35), `budget_duration_seconds` with its `budget_duration_basis` (`history_p90`, the p90 of this server's past restores, from ten of them; `history_longest`, the longest of three to nine, too few for a p90; or `declared_rto`, an upper bound; records from before this say `history`, which meant the p90) and the recovery-time estimate the plan or restore saw: `estimate_status` (`estimated`, `insufficient_history`, `no_history` or `unavailable`) and when estimated `estimate_samples`, `estimate_p50_seconds`, `estimate_p90_seconds` (only from ten samples), `estimate_max_seconds` (the longest), `estimate_vs_rto` and `estimate_over_rto`, and the transactions the restore would discard, counted from the WAL: `loss_commits_status` (`measured` or `unavailable`; absent when no attempt was made and before v0.35), `loss_commits`, `loss_commits_at_least` (a lower bound) and `loss_commits_reason` (why there is none) |
+| `options[]` | the courses of action in front of the stage: `name`, `chosen`, the measured loss (`loss_seconds`, `loss_bytes`, `loss_basis`, `loss_upper_bound`, `loss_as_of`, `loss_unmeasured` and for an LSN target `loss_at_least_seconds` with the `loss_at_least_basis` it rests on), the `verdict` against the `rpo` and the `gate` it demands and for the downtime budget `budget_verdict`, `budget_verdict_detail`, `budget_gate` and `budget_remaining_seconds` (negative when overspent; absent on a record from before v0.35), `budget_duration_seconds` with its `budget_duration_basis` (`history_p90`, the p90 of this server's past restores, from ten of them; `history_longest`, the longest of three to nine, too few for a p90; or `declared_rto`, an upper bound; records from before this say `history`, which meant the p90) and the recovery-time estimate the plan or restore saw: `estimate_status` (`estimated`, `insufficient_history`, `no_history` or `unavailable`) and when estimated `estimate_samples`, `estimate_p50_seconds`, `estimate_p90_seconds` (only from ten samples), `estimate_max_seconds` (the longest), `estimate_vs_rto` and `estimate_over_rto` and the transactions the restore would discard, counted from the WAL: `loss_commits_status` (`measured` or `unavailable`; absent when no attempt was made and before v0.35), `loss_commits`, `loss_commits_at_least` (a lower bound) and `loss_commits_reason` (why there is none) |
 | `approval` | what the approval carried: `approved_by`, `acknowledged_data_loss`, `allowed_stop_serving`, `acknowledged_breach` and `breaches`, the objectives (`rpo`, `availability_budget`) that stood in the way of the restore, so that one acknowledgement is not taken to cover a breach it did not name |
 
 **A decision that could not be written.** Recording is best-effort at runtime, like every other tool's audit write
@@ -402,7 +413,8 @@ Base URL: `http://localhost:1199` (default). All paths are under `/v1/`.
 | `POST` | `/v1/events/{eventID}/outcome` | Attach an outcome to an existing event |
 | `GET` | `/v1/events` | Query events with filters (see below) |
 | `GET` | `/v1/events/{eventID}` | Retrieve a single event by ID |
-| `GET` | `/v1/verify` | Verify hash chain integrity |
+| `GET` | `/v1/verify` | Verify hash chain integrity: the state, every problem found and which forks are acknowledged |
+| `POST` | `/v1/verify/acknowledge` | Accept the forks in the chain that nobody has accepted, with a reason (`admin` role; [§10.5](#105-acknowledging-a-fork)) |
 
 ### 6.2 Journey summaries
 
@@ -715,8 +727,8 @@ HELPDESK_AUDIT_DB="postgres://user:pass@auditd-db.internal:5432/auditd?sslmode=r
 For a stack running on a developer's machine, `make dev-auditd-up` starts a Postgres for it (port 15440, its own
 Compose project and volume, `testing/docker/docker-compose.dev-auditd.yaml`) and prints the DSN to use. Keep it apart
 from the test infrastructure: the `postgres-auditd` service on 15434 in `testing/docker/docker-compose.yaml` is
-disposable, and `make integration*` and `make faulttest*` end with `down -v` over it, which deletes the volume under a
-running auditd (the next queries fail with `relation "audit_events" does not exist` until auditd is restarted, and
+disposable and `make integration*` and `make faulttest*` end with `down -v` over it, which deletes the volume under a
+running auditd (the next queries fail with `relation "audit_events" does not exist` until auditd is restarted and
 then the history is gone). `make dev-auditd-down` stops the dev database and keeps its data; `make dev-auditd-wipe`
 deletes it, after asking.
 
@@ -846,21 +858,49 @@ curl -s http://localhost:1199/v1/verify | jq
 ```json
 {
   "valid": true,
+  "state": "valid",
   "total_events": 247,
-  "checked_at": "2026-03-01T09:30:00Z"
+  "hashed_events": 247,
+  "legacy_events": 0,
+  "forks": 0,
+  "explained_forks": 0,
+  "first_event_id": "req_9d5ddf99",
+  "last_event_id": "rdc_9adab365",
+  "last_hash": "e4321fbf…"
 }
 ```
 
-When the chain is broken:
+`valid` is `true` when nothing is wrong that nobody has accounted for. **`state`** says which kind of valid or
+invalid it is:
+
+| `state` | `valid` | Meaning |
+|---|---|---|
+| `valid` | true | Every link and every hash holds |
+| `valid_with_explained_forks` | true | The chain forked and an administrator [acknowledged](#105-acknowledging-a-fork) every fork. Nothing else is wrong |
+| `fork` | false | Two writers appended from the same tip and nobody has acknowledged it. **Every event is present and every hash is valid: this is not tampering** |
+| `broken` | false | A link is missing or a hash does not match: an event was removed or altered. **No checkpoint can explain this** |
+
+Verification reads the whole chain and does not stop at the first problem, so a report says "1 fork, the rest
+intact" and not "broken at 6844". `problems` lists each one:
 
 ```json
 {
   "valid": false,
-  "total_events": 247,
-  "first_invalid_id": 183,
-  "checked_at": "2026-03-01T09:30:00Z"
+  "state": "fork",
+  "total_events": 8643,
+  "forks": 1,
+  "explained_forks": 0,
+  "broken_at": 6845,
+  "error": "event rsn_c9692585 and event pol_07d0efd6 both name b454b9aa07941ecf... as their predecessor: two writers appended from the same tip; both branches are present and every hash is valid",
+  "problems": [
+    {"kind": "fork", "index": 6845, "event_id": "rsn_c9692585", "sibling_id": "pol_07d0efd6",
+     "prev_hash": "b454b9aa07941ecf…", "detail": "…"}
+  ]
 }
 ```
+
+(`broken_at` and `error` are the first problem nobody has accounted for, kept for older clients.) `kind` is
+`fork`, `broken_link`, `invalid_hash` or `bad_start`.
 
 ### 10.2 Via auditor (one-shot)
 
@@ -868,7 +908,15 @@ When the chain is broken:
 go run ./cmd/auditor/ --verify --db /var/lib/helpdesk/audit.db
 ```
 
-Exit code `0` = chain valid; non-zero = chain broken or error.
+Exit code `0` = chain valid (including one whose only forks were acknowledged); `1` = a fork nobody has
+acknowledged, a broken chain or an error. The output says which: a fork prints `FORKED (not tampering)` and how to
+accept it, a broken chain prints the tampering warning.
+
+The running service is checked with `faulttest vault chain` (below), which needs only auditd's address:
+
+```bash
+faulttest vault chain --audit-url http://localhost:1199 --api-key $KEY
+```
 
 ### 10.3 Via SQL
 
@@ -885,6 +933,55 @@ WHERE e1.id > 1
   AND e1.prev_hash != COALESCE(e2.event_hash, 'genesis')
 ORDER BY e1.id;
 ```
+
+`id` is not contiguous: an insert that fails (a client retrying an event that was already stored, for one) still
+consumes an id. Next to a gap this query reports a broken link that is not one. Treat it as a way to look at the
+events around a problem `GET /v1/verify` already found, not as the verification.
+
+### 10.4 A fork is not tampering
+
+Each event names the hash of the event before it. A **fork** is two events naming the same predecessor, with both
+present: two writers appended from the same tip and did not know of each other. It leaves the chain no longer a
+single line, so it does not verify, but nothing was altered or removed, every hash is valid and both branches are
+there to read.
+
+A **broken link** is different: an event names a predecessor that is not in the chain, which is what a removed
+event or an altered one looks like. Verification tells the two apart because an auditor must be able to: calling a
+deployment accident "tampering" costs trust in the log and calling tampering "a fork" costs more.
+
+A fork needs two writers. Before v0.37 two `auditd` instances on one database would produce one (each cached the
+chain's tip in memory) and so would a rolling update, which runs the old pod and the new pod at once. Since v0.37
+appends are serialised in the database ([§3](#3-hash-chain-integrity)), so a fork can only come from an
+`auditd` older than that still writing or from someone writing to the database directly. Finding the second
+writer is the part to do: acknowledging a fork does not stop a cause that is still running.
+
+### 10.5 Acknowledging a fork
+
+A fork cannot be repaired without rewriting history, which would defeat a tamper-evident log and it should not be
+ignored either, because a chain that "always fails" teaches everyone to stop reading the result. It is
+**acknowledged**: an administrator writes one `chain_checkpoint` event, itself part of the chain, naming each fork
+(the event that continues the chain, the predecessor both branches name and the event on the other branch), who
+accepted it and why.
+
+```bash
+faulttest vault chain                                             # state and every problem
+faulttest vault chain acknowledge --reason "two auditd pods overlapped in the 2026-12-04 rolling update" \
+    --operator root@example.com                                   # needs the admin role
+```
+
+or `POST /v1/verify/acknowledge {"reason": "..."}`. Then:
+
+* nothing already recorded is changed: the checkpoint is appended, so the chain after it still links;
+* verification then reports `valid_with_explained_forks` and, for each fork, who accepted it, when and why;
+* it needs the **admin** role and a **named person** (a service account acting for nobody is refused) and a
+  reason; asking twice does nothing the second time;
+* it can only explain a **fork** and only one that came *before* the checkpoint in the chain. It cannot excuse a
+  missing link or an altered event and a checkpoint cannot be edited afterwards: its content is covered by the
+  hash, so changing who or why breaks the chain after it.
+
+What a checkpoint is not: it is attributed and tamper-evident, **not cryptographically signed**. Anyone who can
+write to the database can write one, as they could forge anything else that is not keyed; the role check is on the
+API.
 
 ---
 
@@ -957,11 +1054,14 @@ The gateway proxy is read-only. Writing results goes directly to auditd (done au
 
 ### 12.3 Chain integrity failure
 
-1. Find the first broken event with `GET /v1/verify`
-2. Possible causes: direct database modification (tampering), database
-   corruption or a write race condition during a crash
-3. If tampering is suspected, treat the log as potentially compromised and
-   preserve a copy before any remediation
+1. Read `state` in `GET /v1/verify` (or run `faulttest vault chain`) before anything else
+2. **`fork`**: two writers appended from the same tip. Nothing was lost or altered. Find the second writer (an
+   `auditd` older than v0.37 still running against the same database, an overlapping pod, a process opened on the
+   database directly) and stop it, then [acknowledge](#105-acknowledging-a-fork) the fork. See
+   [§10.4](#104-a-fork-is-not-tampering)
+3. **`broken`**: possible causes are direct database modification (tampering), database corruption or a restore
+   from backup that dropped recent events. If tampering is suspected, treat the log as potentially compromised
+   and preserve a copy before any remediation. A checkpoint cannot explain this state
 
 ### 12.4 Events with empty trace_id
 

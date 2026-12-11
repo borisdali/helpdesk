@@ -44,6 +44,10 @@ var DefaultAuditdPermissions = map[string]Permission{
 	"POST /v1/fleet/site-notes/{noteID}/redact":  {RequireRoles: []string{"admin"}, AdminBypass: true},
 	"POST /v1/fleet/site-notes/{noteID}/uses":    {AdminBypass: true},
 
+	// Accepting a fork in the audit chain as explained. It changes what the audit trail reports
+	// about itself, so it takes the admin role and the handler names the person.
+	"POST /v1/verify/acknowledge": {RequireRoles: []string{"admin"}, AdminBypass: true},
+
 	// ── Service-only writes: machine-to-machine paths ─────────────────────────
 	// These endpoints are called by agents and fleet-runner service accounts,
 	// not by human users. ServiceOnly rejects human callers even in enforcing mode.

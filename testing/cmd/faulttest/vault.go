@@ -196,6 +196,8 @@ func cmdVault(args []string) {
 		vaultLearning(args[1:])
 	case "postmortem":
 		vaultPostmortem(args[1:])
+	case "chain":
+		vaultChain(args[1:])
 	case "journey", "journeys":
 		vaultJourney(args[1:])
 	case "versions":

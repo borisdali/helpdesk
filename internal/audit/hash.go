@@ -54,6 +54,10 @@ func ComputeEventHash(event *Event) string {
 		// afterwards. It holds a digest of the note's content, not the text, so a redaction
 		// does not break the chain. Omitted when nil, so no existing event's hash changes.
 		SiteNoteChange *SiteNoteChange `json:"site_note_change,omitempty"`
+		// ChainCheckpoint is covered because it is the record that a named administrator
+		// accepted a fork in the chain as explained: editing who, why or which fork afterwards
+		// must break the chain. Omitted when nil, so no existing event's hash changes.
+		ChainCheckpoint *ChainCheckpoint `json:"chain_checkpoint,omitempty"`
 	}{
 		EventID:     event.EventID,
 		Timestamp:   event.Timestamp.Format("2006-01-02T15:04:05.999999999Z07:00"),
@@ -74,6 +78,7 @@ func ComputeEventHash(event *Event) string {
 		RestoreDrill:       event.RestoreDrill,
 		PlaybookActivation: event.PlaybookActivation,
 		SiteNoteChange:     event.SiteNoteChange,
+		ChainCheckpoint:    event.ChainCheckpoint,
 	}
 
 	data, err := json.Marshal(hashInput)
@@ -136,15 +141,27 @@ func VerifyChain(events []Event) (int, error) {
 
 // ChainStatus represents the integrity status of the audit chain.
 type ChainStatus struct {
+	// Valid is true when nothing is wrong that nobody has accounted for: the chain is intact,
+	// or its only forks have been acknowledged (State says which).
 	Valid        bool   `json:"valid"`
 	TotalEvents  int    `json:"total_events"`
 	HashedEvents int    `json:"hashed_events"`       // Events with hash chains
 	LegacyEvents int    `json:"legacy_events"`       // Events without hashes
-	BrokenAt     int    `json:"broken_at,omitempty"` // Index of first break (-1 if valid)
-	Error        string `json:"error,omitempty"`
+	BrokenAt     int    `json:"broken_at,omitempty"` // Index of the first unexplained problem (-1 if none)
+	Error        string `json:"error,omitempty"`     // What that problem is
 	FirstEventID string `json:"first_event_id,omitempty"`
 	LastEventID  string `json:"last_event_id,omitempty"`
 	LastHash     string `json:"last_hash,omitempty"`
+
+	// State is valid, valid_with_explained_forks, fork or broken. A fork is two writers that
+	// appended from the same tip (both branches present, every hash valid); broken is a missing
+	// link or a hash that does not match, which no checkpoint can explain.
+	State string `json:"state"`
+	// Forks counts the forks found and ExplainedForks the ones an administrator acknowledged.
+	Forks          int `json:"forks"`
+	ExplainedForks int `json:"explained_forks"`
+	// Problems lists everything found. Verification does not stop at the first.
+	Problems []ChainProblem `json:"problems,omitempty"`
 }
 
 // VerifyChainStatus performs a full chain verification and returns status.
@@ -156,6 +173,7 @@ func VerifyChainStatus(events []Event) ChainStatus {
 
 	if len(events) == 0 {
 		status.Valid = true
+		status.State = ChainValid
 		return status
 	}
 
@@ -179,12 +197,22 @@ func VerifyChainStatus(events []Event) ChainStatus {
 		status.LastHash = ComputeEventHash(&lastEvent)
 	}
 
-	// Verify chain
-	brokenAt, err := VerifyChain(events)
-	if err != nil {
+	// Verify the whole chain, not only up to the first problem.
+	analysis := AnalyzeChain(events)
+	status.Problems = analysis.Problems
+	status.State = analysis.State()
+	for _, p := range analysis.Problems {
+		if p.Kind == ChainFork {
+			status.Forks++
+			if p.Explained {
+				status.ExplainedForks++
+			}
+		}
+	}
+	if unexplained := analysis.Unexplained(); len(unexplained) > 0 {
 		status.Valid = false
-		status.BrokenAt = brokenAt
-		status.Error = err.Error()
+		status.BrokenAt = unexplained[0].Index
+		status.Error = unexplained[0].Detail
 	} else {
 		status.Valid = true
 	}

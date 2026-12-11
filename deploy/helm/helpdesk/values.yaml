@@ -329,6 +329,23 @@ governance:
     dsnSecret: ""
     dsnSecretKey: "dsn"
 
+    # How many auditd pods run, and how a new version replaces the old one.
+    #
+    # The audit log is a hash chain: every event names the hash of the one before it. Since v0.37
+    # every append takes a database lock and reads the chain tip inside it, so several auditd
+    # instances can share one Postgres database without forking the chain. Before v0.37 each
+    # instance cached the tip in memory, and two writers (such as the old and the new pod of a
+    # rolling update) forked it.
+    #
+    # The defaults are always safe: one replica, and Recreate, which stops the old pod before the
+    # new one starts. replicas > 1 and RollingUpdate need a Postgres backend (dsnSecret above); the
+    # chart refuses to render them with SQLite.
+    #
+    # The upgrade FROM a version older than v0.37 must still use Recreate: the old pod is the one
+    # that cached its tip. Switch to RollingUpdate on the upgrade after that.
+    replicas: 1
+    strategy: Recreate
+
   # Real-time audit monitoring and alerting
   auditor:
     enabled: false

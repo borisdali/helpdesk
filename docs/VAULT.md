@@ -26,6 +26,7 @@ The Vault is the library where these Playbooks live. Tracked, versioned and cont
    - [vault drills](#vault-drills)
    - [vault learning](#vault-learning)
    - [vault postmortem](#vault-postmortem)
+   - [vault chain](#vault-chain)
    - [vault journey](#vault-journey) — [`--detail`: reasoning interleaved with tool calls](#--detail-reasoning-interleaved-with-tool-calls), [TOOL CALL INTEGRITY: declared vs. confirmed tool calls](#tool-call-integrity-declared-vs-confirmed-tool-calls)
    - [vault status](#vault-status)
    - [vault drift](#vault-drift)
@@ -1023,6 +1024,24 @@ Nothing here is recorded anywhere; it is yours to add.
 **Limits to know about**
 * The runs do not record the model or the agent build that ran them and do not say which version of a series they used. The section on what changed lists those gaps every time and does not show any change to be the cause.
 * A recorded breach is a figure set against a figure. It does not say *why* the recovery was slow and the note it proposes does not either: it asks a person to decide whether the path should be used again.
+
+### vault chain
+
+```
+faulttest vault chain [status] --audit-url URL [--api-key KEY]
+faulttest vault chain acknowledge --reason "..." --operator WHO --audit-url URL [--api-key KEY]
+```
+
+The audit trail is a hash chain and `vault chain` says whether it still verifies and, when it does not, **what kind of wrong it is**. It talks to `auditd` directly (`--audit-url`), not through the gateway and `status` exits `1` when something unexplained is wrong, so a script can use it.
+
+| State | Meaning |
+|---|---|
+| `valid` | every link and every hash holds |
+| `valid_with_explained_forks` | the chain forked and an administrator acknowledged every fork; nothing else is wrong |
+| `fork` | two writers appended from the same tip. **Every event is present and every hash is valid: this is not tampering** |
+| `broken` | a link is missing or a hash does not match, which is what an altered or removed event looks like. **A checkpoint cannot explain it** |
+
+`acknowledge` accepts every fork nobody has accepted, in the name given with `--operator` and with `--reason`: one `chain_checkpoint` event is appended to the chain and nothing already recorded is changed. It takes the `admin` role and asking twice does nothing the second time. It cannot excuse a broken link and it does not stop a cause that is still running: find the second writer. [AUDIT.md §10](AUDIT.md#10-chain-verification) explains forks and checkpoints and [MULTI_INSTANCE.md](MULTI_INSTANCE.md) how to run more than one `auditd` without forking the chain in the first place.
 
 ### vault journey
 

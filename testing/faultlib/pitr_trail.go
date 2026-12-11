@@ -178,6 +178,10 @@ func chainProblem(auditURL, apiKey string) string {
 		return fmt.Sprintf("verifying the audit chain: auditd answered %d", resp.StatusCode)
 	}
 	if !st.Valid {
+		if st.State == audit.ChainForked {
+			return fmt.Sprintf("the audit chain has a fork (two writers appended from the same tip; every event is present, nothing was altered): %s (at %d). "+
+				"This is not about the run. An administrator can acknowledge it: faulttest vault chain acknowledge --reason \"...\"", st.Error, st.BrokenAt)
+		}
 		return fmt.Sprintf("the audit chain does not verify: %s (broken at %d)", st.Error, st.BrokenAt)
 	}
 	return ""

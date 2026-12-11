@@ -1,4 +1,21 @@
 {{- if .Values.governance.auditd.enabled }}
+{{- /*
+  The audit log is a hash chain, and two auditd pods writing to one SQLite file or volume would
+  interleave it. With Postgres every append is serialised in the database, so several pods (or a
+  rolling update, which briefly runs two) are safe. Unset values fall back to the safe default so a
+  release upgraded with --reuse-values still renders.
+*/ -}}
+{{- $replicas := int (default 1 .Values.governance.auditd.replicas) }}
+{{- $strategy := default "Recreate" .Values.governance.auditd.strategy }}
+{{- if not (has $strategy (list "Recreate" "RollingUpdate")) }}
+{{- fail (printf "governance.auditd.strategy must be Recreate or RollingUpdate, got %q" $strategy) }}
+{{- end }}
+{{- if and (gt $replicas 1) (not .Values.governance.auditd.dsnSecret) }}
+{{- fail "governance.auditd.replicas > 1 needs a Postgres backend (set governance.auditd.dsnSecret): the default SQLite file on a volume cannot be shared by several auditd pods. See docs/MULTI_INSTANCE.md" }}
+{{- end }}
+{{- if and (eq $strategy "RollingUpdate") (not .Values.governance.auditd.dsnSecret) }}
+{{- fail "governance.auditd.strategy RollingUpdate needs a Postgres backend (set governance.auditd.dsnSecret): a rolling update runs the old and the new pod at once, and they cannot share a SQLite file. See docs/MULTI_INSTANCE.md" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,7 +24,9 @@ metadata:
     {{- include "helpdesk.labels" . | nindent 4 }}
     app.kubernetes.io/component: auditd
 spec:
-  replicas: 1
+  replicas: {{ $replicas }}
+  strategy:
+    type: {{ $strategy }}
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name }}

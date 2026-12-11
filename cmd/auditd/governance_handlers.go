@@ -82,6 +82,8 @@ type AuditStatus struct {
 	Backend     string `json:"backend"` // "sqlite" or "postgres"
 	EventsTotal int    `json:"events_total"`
 	ChainValid  bool   `json:"chain_valid"`
+	// ChainState is valid, valid_with_explained_forks, fork or broken: why chain_valid is what it is.
+	ChainState  string `json:"chain_state,omitempty"`
 	LastEventAt string `json:"last_event_at,omitempty"`
 }
 
@@ -249,6 +251,7 @@ func (s *governanceServer) handleGetInfo(w http.ResponseWriter, r *http.Request)
 		if err == nil {
 			info.Audit.EventsTotal = status.TotalEvents
 			info.Audit.ChainValid = status.Valid
+			info.Audit.ChainState = status.State
 		}
 
 		// Get last event timestamp

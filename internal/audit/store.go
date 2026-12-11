@@ -118,7 +118,11 @@ func NewStore(cfg StoreConfig) (*Store, error) {
 		// than returning SQLITE_BUSY immediately.  Required because recordPlaybookRunComplete
 		// goroutines can hold the write lock while a new recordPlaybookRunStart
 		// INSERT arrives on a concurrent HTTP request.
-		sqliteDSN := "file:" + dsn + "?_pragma=journal_mode(delete)&_pragma=synchronous(full)&_pragma=busy_timeout(5000)"
+		// _txlock=immediate: a transaction takes the write lock when it begins, so two
+		// processes appending to one file queue on it (for up to busy_timeout) instead of both
+		// reading the same tip and then failing to upgrade a read lock. It is what makes the
+		// chain safe for more than one auditd on one SQLite file (one host: not a network share).
+		sqliteDSN := "file:" + dsn + "?_pragma=journal_mode(delete)&_pragma=synchronous(full)&_pragma=busy_timeout(5000)&_txlock=immediate"
 		db, err = sql.Open("sqlite", sqliteDSN)
 		if err != nil {
 			return nil, fmt.Errorf("open audit database: %w", err)
@@ -188,6 +192,40 @@ func (s *Store) initLastHash() error {
 		s.lastHash = GenesisHash
 	}
 	return nil
+}
+
+// chainLockKey is the PostgreSQL advisory lock that serialises appends to the audit chain,
+// whichever process makes them. An arbitrary constant: it only has to be the same everywhere.
+const chainLockKey int64 = 0x68656c70_61756469 // "helpaudi"
+
+// lockAndReadTip takes the database-level append lock and returns the hash the next event must
+// name as its previous one.
+//
+// PostgreSQL: a transaction-scoped advisory lock, released at commit or rollback. It is taken
+// in its own statement and the tip is read in the next one on purpose: in READ COMMITTED each
+// statement sees what was committed when *it* started, so a tip read in the same statement as
+// the lock would be the one from before the lock was won.
+//
+// SQLite: the transaction was opened IMMEDIATE (see NewStore), so it already holds the
+// database's write lock, which another process waits for up to busy_timeout.
+func (s *Store) lockAndReadTip(ctx context.Context, tx *rebindTx) (string, error) {
+	if s.isPostgres {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, chainLockKey); err != nil {
+			return "", fmt.Errorf("lock the audit chain: %w", err)
+		}
+	}
+	var hash sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT event_hash FROM audit_events ORDER BY id DESC LIMIT 1`).Scan(&hash)
+	switch {
+	case err == sql.ErrNoRows:
+		return GenesisHash, nil
+	case err != nil:
+		return "", fmt.Errorf("read the audit chain tip: %w", err)
+	case !hash.Valid || hash.String == "":
+		// A legacy event written before hashes existed: the chain starts again from genesis.
+		return GenesisHash, nil
+	}
+	return hash.String, nil
 }
 
 func createTables(db *sql.DB, isPostgres bool) error {
@@ -331,11 +369,26 @@ func (s *Store) Record(ctx context.Context, event *Event) error {
 		event.Timestamp = time.Now().UTC()
 	}
 
-	// Compute hash chain - hold lock through DB write to prevent race conditions
+	// The chain is extended inside one transaction that holds a database-level lock, and the
+	// tip is read from the database inside it. Never from this process's memory: several
+	// auditd instances (containers, VMs, pods, the old and the new pod of a rolling update)
+	// can share one database, and a tip cached by one of them goes stale the moment another
+	// writes. hashMu only queues the writers of this process so they do not all pile onto the
+	// database lock.
 	s.hashMu.Lock()
 	defer s.hashMu.Unlock()
 
-	event.PrevHash = s.lastHash
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin audit append: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // a no-op once committed
+
+	prevHash, err := s.lockAndReadTip(ctx, tx)
+	if err != nil {
+		return err
+	}
+	event.PrevHash = prevHash
 	event.EventHash = ComputeEventHash(event)
 
 	rawJSON, err := json.Marshal(event)
@@ -433,7 +486,7 @@ func (s *Store) Record(ctx context.Context, event *Event) error {
 		approvalJSON, _ = json.Marshal(event.Approval)
 	}
 
-	_, err = s.db.ExecContext(ctx, rebind(s.isPostgres, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO audit_events (
 			event_id, timestamp, event_type, trace_id, parent_id, action_class,
 			prev_hash, event_hash,
@@ -444,7 +497,7 @@ func (s *Store) Record(ctx context.Context, event *Event) error {
 			decision_agent, decision_category, decision_confidence, decision_json,
 			outcome_status, outcome_error, outcome_duration_ms, raw_json
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`),
+	`,
 		event.EventID,
 		event.Timestamp.UTC().Format(sqliteTimeFormat),
 		string(event.EventType),
@@ -477,8 +530,11 @@ func (s *Store) Record(ctx context.Context, event *Event) error {
 	if err != nil {
 		return fmt.Errorf("insert event: %w", err)
 	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit audit append: %w", err)
+	}
 
-	// Update lastHash only after successful write
+	// Kept only so GetLastHash can answer without a query; it is never the source of a link.
 	s.lastHash = event.EventHash
 
 	// Notify listeners.
@@ -1252,6 +1308,15 @@ func filterJourneys(journeys []JourneySummary, keep func(JourneySummary) bool) [
 
 // VerifyIntegrity verifies the hash chain integrity of the audit log.
 func (s *Store) VerifyIntegrity(ctx context.Context) (ChainStatus, error) {
+	events, err := s.allEventsInOrder(ctx)
+	if err != nil {
+		return ChainStatus{}, err
+	}
+	return VerifyChainStatus(events), nil
+}
+
+// allEventsInOrder reads the whole chain in the order it was written.
+func (s *Store) allEventsInOrder(ctx context.Context) ([]Event, error) {
 	// Query events in insertion order (id ASC).
 	// The hash chain links events in the order they were inserted into the DB,
 	// NOT by their Timestamp field. Events can arrive out of timestamp order
@@ -1260,7 +1325,7 @@ func (s *Store) VerifyIntegrity(ctx context.Context) (ChainStatus, error) {
 	// would produce a different order than the chain was built in.
 	rows, err := s.db.QueryContext(ctx, `SELECT raw_json FROM audit_events ORDER BY id ASC`)
 	if err != nil {
-		return ChainStatus{}, fmt.Errorf("query events for verify: %w", err)
+		return nil, fmt.Errorf("query events for verify: %w", err)
 	}
 	defer rows.Close()
 
@@ -1268,19 +1333,18 @@ func (s *Store) VerifyIntegrity(ctx context.Context) (ChainStatus, error) {
 	for rows.Next() {
 		var rawJSON string
 		if err := rows.Scan(&rawJSON); err != nil {
-			return ChainStatus{}, fmt.Errorf("scan event: %w", err)
+			return nil, fmt.Errorf("scan event: %w", err)
 		}
 		var event Event
 		if err := json.Unmarshal([]byte(rawJSON), &event); err != nil {
-			return ChainStatus{}, fmt.Errorf("unmarshal event: %w", err)
+			return nil, fmt.Errorf("unmarshal event: %w", err)
 		}
 		events = append(events, event)
 	}
 	if err := rows.Err(); err != nil {
-		return ChainStatus{}, err
+		return nil, err
 	}
-
-	return VerifyChainStatus(events), nil
+	return events, nil
 }
 
 // GetLastHash returns the hash of the most recent event.
