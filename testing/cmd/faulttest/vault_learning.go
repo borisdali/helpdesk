@@ -634,6 +634,9 @@ func parseLearningArgs(args []string) (*learningCLI, error) {
 // hypothesisOpts starts the model for --hypothesize from the shared --judge-* flags, which fall
 // back to HELPDESK_MODEL_VENDOR, HELPDESK_MODEL_NAME and HELPDESK_API_KEY.
 func hypothesisOpts(cfg *HarnessConfig) (learningOpts, error) {
+	if blankOr(cfg.JudgeVendor, os.Getenv("HELPDESK_MODEL_VENDOR")) == "" {
+		return learningOpts{}, fmt.Errorf("--hypothesize needs a model and none is set: give --judge-vendor (anthropic or google), --judge-model and --judge-api-key, or set HELPDESK_MODEL_VENDOR, HELPDESK_MODEL_NAME and HELPDESK_API_KEY")
+	}
 	completer, err := newJudgeCompleter(context.Background(), cfg)
 	if err != nil {
 		return learningOpts{}, fmt.Errorf("could not start the model for --hypothesize: %w\n  Set HELPDESK_MODEL_VENDOR / HELPDESK_MODEL_NAME / HELPDESK_API_KEY or use --judge-* flags", err)

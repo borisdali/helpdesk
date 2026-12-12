@@ -94,8 +94,31 @@ func TestParseLearningArgs_Refusals(t *testing.T) {
 	}
 }
 
-// With no model configured, --hypothesize says what to set instead of failing obscurely.
-func TestHypothesisOpts_SaysWhatToSetWhenThereIsNoModel(t *testing.T) {
+// With no model configured at all, --hypothesize says so and names what to set, instead of
+// "unknown model vendor: " with the vendor blank (what it said on the first real run).
+func TestHypothesisOpts_SaysWhenNoModelIsSet(t *testing.T) {
+	t.Setenv("HELPDESK_MODEL_VENDOR", "")
+	t.Setenv("HELPDESK_MODEL_NAME", "")
+	t.Setenv("HELPDESK_API_KEY", "")
+	noGatewayEnv(t)
+	c, err := parsePostmortemArgs([]string{"plr_a", "--gateway", "http://g", "--hypothesize"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = hypothesisOpts(c.cfg)
+	if err == nil || !strings.Contains(err.Error(), "needs a model and none is set") || !strings.Contains(err.Error(), "--judge-vendor") ||
+		strings.Contains(err.Error(), "unknown model vendor") {
+		t.Errorf("err = %v", err)
+	}
+	// The environment is enough, so a vendor from it is not called missing.
+	t.Setenv("HELPDESK_MODEL_VENDOR", "no-such-vendor")
+	if _, err := hypothesisOpts(c.cfg); err == nil || strings.Contains(err.Error(), "needs a model and none is set") {
+		t.Errorf("a vendor from the environment was called missing: %v", err)
+	}
+}
+
+// A vendor the model package does not know is its own error.
+func TestHypothesisOpts_SaysWhatToSetWhenTheVendorIsUnknown(t *testing.T) {
 	t.Setenv("HELPDESK_MODEL_VENDOR", "")
 	t.Setenv("HELPDESK_MODEL_NAME", "")
 	t.Setenv("HELPDESK_API_KEY", "")
