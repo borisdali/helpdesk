@@ -245,7 +245,7 @@ func postmortemHead(in postmortemInput) string {
 				case hy.IsPrimary:
 					rows = append(rows, fmt.Sprintf("Root cause (confidence %.0f%%): %s", hy.Confidence*100, pmClip(hy.Text, 240)))
 					if hy.Evidence != "" {
-						rows = append(rows, "  Evidence quoted: "+pmClip(hy.Evidence, 200))
+						rows = append(rows, "Evidence quoted: "+pmClip(hy.Evidence, 200))
 					}
 				default:
 					reason := ""
@@ -350,10 +350,13 @@ func pmObjectives(ds []narrativeRecoveryDecision) string {
 		}
 	}
 	if lines := rdPlanVsActual(ds); len(lines) > 0 {
-		b.WriteString("- Plan against what happened:\n")
+		// Kept as the vault prints it, in a block: its columns and its wrapped note are laid out
+		// for a fixed-width reader, and trimming each line took that layout away.
+		b.WriteString("- Plan against what happened:\n\n```\n")
 		for _, l := range lines {
-			b.WriteString("    " + strings.TrimSpace(l) + "\n")
+			b.WriteString(strings.TrimRight(l, "\n") + "\n")
 		}
+		b.WriteString("```\n\n")
 	}
 	breaches := recoveryBreaches(ds)
 	if len(breaches) == 0 {

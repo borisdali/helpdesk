@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"helpdesk/internal/audit"
-	"helpdesk/testing/faultlib"
 )
 
 // postmortemOpts is what a postmortem may add to the recorded report.
@@ -166,48 +165,62 @@ func filePostmortemNotes(cfg *HarnessConfig, in postmortemInput, breaches []reco
 	return ids, nil
 }
 
-func vaultPostmortem(args []string) {
+// postmortemCLI is what `vault postmortem`'s arguments say.
+type postmortemCLI struct {
+	cfg         *HarnessConfig
+	runID       string
+	save        string
+	fileNotes   bool
+	hypothesize bool
+}
+
+const postmortemUsage = `Usage: faulttest vault postmortem <run-id> [--save file.md] [--file-notes --operator <you>] [--hypothesize]
+  <run-id>  the incident's entry run (plr_...), as ` + "`vault incidents`" + ` lists it`
+
+// parsePostmortemArgs reads the arguments of `vault postmortem`, returning an error for a bad
+// one instead of exiting so that a test can run it. The model for --hypothesize is chosen with
+// the shared --judge-model, --judge-vendor and --judge-api-key that loadConfig defines.
+func parsePostmortemArgs(args []string) (*postmortemCLI, error) {
 	fs := flag.NewFlagSet("vault postmortem", flag.ExitOnError)
-	save := fs.String("save", "", "Also write the report, as markdown, to this file")
-	fileNotes := fs.Bool("file-notes", false, "File the proposed follow-ups as proposed site notes under --operator (a dba_lead confirms them later)")
-	hypothesizeFlag := fs.Bool("hypothesize", false, "Add a model's labelled hypothesis about what changed (the recorded sections are always shown)")
-	judgeModel := fs.String("judge-model", "", "Model name for --hypothesize (default: HELPDESK_MODEL_NAME)")
-	judgeVendor := fs.String("judge-vendor", "", "Model vendor for --hypothesize: anthropic or google (default: HELPDESK_MODEL_VENDOR)")
-	judgeAPIKey := fs.String("judge-api-key", os.Getenv("HELPDESK_API_KEY"), "API key for --hypothesize")
-	cfg := loadConfig(fs, args)
-	if cfg.GatewayURL == "" {
-		fmt.Fprintln(os.Stderr, "Error: --gateway URL is required for vault postmortem")
-		os.Exit(1)
+	c := &postmortemCLI{}
+	fs.StringVar(&c.save, "save", "", "Also write the report, as markdown, to this file")
+	fs.BoolVar(&c.fileNotes, "file-notes", false, "File the proposed follow-ups as proposed site notes under --operator (a dba_lead confirms them later)")
+	fs.BoolVar(&c.hypothesize, "hypothesize", false, "Add a model's labelled hypothesis about what changed (the recorded sections are always shown). The model is chosen with the shared --judge-model, --judge-vendor and --judge-api-key")
+	c.cfg = loadConfig(fs, args)
+	if c.cfg.GatewayURL == "" {
+		return nil, fmt.Errorf("--gateway URL is required for vault postmortem")
 	}
 	if len(fs.Args()) != 1 || !strings.HasPrefix(fs.Args()[0], "plr_") {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault postmortem <run-id> [--save file.md] [--file-notes --operator <you>] [--hypothesize]")
-		fmt.Fprintln(os.Stderr, "  <run-id>  the incident's entry run (plr_...), as `vault incidents` lists it")
+		return nil, fmt.Errorf("%s", postmortemUsage)
+	}
+	c.runID = fs.Args()[0]
+	return c, nil
+}
+
+func vaultPostmortem(args []string) {
+	c, err := parsePostmortemArgs(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	var opts postmortemOpts
-	opts.FileNotes = *fileNotes
-	if *hypothesizeFlag {
-		completer, cerr := newJudgeCompleter(context.Background(), &HarnessConfig{HarnessConfig: faultlib.HarnessConfig{
-			JudgeVendor: *judgeVendor, JudgeModel: *judgeModel, JudgeAPIKey: *judgeAPIKey,
-		}})
-		if cerr != nil {
-			fmt.Fprintf(os.Stderr, "Error: could not start the model for --hypothesize: %v\n", cerr)
-			fmt.Fprintln(os.Stderr, "  Set HELPDESK_MODEL_VENDOR / HELPDESK_MODEL_NAME / HELPDESK_API_KEY or use --judge-* flags.")
+	opts := postmortemOpts{FileNotes: c.fileNotes}
+	if c.hypothesize {
+		if opts.learningOpts, err = hypothesisOpts(c.cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
-		opts.learningOpts = learningOpts{Completer: completer, Model: blankOr(*judgeModel, os.Getenv("HELPDESK_MODEL_NAME"))}
 	}
-	report, err := postmortemWith(os.Stdout, cfg, fs.Args()[0], opts)
+	report, err := postmortemWith(os.Stdout, c.cfg, c.runID, opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 	fmt.Print(report)
-	if *save != "" {
-		if werr := os.WriteFile(*save, []byte(report), 0o644); werr != nil {
+	if c.save != "" {
+		if werr := os.WriteFile(c.save, []byte(report), 0o644); werr != nil {
 			fmt.Fprintf(os.Stderr, "Error: the report was printed but not saved: %v\n", werr)
 			os.Exit(1)
 		}
-		fmt.Fprintf(os.Stderr, "Saved to %s\n", *save)
+		fmt.Fprintf(os.Stderr, "Saved to %s\n", c.save)
 	}
 }

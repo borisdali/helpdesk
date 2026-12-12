@@ -19,6 +19,7 @@ import (
 	"slices"
 
 	"helpdesk/internal/audit"
+	"helpdesk/internal/availability"
 )
 
 // The kinds of breach.
@@ -116,11 +117,14 @@ func recoveryBreaches(ds []narrativeRecoveryDecision) []recoveryBreach {
 	// The restore against what the plan assumed. Only for a restore that ended resolved (a
 	// failed hop's duration is the time to give up) and only when the plan's figure came from
 	// history or drills: a figure taken from the declared rto is that same limit, and the
-	// check above already set the right duration against it.
+	// check above already set the right duration against it. A record names that basis
+	// "declared_rto", and an older one leaves it empty; both mean the plan assumed nothing of
+	// its own. (Found on the first real incident: the plan breach was reported with "(from the
+	// declared rto)" beside it, the rto restated as a plan.)
 	if hasRestore {
 		planned, basis := st.plannedDuration()
 		o := ds[st.outcomeIdx].Decision
-		if planned != nil && basis != "" && o.DurationSeconds != nil && o.Decision == "resolved" && *o.DurationSeconds > *planned {
+		if planned != nil && basis != "" && basis != availability.DurationFromRTO && o.DurationSeconds != nil && o.Decision == "resolved" && *o.DurationSeconds > *planned {
 			out = append(out, recoveryBreach{
 				Kind: breachPlan, ActualSeconds: *o.DurationSeconds, LimitSeconds: *planned, Basis: basis, Path: path,
 			})

@@ -65,6 +65,10 @@ func TestRecoveryBreaches(t *testing.T) {
 			withIncident(restoreDecisions(at, 1800, "history_p90", 1500, "resolved"), 99999, nil), nil},
 		{"a plan taken from the declared rto is checked as the rto, not twice",
 			withIncident(restoreDecisions(at, 1800, "", 2400, "resolved"), 3000, rto), nil},
+		// The value a real record carries (seen on the first real incident), as opposed to the empty
+		// one of older records: both mean the plan assumed nothing of its own.
+		{"a plan whose basis is declared_rto is the rto restated, not a prediction",
+			withIncident(restoreDecisions(at, 1800, "declared_rto", 2400, "resolved"), 3000, rto), nil},
 		{"a restore that did not end resolved has no restore time to set against its plan",
 			withIncident(restoreDecisions(at, 1800, "history_p90", 5000, "escalated"), 3000, rto), nil},
 		{"a failed recovery that ran past the rto is still a breach of it",

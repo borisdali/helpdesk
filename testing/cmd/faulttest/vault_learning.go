@@ -584,58 +584,84 @@ func learningDiscover(gatewayURL, apiKey, origin string, limit int) (string, err
 	return formatLearningDatabases(discoverRestoreDatabases(l), origin, l.Truncated, limit), nil
 }
 
-func vaultLearning(args []string) {
+// learningCLI is what `vault learning`'s arguments say.
+type learningCLI struct {
+	cfg         *HarnessConfig
+	origin      string
+	limit       int
+	series      string
+	database    string
+	hypothesize bool
+}
+
+const learningUsage = `Usage: faulttest vault learning [<database> | --series <series-id>] [--origin real|faulttest|all] [--limit N] [--hypothesize]
+  <database>  a db_servers key: its recovery-estimate and recurrence loops
+  --series    a playbook series: its playbook loop
+  neither     the databases that have a restore on record`
+
+// parseLearningArgs reads the arguments of `vault learning`. It returns an error for a bad one
+// instead of exiting, so a test can run it: this is the code that registers flags beside the
+// shared ones loadConfig defines (--judge-model among them), and a flag registered twice is a
+// panic at start-up that no test of the report functions beneath it would see.
+func parseLearningArgs(args []string) (*learningCLI, error) {
 	fs := flag.NewFlagSet("vault learning", flag.ExitOnError)
-	origin := fs.String("origin", "real", "Which incidents to read: real, faulttest or all")
-	limit := fs.Int("limit", learningMaxLimit, "How many of the most recent incidents to look through (1 to 200)")
-	series := fs.String("series", "", "A playbook series id (pbs_...): whether it is better in its latest version than in an earlier one")
-	hypothesizeFlag := fs.Bool("hypothesize", false, "Beside a number that moved, add a model's labelled hypothesis about it (the recorded changes are always shown)")
-	judgeModel := fs.String("judge-model", "", "Model name for --hypothesize (default: HELPDESK_MODEL_NAME)")
-	judgeVendor := fs.String("judge-vendor", "", "Model vendor for --hypothesize: anthropic or google (default: HELPDESK_MODEL_VENDOR)")
-	judgeAPIKey := fs.String("judge-api-key", os.Getenv("HELPDESK_API_KEY"), "API key for --hypothesize")
-	cfg := loadConfig(fs, args)
-	if cfg.GatewayURL == "" {
-		fmt.Fprintln(os.Stderr, "Error: --gateway URL is required for vault learning")
-		os.Exit(1)
+	c := &learningCLI{}
+	fs.StringVar(&c.origin, "origin", "real", "Which incidents to read: real, faulttest or all")
+	fs.IntVar(&c.limit, "limit", learningMaxLimit, "How many of the most recent incidents to look through (1 to 200)")
+	fs.StringVar(&c.series, "series", "", "A playbook series id (pbs_...): whether it is better in its latest version than in an earlier one")
+	fs.BoolVar(&c.hypothesize, "hypothesize", false, "Beside a number that moved, add a model's labelled hypothesis about it (the recorded changes are always shown). The model is chosen with the shared --judge-model, --judge-vendor and --judge-api-key")
+	c.cfg = loadConfig(fs, args)
+	if c.cfg.GatewayURL == "" {
+		return nil, fmt.Errorf("--gateway URL is required for vault learning")
 	}
-	if len(fs.Args()) > 1 || (*series != "" && len(fs.Args()) > 0) {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault learning [<database> | --series <series-id>] [--origin real|faulttest|all] [--limit N]")
-		fmt.Fprintln(os.Stderr, "  <database>  a db_servers key: its recovery-estimate and recurrence loops")
-		fmt.Fprintln(os.Stderr, "  --series    a playbook series: its playbook loop")
-		fmt.Fprintln(os.Stderr, "  neither     the databases that have a restore on record")
-		os.Exit(1)
+	if len(fs.Args()) > 1 || (c.series != "" && len(fs.Args()) > 0) {
+		return nil, fmt.Errorf("%s", learningUsage)
 	}
-	switch *origin {
+	if len(fs.Args()) == 1 {
+		c.database = fs.Args()[0]
+	}
+	switch c.origin {
 	case "real", "faulttest", "all":
 	default:
-		fmt.Fprintf(os.Stderr, "Error: --origin must be real, faulttest or all, not %q\n", *origin)
-		os.Exit(1)
+		return nil, fmt.Errorf("--origin must be real, faulttest or all, not %q", c.origin)
 	}
-	if *limit < 1 || *limit > learningMaxLimit {
-		fmt.Fprintf(os.Stderr, "Error: --limit must be from 1 to %d (the incident list does not return more in a page)\n", learningMaxLimit)
+	if c.limit < 1 || c.limit > learningMaxLimit {
+		return nil, fmt.Errorf("--limit must be from 1 to %d (the incident list does not return more in a page)", learningMaxLimit)
+	}
+	return c, nil
+}
+
+// hypothesisOpts starts the model for --hypothesize from the shared --judge-* flags, which fall
+// back to HELPDESK_MODEL_VENDOR, HELPDESK_MODEL_NAME and HELPDESK_API_KEY.
+func hypothesisOpts(cfg *HarnessConfig) (learningOpts, error) {
+	completer, err := newJudgeCompleter(context.Background(), cfg)
+	if err != nil {
+		return learningOpts{}, fmt.Errorf("could not start the model for --hypothesize: %w\n  Set HELPDESK_MODEL_VENDOR / HELPDESK_MODEL_NAME / HELPDESK_API_KEY or use --judge-* flags", err)
+	}
+	return learningOpts{Completer: completer, Model: blankOr(cfg.JudgeModel, os.Getenv("HELPDESK_MODEL_NAME"))}, nil
+}
+
+func vaultLearning(args []string) {
+	c, err := parseLearningArgs(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 	var opts learningOpts
-	if *hypothesizeFlag {
-		completer, cerr := newJudgeCompleter(context.Background(), &HarnessConfig{HarnessConfig: faultlib.HarnessConfig{
-			JudgeVendor: *judgeVendor, JudgeModel: *judgeModel, JudgeAPIKey: *judgeAPIKey,
-		}})
-		if cerr != nil {
-			fmt.Fprintf(os.Stderr, "Error: could not start the model for --hypothesize: %v\n", cerr)
-			fmt.Fprintln(os.Stderr, "  Set HELPDESK_MODEL_VENDOR / HELPDESK_MODEL_NAME / HELPDESK_API_KEY or use --judge-* flags.")
+	if c.hypothesize {
+		if opts, err = hypothesisOpts(c.cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
-		opts = learningOpts{Completer: completer, Model: blankOr(*judgeModel, os.Getenv("HELPDESK_MODEL_NAME"))}
 	}
 	var out string
-	var err error
 	switch {
-	case *series != "":
-		out, err = learningPlaybookWith(cfg.GatewayURL, cfg.GatewayAPIKey, *series, opts)
-	case len(fs.Args()) == 1:
-		out, err = learningReportWith(cfg.GatewayURL, cfg.GatewayAPIKey, fs.Args()[0], *origin, *limit, opts)
+	case c.series != "":
+		out, err = learningPlaybookWith(c.cfg.GatewayURL, c.cfg.GatewayAPIKey, c.series, opts)
+	case c.database != "":
+		out, err = learningReportWith(c.cfg.GatewayURL, c.cfg.GatewayAPIKey, c.database, c.origin, c.limit, opts)
 	default:
-		out, err = learningDiscover(cfg.GatewayURL, cfg.GatewayAPIKey, *origin, *limit)
+		out, err = learningDiscover(c.cfg.GatewayURL, c.cfg.GatewayAPIKey, c.origin, c.limit)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
