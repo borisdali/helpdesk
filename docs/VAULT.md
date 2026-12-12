@@ -965,8 +965,8 @@ The report is built from the incident's narrative, its recovery decisions and th
 | **Objectives** | The rto, rpo and availability budget in force, with where each came from, set against what the recovery took and any breach (below) |
 | **What changed since the class was last seen** | The versions stored and the site notes confirmed, retired or redacted **between the previous occurrence of the class and this one**, as in [`vault learning`](#what-changed-and-the-optional-hypothesis), with the same list of what is not on record |
 | **The same class before** | How often the class was seen and how this one compared. With fewer than three occurrences it says so and draws nothing |
-| **Hypothesis** | Only with `--hypothesize`, labelled, capped and validated exactly as in `vault learning` |
-| **Follow-ups proposed** | A proposed site note for each recorded breach, **shown and not filed** |
+| **Hypothesis** | Only with `--hypothesize`, labelled, capped and validated exactly as in `vault learning`, **and only when there is something to explain**: a change is on record since the class was last seen, or the recurrence loop says the class got faster or slower. Otherwise the section says no hypothesis was asked for, because a model asked about a number that did not move explains noise (on the first real run it accounted for a 6-second difference in a class the loop calls "same", with causes that were only the entries of the "not on record" list) |
+| **Follow-ups proposed** | A proposed site note for each recorded breach, **shown and not filed** until `--file-notes`; once filed, each says which note it is and the section says so |
 | **For a person to write** | Impact on the business, contributing factors, what went well, what to change and who owns it. Left blank, because nothing records them |
 
 **Names are shown as recorded and the wording is blameless**   

@@ -433,14 +433,29 @@ func postmortemTail(in postmortemInput, breaches []recoveryBreach) string {
 		if rec != nil {
 			target, run = rec.TargetKey, blankOr(rec.EntryRunID, run)
 		}
+		filed := 0
+		var ids []string
 		for _, br := range breaches {
 			fmt.Fprintf(&b, "- %s\n", breachNoteText(br, target, run))
 			if id := in.Filed[br.Key()]; id != "" {
 				fmt.Fprintf(&b, "  Already filed as %s.\n", id)
+				filed++
+				ids = append(ids, id)
 			}
 		}
-		b.WriteString("\nNothing above is filed. To file them as proposed site notes under your name, for a person with the dba_lead role to confirm:\n")
-		fmt.Fprintf(&b, "  faulttest vault postmortem %s --file-notes --operator <you>\n", run)
+		switch {
+		case filed == len(breaches):
+			// Said on the first real run, where the notes were filed and the report still read
+			// "Nothing above is filed".
+			b.WriteString("\nAll of the above are filed as proposed site notes. They change nothing until a person with the dba_lead role confirms them:\n")
+			fmt.Fprintf(&b, "  faulttest vault note confirm %s --operator <a dba_lead>\n", ids[0])
+		case filed > 0:
+			fmt.Fprintf(&b, "\n%d of the %d above are filed. To file the rest as proposed site notes under your name, for a person with the dba_lead role to confirm:\n", filed, len(breaches))
+			fmt.Fprintf(&b, "  faulttest vault postmortem %s --file-notes --operator <you>\n", run)
+		default:
+			b.WriteString("\nNothing above is filed. To file them as proposed site notes under your name, for a person with the dba_lead role to confirm:\n")
+			fmt.Fprintf(&b, "  faulttest vault postmortem %s --file-notes --operator <you>\n", run)
+		}
 		b.WriteString("A note is advice the agent weighs. A path that must never be taken belongs in policy, where a model's memory is not what holds it.\n")
 	}
 	b.WriteString("\n## For a person to write\n\n")
