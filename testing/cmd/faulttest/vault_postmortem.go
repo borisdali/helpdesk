@@ -433,6 +433,9 @@ func postmortemTail(in postmortemInput, breaches []recoveryBreach) string {
 		if rec != nil {
 			target, run = rec.TargetKey, blankOr(rec.EntryRunID, run)
 		}
+		if series := noteSeries(in.N); series != "" {
+			fmt.Fprintf(&b, "These are filed under %s, the series that carried out the recovery: a note is built into a version of the series it is on.\n\n", series)
+		}
 		filed := 0
 		var ids []string
 		for _, br := range breaches {

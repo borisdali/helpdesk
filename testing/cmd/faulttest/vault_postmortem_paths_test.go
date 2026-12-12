@@ -61,6 +61,32 @@ func TestPostmortem_EscalationHopsAreShownAndCitable(t *testing.T) {
 	}
 }
 
+// A follow-up note goes on the series that carried out the recovery, because a note is built into a
+// version of the series it is on and a rule about the restore in diagnosis guidance cannot affect it.
+func TestNoteSeries(t *testing.T) {
+	n := restoreNarrative(time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC))
+	if got := noteSeries(n); got != "pbs_restore" {
+		t.Errorf("with a remediation hop = %q, want the remediation series pbs_restore, not the incident's pbs_x", got)
+	}
+	n.Remediation = nil
+	if got := noteSeries(n); got != "pbs_x" {
+		t.Errorf("with no remediation hop = %q, want the incident's own series", got)
+	}
+	n.IncidentRecord = nil
+	if got := noteSeries(n); got != "" {
+		t.Errorf("with neither = %q, want none", got)
+	}
+}
+
+// The report says which series the notes go on, so nobody finds them on the triage playbook.
+func TestPostmortemTail_NamesTheSeriesTheNotesAreFiledUnder(t *testing.T) {
+	n := restoreNarrative(time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC))
+	tail := postmortemTail(postmortemInput{N: n}, recoveryBreaches(n.RecoveryDecisions))
+	if !strings.Contains(tail, "These are filed under pbs_restore, the series that carried out the recovery") {
+		t.Errorf("tail:\n%s", tail)
+	}
+}
+
 func TestPmClip(t *testing.T) {
 	if got := pmClip("  a \n b\tc ", 20); got != "a b c" {
 		t.Errorf("clip collapses whitespace, got %q", got)
@@ -85,7 +111,7 @@ func TestFilePostmortemNotes_RefusesWhatItCannotPlace(t *testing.T) {
 		t.Errorf("no incident record: err = %v", err)
 	}
 	n = restoreNarrative(time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC))
-	n.IncidentRecord.SeriesID = ""
+	n.IncidentRecord.SeriesID, n.Remediation = "", nil // neither the incident nor a remediation hop names a series
 	if _, err := filePostmortemNotes(cfg, postmortemInput{N: n}, breaches, "prod", "plr_b3"); err == nil || !strings.Contains(err.Error(), "no playbook series") {
 		t.Errorf("no series: err = %v", err)
 	}

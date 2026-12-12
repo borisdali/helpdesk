@@ -282,8 +282,10 @@ func TestPostmortemWith_FileNotesFilesOnceUnderTheOperatorsNameAndIsIdempotent(t
 		}
 	}
 	for _, n := range g.notes {
-		if n.Source != audit.NotePostmortem || n.RunID != "plr_b3" || n.SeriesID != "pbs_x" || n.Status != audit.NoteProposed {
-			t.Errorf("note = %+v, want a proposed postmortem note on plr_b3 under pbs_x", n)
+		// Under the series whose run carried out the recovery (pbs_restore), not the incident's own
+		// series (pbs_x, the triage run's): the first real run filed them on the triage series.
+		if n.Source != audit.NotePostmortem || n.RunID != "plr_b3" || n.SeriesID != "pbs_restore" || n.Status != audit.NoteProposed {
+			t.Errorf("note = %+v, want a proposed postmortem note on plr_b3 under pbs_restore", n)
 		}
 	}
 	if !strings.Contains(progress.String(), "Filed 3 proposed note(s)") || !strings.Contains(out, "Already filed as note_") {

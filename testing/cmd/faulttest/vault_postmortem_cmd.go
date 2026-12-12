@@ -57,6 +57,23 @@ func gatherPostmortem(gatewayURL, apiKey, runID string) (postmortemInput, error)
 	return in, nil
 }
 
+// noteSeries is the playbook series a follow-up note is filed under: the one whose run carried out
+// the recovery, since the breach is about what that run did and a note is baked into a version of
+// the series it is on. It is not the incident's own series, which is the triage run's: a rule
+// about the restore filed there would sit in diagnosis guidance, where it cannot affect the
+// restore (VAULT.md: "a rule about what a fix should not do belongs on the remediation series,
+// not the triage one"). Found on the first real run, where both notes landed on
+// pbs_pgbackrest_pitr_triage. An incident with no remediation hop falls back to its own series.
+func noteSeries(n *incidentNarrative) string {
+	if n.Remediation != nil && n.Remediation.Playbook != "" {
+		return n.Remediation.Playbook
+	}
+	if n.IncidentRecord != nil {
+		return n.IncidentRecord.SeriesID
+	}
+	return ""
+}
+
 // nothingToExplain is why a model is not asked for a hypothesis, or empty when it should be. A
 // hypothesis answers "why did this move": it is asked for when something is recorded as changed
 // since the class was last seen, or when the recurrence loop says the class got faster or slower.
@@ -115,11 +132,12 @@ func postmortemWith(out io.Writer, cfg *HarnessConfig, runID string, opts postmo
 
 	// What is already filed, whether or not this call files more.
 	var filedNow []string
-	if rec != nil && rec.SeriesID != "" && len(breaches) > 0 {
-		notes, nerr := seriesNotes(cfg, rec.SeriesID)
+	series := noteSeries(in.N)
+	if series != "" && len(breaches) > 0 {
+		notes, nerr := seriesNotes(cfg, series)
 		switch {
 		case nerr != nil && opts.FileNotes:
-			return "", fmt.Errorf("reading the notes of %s before filing (nothing was filed, so as not to file one twice): %w", rec.SeriesID, nerr)
+			return "", fmt.Errorf("reading the notes of %s before filing (nothing was filed, so as not to file one twice): %w", series, nerr)
 		case nerr == nil:
 			in.Filed = matchFiled(breaches, target, entry, notes)
 		}
@@ -131,8 +149,8 @@ func postmortemWith(out io.Writer, cfg *HarnessConfig, runID string, opts postmo
 			return "", ferr
 		}
 		// Show the notes as filed in the report itself.
-		if rec != nil && rec.SeriesID != "" {
-			if notes, nerr := seriesNotes(cfg, rec.SeriesID); nerr == nil {
+		if series != "" {
+			if notes, nerr := seriesNotes(cfg, series); nerr == nil {
 				in.Filed = matchFiled(breaches, target, entry, notes)
 			}
 		}
@@ -164,11 +182,11 @@ func filePostmortemNotes(cfg *HarnessConfig, in postmortemInput, breaches []reco
 	if err := requireOperator(cfg, "filing a follow-up"); err != nil {
 		return nil, err
 	}
-	rec := in.N.IncidentRecord
+	series := noteSeries(in.N)
 	switch {
-	case rec == nil:
+	case in.N.IncidentRecord == nil:
 		return nil, fmt.Errorf("incident %s has no incident record, so there is no series to file a note under", in.N.IncidentID)
-	case rec.SeriesID == "":
+	case series == "":
 		return nil, fmt.Errorf("incident %s used no playbook series, so there is none to file a note under", in.N.IncidentID)
 	case len(breaches) == 0:
 		return nil, nil
@@ -180,7 +198,7 @@ func filePostmortemNotes(cfg *HarnessConfig, in postmortemInput, breaches []reco
 		}
 		var n noteCreated
 		err := noteAPI(cfg, http.MethodPost, "/api/v1/fleet/site-notes", map[string]string{
-			"series_id": rec.SeriesID, "text": breachNoteText(br, target, entry), "source": audit.NotePostmortem, "run_id": entry,
+			"series_id": series, "text": breachNoteText(br, target, entry), "source": audit.NotePostmortem, "run_id": entry,
 		}, &n)
 		if err != nil {
 			return ids, fmt.Errorf("filing the %s follow-up (%d filed before it): %w", br.Key(), len(ids), err)
