@@ -113,6 +113,8 @@ essential for querying and correlating events.
 | `rsn_` | `agent_reasoning` | Agent — LLM deliberation text captured automatically when audit is enabled and the model emits text alongside a tool call |
 | `dv_` | `delegation_verification` | Orchestrator — records what a sub-agent actually executed vs. what it claimed; used to detect LLM fabrication |
 | `rdc_` | `recovery_decision` | Sysadmin agent (plan, execution) and gateway (gate) — one stage of a recovery decision; see [§4.6](#46-recovery_decision-fields) |
+| `ckp_` | `chain_checkpoint` | auditd — an administrator acknowledged forks in the chain; see [§10.5](#105-acknowledging-a-fork) |
+| `pmc_` | `postmortem_closure` | auditd — a named person closed an incident's postmortem follow-up with a decision (a policy or objective changed instead or accepted and why). Its payload is covered by the event hash; see [VAULT.md](VAULT.md#vault-postmortem) |
 
 ### 2.2 trace_id prefix → request origin
 
@@ -415,6 +417,8 @@ Base URL: `http://localhost:1199` (default). All paths are under `/v1/`.
 | `GET` | `/v1/events/{eventID}` | Retrieve a single event by ID |
 | `GET` | `/v1/verify` | Verify hash chain integrity: the state, every problem found and which forks are acknowledged |
 | `POST` | `/v1/verify/acknowledge` | Accept the forks in the chain that nobody has accepted, with a reason (`admin` role; [§10.5](#105-acknowledging-a-fork)) |
+| `POST` | `/v1/postmortem/closures` | Record a closure of an incident's postmortem follow-up (`run_id`, `kind` `policy` or `accepted`, `reason`, optional `owner` and `ref`). Any named, authenticated person; made in the caller's name, never one given in the body; the run must be an incident's entry run |
+| `GET` | `/v1/postmortem/closures` | The closures on record, oldest first, optionally `?run_id=`. A later closure supersedes an earlier one; the earlier stays |
 
 ### 6.2 Journey summaries
 

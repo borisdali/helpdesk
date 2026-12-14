@@ -288,7 +288,7 @@ func TestPostmortemWith_FileNotesFilesOnceUnderTheOperatorsNameAndIsIdempotent(t
 			t.Errorf("note = %+v, want a proposed postmortem note on plr_b3 under pbs_restore", n)
 		}
 	}
-	if !strings.Contains(progress.String(), "Filed 3 proposed note(s)") || !strings.Contains(out, "Already filed as note_") {
+	if !strings.Contains(progress.String(), "Filed 3 proposed follow-up note(s)") || !strings.Contains(out, "Already filed as note_") {
 		t.Errorf("progress = %q, report:\n%s", progress.String(), out)
 	}
 

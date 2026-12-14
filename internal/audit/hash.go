@@ -58,6 +58,11 @@ func ComputeEventHash(event *Event) string {
 		// accepted a fork in the chain as explained: editing who, why or which fork afterwards
 		// must break the chain. Omitted when nil, so no existing event's hash changes.
 		ChainCheckpoint *ChainCheckpoint `json:"chain_checkpoint,omitempty"`
+		// PostmortemClosure is covered because it is the record that a named person decided what
+		// came of a breach (a policy change, or that nothing would be done and why): editing who,
+		// why or which incident afterwards must break the chain. Omitted when nil, so no existing
+		// event's hash changes.
+		PostmortemClosure *PostmortemClosure `json:"postmortem_closure,omitempty"`
 	}{
 		EventID:     event.EventID,
 		Timestamp:   event.Timestamp.Format("2006-01-02T15:04:05.999999999Z07:00"),
@@ -79,6 +84,7 @@ func ComputeEventHash(event *Event) string {
 		PlaybookActivation: event.PlaybookActivation,
 		SiteNoteChange:     event.SiteNoteChange,
 		ChainCheckpoint:    event.ChainCheckpoint,
+		PostmortemClosure:  event.PostmortemClosure,
 	}
 
 	data, err := json.Marshal(hashInput)

@@ -127,7 +127,7 @@ func playbookChanges(l playbookLoop, src changeSources) changeSet {
 			continue
 		}
 		for _, n := range notes {
-			line := fmt.Sprintf("%s was built with site note %s: %q", cur.Version, n.NoteID, n.Text)
+			line := fmt.Sprintf("%s was built with site note %s (%s): %q", cur.Version, n.NoteID, noteProvenance(n), n.Text)
 			if n.Status != audit.NoteConfirmed {
 				line += " (now " + n.Status + ")"
 			}
@@ -185,13 +185,31 @@ func recurrenceChanges(g recurrenceGroup, src changeSources) changeSet {
 						text = "[text removed]"
 					}
 					cs.Items = append(cs.Items, changeItem{Ref: n.NoteID, At: ev.at,
-						What: fmt.Sprintf("%s: site note %s %s: %q", s, n.NoteID, ev.verb, text)})
+						What: fmt.Sprintf("%s: site note %s %s (%s): %q", s, n.NoteID, ev.verb, noteProvenance(n), text)})
 				}
 			}
 		}
 	}
 	sortChanges(cs.Items)
 	return cs
+}
+
+// noteProvenance says where a note came from, so that a lesson from a postmortem shows up as one
+// when the next postmortem of the class lists what changed: the loop closing is visible.
+func noteProvenance(n audit.SiteNote) string {
+	run := ""
+	if n.RunID != "" {
+		run = ", run " + n.RunID
+	}
+	switch n.Source {
+	case audit.NotePostmortem:
+		return "from the postmortem of run " + blankOr(n.RunID, "(not recorded)")
+	case audit.NoteGateFlag:
+		return "flagged at a gate" + run
+	case audit.NotePreRegistered:
+		return "written ahead of time"
+	}
+	return "source " + blankOr(n.Source, "not recorded")
 }
 
 func sortChanges(items []changeItem) {

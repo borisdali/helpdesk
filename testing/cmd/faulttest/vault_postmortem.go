@@ -33,6 +33,11 @@ type postmortemInput struct {
 	GroupErr string
 	// Filed maps a breach's Key to the note that already carries it.
 	Filed map[string]string
+	// Lessons are the notes people put on this run through the postmortem, in their own words.
+	Lessons []audit.SiteNote
+	// Closure is how a person closed the follow-up without a lesson (the latest, when there are
+	// several), or nil.
+	Closure *audit.ClosureRecord
 }
 
 // pmClip shortens text to n characters on one line.
@@ -461,9 +466,36 @@ func postmortemTail(in postmortemInput, breaches []recoveryBreach) string {
 		}
 		b.WriteString("A note is advice the agent weighs. A path that must never be taken belongs in policy, where a model's memory is not what holds it.\n")
 	}
+	if len(in.Lessons) > 0 {
+		b.WriteString("\nLessons people recorded from this incident, in their own words:\n\n")
+		for _, n := range in.Lessons {
+			text := n.Text
+			if n.Redacted() {
+				text = "[text removed]"
+			}
+			fmt.Fprintf(&b, "- %s (%s, by %s, on %s): %s\n", n.NoteID, n.Status, n.CreatedBy, n.SeriesID, pmClip(text, 400))
+		}
+	}
+	run := in.N.IncidentID
+	if rec != nil {
+		run = blankOr(rec.EntryRunID, run)
+	}
+	if c := in.Closure; c != nil {
+		fmt.Fprintf(&b, "\nClosed: %s by %s on %s: %s\n", c.Kind, c.ClosedBy, changeStamp(c.At), c.Reason)
+		if c.Ref != "" {
+			fmt.Fprintf(&b, "  ref: %s\n", c.Ref)
+		}
+		if c.Owner != "" {
+			fmt.Fprintf(&b, "  owner: %s\n", c.Owner)
+		}
+	} else if len(breaches) > 0 {
+		fmt.Fprintf(&b, "\nTo close it without a lesson, as a decision with a name and a reason:\n  faulttest vault postmortem close %s --kind policy|accepted --reason \"...\" --operator <you>\n", run)
+	}
 	b.WriteString("\n## For a person to write\n\n")
-	b.WriteString("Nothing here is recorded anywhere; it is yours to add.\n\n")
-	b.WriteString("- Impact on the business:\n- Contributing factors:\n- What went well:\n- What to change, and who owns it:\n")
+	b.WriteString("None of this is recorded anywhere until you file it. What you write below is the knowledge; the figures above are only the evidence.\n\n")
+	b.WriteString("- Impact on the business:\n- Contributing factors:\n- What went well:\n- What to change, and who owns it:\n\n")
+	fmt.Fprintf(&b, "To record what you now know, as a proposed note a dba_lead can confirm:\n  faulttest vault postmortem %s --lesson \"<what we now know>\" --operator <you>\n", run)
+	b.WriteString("(One thing a system should know, not a document. A lesson about the diagnosis belongs on the triage series: add --series.)\n")
 	return b.String()
 }
 

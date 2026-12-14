@@ -513,6 +513,14 @@ func (g *Gateway) RegisterRoutes(mux *http.ServeMux) {
 		g.proxyToAuditd(w, r, "/v1/fleet/site-notes/"+r.PathValue("noteID")+"/redact")
 	}))
 
+	// Postmortem closures: a named person's decision about what came of an incident's breach.
+	mux.HandleFunc("POST /api/v1/postmortem/closures", auth("POST /api/v1/postmortem/closures", func(w http.ResponseWriter, r *http.Request) {
+		g.proxyToAuditd(w, r, "/v1/postmortem/closures")
+	}))
+	mux.HandleFunc("GET /api/v1/postmortem/closures", auth("GET /api/v1/postmortem/closures", func(w http.ResponseWriter, r *http.Request) {
+		g.proxyToAuditd(w, r, "/v1/postmortem/closures")
+	}))
+
 	// Decision Hub — unified view and resolution across all decision types.
 	mux.HandleFunc("GET /api/v1/decisions", auth("GET /api/v1/decisions", g.handleGetDecisions))
 	mux.HandleFunc("GET /api/v1/decisions/{id}", auth("GET /api/v1/decisions/{id}", g.handleGetDecision))

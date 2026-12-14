@@ -646,6 +646,10 @@ problem found: verification does not stop at the first. A **fork** (two writers 
 hash valid) is told apart from a **broken link** (what an altered or removed event looks like). See
 [AUDIT.md §10](AUDIT.md#10-chain-verification).
 
+#### `POST /v1/postmortem/closures` and `GET /v1/postmortem/closures`
+
+A named person's decision about what came of an incident's breach when the answer is not a lesson in a site note: `{"run_id": "plr_...", "kind": "policy|accepted", "reason": "...", "owner": "...", "ref": "..."}` (a policy change needs a `ref`). Recorded as a `postmortem_closure` audit event in the verified caller's name; the run has to be an incident's entry run (otherwise `404`). The gateway proxies both as `/api/v1/postmortem/closures`. `GET` returns every closure, oldest first (`?run_id=` for one incident), always a list. See [VAULT.md](VAULT.md#vault-postmortem).
+
 #### `POST /v1/verify/acknowledge`
 
 `{"reason": "..."}`. Writes one `chain_checkpoint` event that accepts every fork not yet accepted, in the caller's

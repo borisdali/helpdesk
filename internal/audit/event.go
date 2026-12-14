@@ -509,6 +509,7 @@ type Event struct {
 	PlaybookActivation     *PlaybookActivation     `json:"playbook_activation,omitempty"`
 	SiteNoteChange         *SiteNoteChange         `json:"site_note_change,omitempty"`
 	ChainCheckpoint        *ChainCheckpoint        `json:"chain_checkpoint,omitempty"`
+	PostmortemClosure      *PostmortemClosure      `json:"postmortem_closure,omitempty"`
 }
 
 // MarshalJSON returns the JSON encoding of the event.

@@ -48,6 +48,12 @@ var DefaultAuditdPermissions = map[string]Permission{
 	// about itself, so it takes the admin role and the handler names the person.
 	"POST /v1/verify/acknowledge": {RequireRoles: []string{"admin"}, AdminBypass: true},
 
+	// Postmortem closures. Any authenticated, named person may record one and read them, like a
+	// site note: it records a decision and changes nothing the system does. Whether "accepted"
+	// should take a role is the decision-rights question, planned for v0.38.
+	"POST /v1/postmortem/closures": {AdminBypass: true},
+	"GET /v1/postmortem/closures":  {AdminBypass: true},
+
 	// ── Service-only writes: machine-to-machine paths ─────────────────────────
 	// These endpoints are called by agents and fleet-runner service accounts,
 	// not by human users. ServiceOnly rejects human callers even in enforcing mode.

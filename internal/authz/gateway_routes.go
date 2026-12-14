@@ -88,6 +88,10 @@ var DefaultGatewayPermissions = map[string]Permission{
 	"POST /api/v1/fleet/site-notes/{noteID}/retire":  {AdminBypass: true},
 	"POST /api/v1/fleet/site-notes/{noteID}/redact":  {AdminBypass: true},
 
+	// Postmortem closures (proxied to auditd, where the handler names the person).
+	"POST /api/v1/postmortem/closures": {AdminBypass: true},
+	"GET /api/v1/postmortem/closures":  {AdminBypass: true},
+
 	// Fleet playbooks: CRUD + run (any authenticated user; same as /fleet/plan)
 	"GET /api/v1/fleet/playbooks":                                 {AdminBypass: true},
 	"GET /api/v1/fleet/playbooks/{playbookID}":                    {AdminBypass: true},

@@ -296,6 +296,8 @@ func main() {
 	}
 	siteNoteSrv := &siteNoteServer{store: siteNoteStore, authorizer: authzr, auditStore: store, playbooks: playbookStore}
 
+	closureSrv := &closureServer{store: store, incidents: incidentStore}
+
 	mux := http.NewServeMux()
 
 	// Audit event endpoints
@@ -304,6 +306,10 @@ func main() {
 	mux.HandleFunc("GET /v1/events", auth("GET /v1/events", srv.handleQueryEvents))
 	mux.HandleFunc("GET /v1/verify", auth("GET /v1/verify", srv.handleVerifyChain))
 	mux.HandleFunc("POST /v1/verify/acknowledge", auth("POST /v1/verify/acknowledge", srv.handleAcknowledgeForks))
+
+	// Postmortem closures: a named person's decision about what came of an incident's breach.
+	mux.HandleFunc("POST /v1/postmortem/closures", auth("POST /v1/postmortem/closures", closureSrv.handleRecord))
+	mux.HandleFunc("GET /v1/postmortem/closures", auth("GET /v1/postmortem/closures", closureSrv.handleList))
 
 	// Approval endpoints
 	mux.HandleFunc("POST /v1/approvals", auth("POST /v1/approvals", approvalSrv.handleCreateApproval))
