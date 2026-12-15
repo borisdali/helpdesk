@@ -27,52 +27,6 @@ commands are in [VAULT.md](VAULT.md#vault-postmortem).
 
 ## 1. The loop
 
-```mermaid
-flowchart TD
-  subgraph OUTER["OUTER TRACK: accountability"]
-    O1["Objectives<br/>rto · rpo · budget"]
-    O2["A restore incident, recorded<br/>plan · gate · outcome · ledger"]
-    O3{"Breach?<br/>acknowledged at the gate ·<br/>incident time over the rto ·<br/>hop over its plan"}
-  end
-
-  subgraph INNER["INNER TRACK: competence"]
-    I1["The agent diagnoses and repairs"]
-    I2["Next version of the remediation<br/>series is built with the note"]
-    I3["suggest-update → judge →<br/>activate → certify"]
-  end
-
-  P["<b>vault postmortem</b><br/>timeline · diagnosis · objectives ·<br/>what changed · the class before<br/>built from the record"]
-  L["<b>--lesson</b><br/>the person's own words<br/>(a proposed note)"]
-  F["<b>--file-notes</b><br/>generated follow-ups<br/>(proposed notes)"]
-  C["<b>close</b> --kind policy | accepted<br/>an event with a name and a reason"]
-  D{"A dba_lead confirms,<br/>or retires it with a reason<br/>(declined)"}
-  N["The class happens again.<br/>Its postmortem lists that note and<br/>version under 'what changed'"]
-  W["<b>vault postmortem list</b><br/>where each breached restore stands"]
-
-  O1 --> O2
-  I1 --> O2
-  O2 --> O3
-  O3 -- yes --> P
-  P --> L
-  P --> F
-  P --> C
-  L --> D
-  F --> D
-  D -- confirmed --> I2
-  I2 --> I3
-  I3 --> N
-  N --> P
-  C -. a decision, not a lesson .-> W
-  D -.-> W
-
-  classDef person fill:#fff4e0,stroke:#c77700,color:#000
-  class L,F,C,D person
-```
-
-The shaded boxes are a person's acts.
-
-<details>
-<summary>The same loop as text</summary>
 
 ```
  OUTER TRACK (accountability)                     INNER TRACK (competence)
@@ -85,13 +39,13 @@ The shaded boxes are a person's acts.
    BREACH?  acknowledged at the gate · incident time > rto · hop > plan
               │ yes
               ▼
- ┌───────────────────────  vault postmortem <run>  ────────────────────────┐
- │ timeline · diagnosis · objectives · what changed · the class before      │
- │ built from the record; a model only if something changed                  │
+ ┌───────────────────────  vault postmortem <run>  ───────────────────────┐
+ │ timeline · diagnosis · objectives · what changed · the class before    │
+ │ built from the record; a model only if something changed               │
  └────────┬──────────────────────────┬──────────────────────────┬─────────┘
           │ --lesson "..."           │ --file-notes             │ close --kind
           ▼                          ▼                          ▼
-   the person's words        generated follow-ups       policy | accepted
+   the person's words        generated follow-ups         policy accepted
    (proposed note)           (proposed notes)           (event: name + reason)
           └────────────┬─────────────┘                          │
                        ▼                                        │
@@ -104,13 +58,12 @@ The shaded boxes are a person's acts.
                        ▼
         the class happens again ─► its postmortem lists that note and
                                     version under "what changed" ──┐
-              ▲                                                     │
-              └─────────────────────────────────────────────────────┘
+              ▲                                                    │
+              └────────────────────────────────────────────────────┘
 
    vault postmortem list = where each breached restore is on this path
 ```
 
-</details>
 
 * **The two tracks meet at the breach and a person closes the join**   
   The outer track supplies the evidence (what was promised, what the recovery took) and the inner track supplies the memory (notes and
@@ -127,6 +80,8 @@ The shaded boxes are a person's acts.
 
 The diagram is the loop that exists in what is recorded, not evidence that it works. It has been run on a lab
 incident. No note from a postmortem has yet been confirmed and built into a version.
+
+(see the alternative diagram in the format of the mermaid flow chart [here](CUSTOMER_MATURITY_MODEL.md#where-the-postmortem-fits)).
 
 ## 2. What it is for
 
