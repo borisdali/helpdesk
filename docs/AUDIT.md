@@ -114,7 +114,7 @@ essential for querying and correlating events.
 | `dv_` | `delegation_verification` | Orchestrator — records what a sub-agent actually executed vs. what it claimed; used to detect LLM fabrication |
 | `rdc_` | `recovery_decision` | Sysadmin agent (plan, execution) and gateway (gate) — one stage of a recovery decision; see [§4.6](#46-recovery_decision-fields) |
 | `ckp_` | `chain_checkpoint` | auditd — an administrator acknowledged forks in the chain; see [§10.5](#105-acknowledging-a-fork) |
-| `pmc_` | `postmortem_closure` | auditd — a named person closed an incident's postmortem follow-up with a decision (a policy or objective changed instead or accepted and why). Its payload is covered by the event hash; see [VAULT.md](VAULT.md#vault-postmortem) |
+| `pmc_` | `postmortem_closure` | auditd — a named person closed an incident's postmortem follow-up with a decision (a policy or objective changed instead or accepted and why). Its payload is covered by the event hash; see [POSTMORTEM.md](POSTMORTEM.md#6-closing-without-a-lesson) |
 
 ### 2.2 trace_id prefix → request origin
 

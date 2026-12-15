@@ -648,7 +648,7 @@ hash valid) is told apart from a **broken link** (what an altered or removed eve
 
 #### `POST /v1/postmortem/closures` and `GET /v1/postmortem/closures`
 
-A named person's decision about what came of an incident's breach when the answer is not a lesson in a site note: `{"run_id": "plr_...", "kind": "policy|accepted", "reason": "...", "owner": "...", "ref": "..."}` (a policy change needs a `ref`). Recorded as a `postmortem_closure` audit event in the verified caller's name; the run has to be an incident's entry run (otherwise `404`). The gateway proxies both as `/api/v1/postmortem/closures`. `GET` returns every closure, oldest first (`?run_id=` for one incident), always a list. See [VAULT.md](VAULT.md#vault-postmortem).
+A named person's decision about what came of an incident's breach when the answer is not a lesson in a site note: `{"run_id": "plr_...", "kind": "policy|accepted", "reason": "...", "owner": "...", "ref": "..."}` (a policy change needs a `ref`). Recorded as a `postmortem_closure` audit event in the verified caller's name; the run has to be an incident's entry run (otherwise `404`). The gateway proxies both as `/api/v1/postmortem/closures`. `GET` returns every closure, oldest first (`?run_id=` for one incident), always a list. See [POSTMORTEM.md](POSTMORTEM.md#6-closing-without-a-lesson).
 
 #### `POST /v1/verify/acknowledge`
 

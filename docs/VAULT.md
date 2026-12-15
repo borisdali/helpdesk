@@ -955,110 +955,21 @@ faulttest vault postmortem close <run-id> --kind policy|accepted --reason "..." 
 faulttest vault postmortem list [--origin real|faulttest|all] [--since DATE] [--database KEY] [--open] [--all] [--limit N]
 ```
 
-After an incident someone is meant to write the postmortem. They are tired, the timeline is in four tools and what was learned is forgotten. `vault postmortem` assembles it from what was recorded, so that nobody writes it from scratch and a person reviews it and adds what only a person knows. The run is the incident's entry run (`plr_...`), as [`vault incidents`](#vault-incidents) lists it.
+`vault postmortem` assembles an incident's postmortem from what was recorded, so that nobody writes it from scratch and a person reviews it and adds what only a person knows. The run is the incident's entry run (`plr_...`), as [`vault incidents`](#vault-incidents) lists it. The report involves **no model** except an optional, labelled hypothesis, and it is not stored: asked twice on the same record it says the same thing.
 
-The report is built from the incident's narrative, its recovery decisions and the other incidents of its failure class. It involves **no model** except the optional hypothesis. Asked twice on the same record it says the same thing, so it is not stored: ask again or keep a copy with `--save`.
+What turns the report into part of [institutional memory that compounds](CUSTOMER_MATURITY_MODEL.md#level-6-on-both-tracks-four-things-institutional-memory-can-do) is the loop around it: a breach of an objective becomes a lesson in a person's own words, or a recorded decision with a name and a reason, and a worklist shows which breached restores nobody has followed up. **That, with the diagram, the breach rule, the states and the limits, is in [POSTMORTEM.md](POSTMORTEM.md).**
 
-| Section | What it holds |
+| Command | What it does |
 |---|---|
-| **Summary** | The incident, database, failure class, status, times, who raised it and its **origin**. A fault-injected incident says so on the first lines |
-| **Timeline** | The diagnosing and repairing runs in the order they ran, then the events that carry a time: detection, the gate and who acknowledged it, each recovery decision stage and the resolution |
-| **Diagnosis** | The root cause the agent gave and the hypotheses it rejected, with each hop's verification result tagged by the layer that raised it (`[Layer 2]` to `[Layer 4]`, see [AIGOVERNANCE.md](AIGOVERNANCE.md#11-llm-fabrication-detection)) |
-| **Objectives** | The rto, rpo and availability budget in force, with where each came from, set against what the recovery took and any breach (below) |
-| **What changed since the class was last seen** | The versions stored and the site notes confirmed, retired or redacted **between the previous occurrence of the class and this one**, as in [`vault learning`](#what-changed-and-the-optional-hypothesis), with the same list of what is not on record |
-| **The same class before** | How often the class was seen and how this one compared. With fewer than three occurrences it says so and draws nothing |
-| **Hypothesis** | Only with `--hypothesize`, labelled, capped and validated exactly as in `vault learning`, **and only when there is something to explain**: a change is on record since the class was last seen or the recurrence loop says the class got faster or slower. Otherwise the section says no hypothesis was asked for, because a model asked about a number that did not move explains noise (on the first real run it accounted for a 6-second difference in a class the loop calls "same", with causes that were only the entries of the "not on record" list) |
-| **Follow-ups proposed** | A proposed site note for each recorded breach, **shown and not filed** until `--file-notes`; once filed, each says which note it is and the section says so |
-| **For a person to write** | Impact on the business, contributing factors, what went well, what to change and who owns it. Left blank, because nothing records them |
+| `vault postmortem <run>` | The report: summary, timeline, diagnosis with its verification flags, the recovery against its objectives, what changed since the class was last seen, how it compares with earlier occurrences, and the follow-ups it proposes. `--save` writes it as markdown; `--hypothesize` adds a model's labelled hypothesis, but only when something changed or the class got faster or slower |
+| `... --lesson "..." [--series]` | Files what a person now knows, in their own words, as one proposed [site note](#vault-note) on the run (with the generated follow-ups beside it as separate notes). Any incident, with or without a breach |
+| `... --file-notes` | Files only the generated follow-ups, one proposed note per recorded breach, on the series that carried out the recovery |
+| `vault postmortem close <run> --kind policy\|accepted --reason "..."` | Records a decision that is not a lesson (a policy or objective was changed instead, or nothing will be done and why), by a named person, as a hash-covered audit event |
+| `vault postmortem list` | The worklist: for each restore incident, whether it has no follow-up, a proposed note, a closure, a confirmed note or a version built from one. Stores nothing; a record it cannot read is `unknown`, never "no follow-up" |
 
-**Names are shown as recorded and the wording is blameless**   
-The operator who raised the incident and the person who acknowledged the gate appear where the audit trail names them, because accountability is the point. No sentence passes a judgment on a person and the note text the report proposes names none.
+A breach is one of three recorded comparisons: acknowledged at the gate, the incident longer than the rto, or the recovery hop longer than its plan. The two durations are not interchangeable (the hop alone is set against the plan, and the incident length, which includes the wait for approval, against the rto). See [POSTMORTEM.md](POSTMORTEM.md#4-what-counts-as-a-breach).
 
-**What counts as a breach**   
-Three recorded comparisons, kept apart because they answer different questions:
-
-* **Acknowledged at the gate**:   
-  An objective (`rpo`, `availability_budget`) stood in the way of the recovery and the person who approved it acknowledged the breach. A denied gate or a refused restore accepted nothing.
-
-* **Against the rto**:   
-  The incident's length when the recovery finished (the figure the availability ledger charges, **including the wait for approval**) is longer than the rto in force.
-
-* **Against the plan**:   
-  The recovery hop took longer than the duration its plan assumed, when that figure came from this server's past restores or its drills.
-
-The two durations are not interchangeable. The recovery hop alone is set against the plan and the incident length is set against the rto. Setting the hop against the rto would call a restore that met its objective a breach or miss one that did not. A plan whose figure was simply the declared rto is not checked a second time and every line says which figure it used. A comparison whose two sides were not both recorded is not made.
-
-**Filing the follow-ups**   
-`--file-notes` files each breach as a [site note](#vault-note) with the source `postmortem`, on the series **whose run carried out the recovery** (the remediation series, such as `pbs_pgbackrest_pitr_remediate`), not the series the incident started in (the triage one). A note is built into a version of the series it is on and a rule about the restore sitting in diagnosis guidance could not affect the restore. It is a proposal, like a gate flag: born `proposed`, linked to the run and it changes nothing until a person with the `dba_lead` role confirms it. It is filed under the name given with `--operator`, because a note has a named author and a machine may not write one. The words are fixed by the recorded figures (for example, *"On run plr_3f9a1c20, recovery of prod-orders by point-in-time restore took 5h 00m of incident time against an rto of 1h 00m. Consider whether this path should be used again for this server."*), never by a model.
-
-Filing is idempotent: a breach that already has a note on that run, including one that has since been retired or redacted, is not filed again, so a decision against it is not undone by running the command twice. An incident that is fault-injected may file too (a demonstration needs it) and `vault note list` then leaves those notes out unless asked, see [below](#vault-note).
-
-A note is advice the agent weighs. A path that must never be taken belongs in policy, where a model's memory is not what holds it.
-
-**Closing the loop: a lesson, a decision, a worklist**   
-A postmortem that stays a document does not make a system better. Its place in [institutional memory that compounds](CUSTOMER_MATURITY_MODEL.md#level-6-on-both-tracks-four-things-institutional-memory-can-do) is where the outer track's evidence (a breach, a plan against what happened) meets the inner track's memory (notes and versions) and a person closes the join. The loop already exists in what is recorded, slowly and with a person at each step:
-
-> a breach → a follow-up note (source `postmortem`, linked to the run) → confirmed by a `dba_lead` or retired with a reason → built into the next version of the remediation series → certified and activated → the next occurrence of the class, whose postmortem lists that note and that version under *what changed*, saying where the note came from
-
-Four things make it usable. None of them is evidence that anything compounds; they make the loop visible and closable.
-
-* **`--lesson "..."` records what a person now knows**, in their own words, as one proposed note linked to the run. It files the generated follow-ups beside it as separate notes, so the evidence ("took 2m 02s against an rto of 1s") sits next to the knowledge and each is confirmed or retired on its own. It goes on the series that carried out the recovery or on `--series` (a lesson about the diagnosis belongs on the triage series). It may be filed on any incident, with or without a breach: a postmortem teaches more than breaches do. The same words filed twice are one note. The generated sentence ("consider whether this path should be used again") says a decision is needed; the lesson is the knowledge. Confirming the generic sentence unthinkingly can teach the agent to hesitate over what may be the only restore path, which is why they are separate notes. The section "for a person to write" is recorded nowhere unless it is filed this way.
-
-* **`close` records a decision that is not a lesson.** `--kind policy` says a policy or an objective was changed instead (`--ref` names what: a ticket, a change, a commit); `--kind accepted` says nothing will be done and `--reason` says why. Both need a named person and a reason and may name an `--owner`. It is an audit event, hash-covered like the others, so who, why and which incident cannot be edited afterwards. A later closure supersedes an earlier one and says so; the earlier stays in the trail. A "no" needs a name and a reason as much as a "yes": without one, a breach nobody acted on cannot be told from one nobody saw. Any named, authenticated person may close, like writing a note; whether `accepted` should take a role (it is a decision about someone else's objective) is the decision-rights question planned for v0.38. Filing a lesson closes the loop by itself and is not closed this way.
-* **`list` is the worklist.** For each restore incident it says where the follow-up stands:
-
-| State | Meaning |
-|---|---|
-| `no follow-up` | breached and nothing recorded on it |
-| `proposed` | a note is waiting for a `dba_lead` |
-| `closed` | a person closed it with a decision: the kind, who, when, why and the ref and owner |
-| `declined` | every follow-up note was retired: who, when and the reason |
-| `confirmed` | a note was confirmed but no version was built with it yet |
-| `in a version` | a confirmed note was built into a version of the series (active or not), with how many later occurrences of the class there have been since it was stored and what the recurrence loop says. The runs record the series, not the version, so this is *since*, not *with* |
-| `no breach` | the restore met its objectives (listed only with `--all`) |
-| `unknown` | a record needed to tell could not be read (the notes or the closures). **Not the same as nobody having acted** |
-| `unreadable` | the incident itself could not be read |
-
-  `--open` keeps what still needs someone: no follow-up, proposed, confirmed but not in a version, unknown, unreadable. The default is real incidents (`--origin all` includes fault-injected ones) and the footer says what was left out. It reads the notes and closures once and one narrative per restore incident, so it reads restores only, a few at a time. It stores nothing, so it cannot go stale.
-* **"What changed" says where a note came from.** In the next postmortem of a class, a lesson from an earlier one is listed among the changes as such (`site note note_ab12 confirmed (from the postmortem of run plr_…)`) or as flagged at a gate or written ahead of time. That is how the loop closing shows.
-
-Part of a report, for an incident whose restore overran its rto and its plan (illustrative: the ids and the figures are invented):
-
-```
-## Objectives
-
-- In force: rto 1h 00m (database), rpo 5m 00s (environment:prod)
-- The incident ran 5h 00m when the recovery finished (this includes the wait for approval; it is the figure set against the rto)
-- The recovery hop took 40m 00s, outcome resolved (the hop alone; it is the figure set against the plan)
-- Breach: incident time 5h 00m against an rto of 1h 00m
-- Breach: the recovery hop took 40m 00s against the 30m 00s its plan assumed (the p90 of past restores)
-
-## Follow-ups proposed
-
-- On run plr_3f9a1c20, recovery of prod-orders by point-in-time restore took 5h 00m of incident time against an rto of 1h 00m. Consider whether this path should be used again for this server.
-
-Nothing above is filed. To file them as proposed site notes under your name, for a person with the dba_lead role to confirm:
-  faulttest vault postmortem plr_3f9a1c20 --file-notes --operator <you>
-
-To close it without a lesson, as a decision with a name and a reason:
-  faulttest vault postmortem close plr_3f9a1c20 --kind policy|accepted --reason "..." --operator <you>
-
-## For a person to write
-
-None of this is recorded anywhere until you file it. What you write below is the knowledge; the figures above are only the evidence.
-
-- Impact on the business:
-- Contributing factors:
-- What went well:
-- What to change and who owns it:
-
-To record what you now know, as a proposed note a dba_lead can confirm:
-  faulttest vault postmortem plr_3f9a1c20 --lesson "<what we now know>" --operator <you>
-```
-
-**Limits to know about**
-* The runs do not record the model or the agent build that ran them and do not say which version of a series they used. The section on what changed lists those gaps every time and does not show any change to be the cause.
-* A recorded breach is a figure set against a figure. It does not say *why* the recovery was slow and the note it proposes does not either: it asks a person to decide whether the path should be used again.
+An example of a report, the limits and what a postmortem is for are in [POSTMORTEM.md](POSTMORTEM.md#8-limits).
 
 ### vault chain
 

@@ -122,7 +122,7 @@ In our experience, at this level of maturity, the triage takes considerably long
 **Pain Point**: After the incident someone is meant to write the postmortem. They are tired, the timeline is in four tools and the action items are forgotten. And nobody can say whether the fourth incident of a kind went better than the first.
 
 **How aiHelpDesk helps**:
-- **Postmortem**: [`vault postmortem`](VAULT.md#vault-postmortem) assembles it from the audit trail and run history (timeline, diagnosis with its verification flags, the recovery against its objectives, what changed in the playbook since the class was last seen, how it compares with earlier occurrences), for a person to review and add context to, not to rewrite from scratch. A model writes none of it unless asked for a labelled hypothesis. **Status**: v0.37.
+- **Postmortem**: [`vault postmortem`](POSTMORTEM.md) assembles it from the audit trail and run history (timeline, diagnosis with its verification flags, the recovery against its objectives, what changed in the playbook since the class was last seen, how it compares with earlier occurrences), for a person to review and add context to, not to rewrite from scratch. A model writes none of it unless asked for a labelled hypothesis. **Status**: v0.37.
 - **A breach becomes a follow-up that a person closes**: a recovery that overran an objective or its plan is shown with a *proposed* [site note](VAULT.md#vault-note), filed on request under a named person's name, for someone with authority to confirm. The person can add what they now know in their own words (`--lesson`) or close it with a recorded decision (a policy or objective changed instead or accepted and why, each with a name and a reason). `vault postmortem list` is the worklist: for each restore, whether it has no follow-up, a proposed note, a closure, a confirmed note or a version built from one. This is where the two tracks join and a person closes the join. **Status**: v0.37, built; run on a lab incident, with no note from it confirmed yet.
 - **Institutional operational knowledge that compounds**: Three loops: playbook, recurrence, estimates and [a dedicated command](VAULT.md#vault-learning) that for each loop compares an outcome with the same signal after a change and says "not enough data" rather than printing a trend it cannot support. **Status**: v0.37.
 
@@ -204,6 +204,52 @@ In our experience, at this level of maturity, the triage takes considerably long
 | **Holds**: it does not degrade when something changes | A rigid runbook breaks when the environment, the database or the commands change. The people who knew how to adapt it are not there | [Playbooks](PLAYBOOKS.md) are guidance an agent applies, not a script and a version is certified against the fault before it goes live and can be re-certified after a change ([`vault certify`](VAULT.md#vault-certify), [`vault playbook-compare`](VAULT.md#vault-playbook-compare)) | Partial. One version spared a protected session on a small flood and on one of about ninety idle sessions, but the two settings differed by accident. A deliberate certification under changed conditions, against a scripted baseline, is not done |
 | **Remembers what not to do**: a path that went wrong is not taken again | A recovery that exceeded an objective is repeated by the next person who has not heard | A [site note](VAULT.md#vault-note) from a named person is built into the next playbook version; the estimate loop makes the next plan price a slow path honestly | The mechanism is shipped and so is the link from a recorded breach to a *proposed* note awaiting confirmation (`vault postmortem --file-notes`), a person's own lesson (`--lesson`), a recorded decision to close without one and a worklist of where each breached restore stands (`vault postmortem list`), all v0.37. Run on a lab incident only; no note from a postmortem has yet been confirmed and built into a version, so nothing here is evidence that it compounds. A note is advice: a path that must never be taken belongs in policy |
 | **Transfers**: it outlives the person and crosses teams | The person who handled the last incident left. A second team faces the same failure on a different database | Playbooks and confirmed notes are shared across a deployment. [Stability certification](CONSISTENCY.md) measures whether the agent's result is the same run to run | Untested across teams and platforms. Needs scoped notes with a promotion step and a view of a new database's *first* occurrence against the history elsewhere (v0.38); access between teams must be checked first |
+
+**Where the postmortem fits.** It is the first place the two tracks are joined in something that is built and has run: a breach on the outer track (what was promised against what the recovery took) becomes, through a person, a lesson, a recorded decision or a note built into the next playbook version on the inner track, and the next postmortem of the class shows it. [POSTMORTEM.md](POSTMORTEM.md#1-the-loop) describes the loop and its limits. It makes the loop visible and closable; it is not evidence that anything compounds.
+
+```mermaid
+flowchart TD
+  subgraph OUTER["OUTER TRACK: accountability"]
+    O1["Objectives<br/>rto · rpo · budget"]
+    O2["A restore incident, recorded<br/>plan · gate · outcome · ledger"]
+    O3{"Breach?<br/>acknowledged at the gate ·<br/>incident time over the rto ·<br/>hop over its plan"}
+  end
+
+  subgraph INNER["INNER TRACK: competence"]
+    I1["The agent diagnoses and repairs"]
+    I2["Next version of the remediation<br/>series is built with the note"]
+    I3["suggest-update → judge →<br/>activate → certify"]
+  end
+
+  P["<b>vault postmortem</b><br/>timeline · diagnosis · objectives ·<br/>what changed · the class before<br/>built from the record"]
+  L["<b>--lesson</b><br/>the person's own words<br/>(a proposed note)"]
+  F["<b>--file-notes</b><br/>generated follow-ups<br/>(proposed notes)"]
+  C["<b>close</b> --kind policy | accepted<br/>an event with a name and a reason"]
+  D{"A dba_lead confirms,<br/>or retires it with a reason<br/>(declined)"}
+  N["The class happens again.<br/>Its postmortem lists that note and<br/>version under 'what changed'"]
+  W["<b>vault postmortem list</b><br/>where each breached restore stands"]
+
+  O1 --> O2
+  I1 --> O2
+  O2 --> O3
+  O3 -- yes --> P
+  P --> L
+  P --> F
+  P --> C
+  L --> D
+  F --> D
+  D -- confirmed --> I2
+  I2 --> I3
+  I3 --> N
+  N --> P
+  C -. a decision, not a lesson .-> W
+  D -.-> W
+
+  classDef person fill:#fff4e0,stroke:#c77700,color:#000
+  class L,F,C,D person
+```
+
+The shaded boxes are a person's acts.
 
 These are the three questions of the AWS [DVT framing](https://www.linkedin.com/pulse/compounding-enterprise-rahul-pathak-3xqtc/) (data, velocity, time) as it applies to database operations: 
 
