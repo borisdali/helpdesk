@@ -58,7 +58,7 @@ const (
 	notRecordedModel   = "the model and the agent build behind each run: runs do not record them, so a change of either would not show here"
 	notRecordedLive    = "when a version went live: versions are listed by when they were stored"
 	notRecordedTarget  = "the state, size and load of the target database at each run"
-	notRecordedVersion = "which version of a series each run used: the runs record the series only"
+	notRecordedVersion = "which version of a series each run used: these runs did not record it"
 )
 
 // changeSources is where change sets read from. Each is a gateway call in the command and a
@@ -141,11 +141,14 @@ func playbookChanges(l playbookLoop, src changeSources) changeSet {
 
 // recurrenceChanges lists what is recorded for the playbook series a failure class used,
 // between the first time it was seen and the last: versions stored in that window and site
-// notes confirmed, retired or redacted in it. The runs do not say which version they used,
-// so this is what could have been in force, not what was.
+// notes confirmed, retired or redacted in it. Each run records the version it started with, so a
+// version stored in the window is said to have been used by the class or not, and a switch from
+// one version to another between two occurrences is listed as the change it is. A version that no
+// run of the class used is still listed, because it was stored, but is not offered as a cause.
 func recurrenceChanges(g recurrenceGroup, src changeSources) changeSet {
-	cs := changeSet{NotRecorded: []string{notRecordedVersion, notRecordedModel, notRecordedLive, notRecordedTarget}}
+	cs := changeSet{NotRecorded: []string{notRecordedModel, notRecordedLive, notRecordedTarget}}
 	if len(g.Occurrences) < 2 {
+		cs.NotRecorded = append([]string{notRecordedVersion}, cs.NotRecorded...)
 		return cs
 	}
 	start, end := g.Occurrences[0].At, g.Occurrences[len(g.Occurrences)-1].At
@@ -165,11 +168,48 @@ func recurrenceChanges(g recurrenceGroup, src changeSources) changeSet {
 		if err != nil {
 			cs.NotRecorded = append(cs.NotRecorded, fmt.Sprintf("the versions of %s could not be read: %v", s, err))
 		}
+		// Which version each occurrence ran this series with, where its runs recorded it.
+		usedBy := map[string][]string{}
+		recorded := false
+		for _, o := range g.Occurrences {
+			if id := o.Used[s]; id != "" {
+				recorded = true
+				usedBy[id] = append(usedBy[id], o.RunID)
+			}
+		}
+		label := func(id string) string {
+			for _, v := range versions {
+				if v.PlaybookID == id {
+					return versionName(v.Version, id)
+				}
+			}
+			return id
+		}
 		for _, v := range versions {
 			if in(v.CreatedAt) {
-				cs.Items = append(cs.Items, changeItem{Ref: v.PlaybookID, At: v.CreatedAt,
-					What: fmt.Sprintf("%s: version %s stored (source %s)", s, versionName(v.Version, v.PlaybookID), blankOr(v.Source, "unknown"))})
+				what := fmt.Sprintf("%s: version %s stored (source %s)", s, versionName(v.Version, v.PlaybookID), blankOr(v.Source, "unknown"))
+				if recorded {
+					if runs := usedBy[v.PlaybookID]; len(runs) > 0 {
+						what += "; used by " + strings.Join(runs, ", ")
+					} else {
+						what += "; no run of this class used it"
+					}
+				}
+				cs.Items = append(cs.Items, changeItem{Ref: v.PlaybookID, At: v.CreatedAt, What: what})
 			}
+		}
+		// The class moving from one version to another is a change in what ran, whatever was stored.
+		prev, prevRun := "", ""
+		for _, o := range g.Occurrences {
+			id := o.Used[s]
+			if id == "" {
+				continue
+			}
+			if prev != "" && id != prev {
+				cs.Items = append(cs.Items, changeItem{Ref: id, At: o.At,
+					What: fmt.Sprintf("%s: the class ran version %s (%s) where it had run %s (%s)", s, label(id), o.RunID, label(prev), prevRun)})
+			}
+			prev, prevRun = id, o.RunID
 		}
 		notes, err := src.SeriesNotes(s)
 		if err != nil {
@@ -190,6 +230,23 @@ func recurrenceChanges(g recurrenceGroup, src changeSources) changeSet {
 				}
 			}
 		}
+	}
+	// What the runs say about the version they used decides what is still a gap: nothing recorded
+	// (older runs, or a gateway that did not say), some of it, or all of it.
+	missing, slots := 0, 0
+	for _, o := range g.Occurrences {
+		for _, s := range o.Series {
+			slots++
+			if o.Used[s] == "" {
+				missing++
+			}
+		}
+	}
+	switch {
+	case slots > 0 && missing == slots:
+		cs.NotRecorded = append([]string{notRecordedVersion}, cs.NotRecorded...)
+	case missing > 0:
+		cs.NotRecorded = append([]string{fmt.Sprintf("which version %d of %d run(s) of this class used: they recorded none, so what they ran is not listed", missing, slots)}, cs.NotRecorded...)
 	}
 	sortChanges(cs.Items)
 	return cs

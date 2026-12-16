@@ -238,9 +238,11 @@ type occurrence struct {
 	// DraftCaptured says a playbook draft was made from this incident: the memory
 	// was written down.
 	DraftCaptured bool
-	// Series are the playbook series the incident's runs used, in the order they started,
-	// each once. The runs do not say which version of a series they used.
+	// Series are the playbook series the incident's runs used, in the order they started, each once.
 	Series []string
+	// Used maps each of those series to the version (pb_...) its first run in this incident
+	// started with, as the run recorded it. A run with no version recorded leaves the series out.
+	Used map[string]string
 }
 
 // recurrenceGroup is one failure class and how often and how fast it was handled.
@@ -297,6 +299,14 @@ func recurrenceGroups(l *audit.IncidentListing) (groups []recurrenceGroup, unatt
 			for _, r := range inc.Runs {
 				if r.SeriesID != "" && !slices.Contains(o.Series, r.SeriesID) {
 					o.Series = append(o.Series, r.SeriesID)
+				}
+				if r.SeriesID != "" && r.PlaybookID != "" {
+					if o.Used == nil {
+						o.Used = map[string]string{}
+					}
+					if _, seen := o.Used[r.SeriesID]; !seen {
+						o.Used[r.SeriesID] = r.PlaybookID
+					}
 				}
 			}
 			if !i.ResolvedAt.IsZero() && i.ResolvedAt.After(i.DetectedAt) {

@@ -142,6 +142,12 @@ func TestPlaybookRunStore_SpansByEntryRun(t *testing.T) {
 	if !spans[2].CompletedAt.IsZero() {
 		t.Errorf("a run that has not finished has a completion: %+v", spans[2])
 	}
+	// Each span names the version of its series the run started with, which differs per run.
+	for _, sp := range spans {
+		if want := "pb_" + sp.RunID; sp.PlaybookID != want {
+			t.Errorf("span %s: playbook_id = %q, want %q (the version the run recorded)", sp.RunID, sp.PlaybookID, want)
+		}
+	}
 	if len(got["plr_e2"]) != 1 || got["plr_e2"][0].SeriesID != "pbs_vacuum_triage" {
 		t.Errorf("incident 2 = %+v", got["plr_e2"])
 	}

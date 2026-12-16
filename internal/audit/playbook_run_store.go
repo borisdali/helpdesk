@@ -472,7 +472,11 @@ func (s *PlaybookRunStore) SeriesByEntryRun(ctx context.Context, entryRunIDs []s
 type RunSpan struct {
 	RunID    string `json:"run_id"`
 	SeriesID string `json:"series_id"`
-	Outcome  string `json:"outcome"`
+	// PlaybookID is the version of the series the run started with (pb_...), as the run itself
+	// recorded it. It is what lets a later reading say which runs used a version, and so whether
+	// a version stored in a window had anything to do with a class of incidents.
+	PlaybookID string `json:"playbook_id,omitempty"`
+	Outcome    string `json:"outcome"`
 	// StartedAt and CompletedAt bound the run; CompletedAt is zero while it runs.
 	StartedAt   time.Time `json:"started_at"`
 	CompletedAt time.Time `json:"completed_at,omitempty"`
@@ -497,7 +501,7 @@ func (s *PlaybookRunStore) SpansByEntryRun(ctx context.Context, entryRunIDs []st
 			args[i] = id
 		}
 		rows, err := s.db.QueryContext(ctx, `
-			SELECT entry_run_id, run_id, series_id, outcome, started_at, completed_at
+			SELECT entry_run_id, run_id, series_id, playbook_id, outcome, started_at, completed_at
 			FROM playbook_runs
 			WHERE entry_run_id IN (`+marks+`) AND series_id != ''
 			ORDER BY started_at ASC, run_id ASC`, args...)
@@ -507,7 +511,7 @@ func (s *PlaybookRunStore) SpansByEntryRun(ctx context.Context, entryRunIDs []st
 		for rows.Next() {
 			var entry, startedStr, completedStr string
 			var sp RunSpan
-			if err := rows.Scan(&entry, &sp.RunID, &sp.SeriesID, &sp.Outcome, &startedStr, &completedStr); err != nil {
+			if err := rows.Scan(&entry, &sp.RunID, &sp.SeriesID, &sp.PlaybookID, &sp.Outcome, &startedStr, &completedStr); err != nil {
 				rows.Close()
 				return nil, err
 			}

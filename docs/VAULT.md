@@ -892,7 +892,9 @@ Printed whenever a verdict is **improving**, **worse** or **mixed** (playbook lo
 * For the playbook loop: each version stored after the baseline up to the latest judged one, with what its text changed against the version before it (lines of guidance added and removed, symptoms, escalation conditions, operational fields), the site notes it was built with and the judge's verdict.
 * For the recurrence loop: the versions of the playbook series the runs used that were stored between the first and the last occurrence and the site notes of those series confirmed, retired or redacted in that window.
 
-Every line carries the id it can be checked against. **None is shown to be the cause** and the section says so. It also lists what it cannot see: the runs do not record the model or the agent build that ran them, a version is listed by when it was stored and not when it went live and for a recurrence the runs name the series but not the version. "No change on record in this window" therefore does not mean nothing changed.
+Every line carries the id it can be checked against. **None is shown to be the cause** and the section says so. It also lists what it cannot see: the runs do not record the model or the agent build that ran them, and a version is listed by when it was stored and not when it went live. "No change on record in this window" therefore does not mean nothing changed.
+
+Each run does record the version of its series it started with. For a recurrence that is what separates a version that *could* have mattered from one that did not: a version stored in the window is marked `used by plr_...` when a run of the class started with it and `no run of this class used it` when none did, and the class moving from one version to another between two occurrences is listed as the change it is. Runs from before the version was recorded, if any, are said to have recorded none: they are a gap, not an absence.
 
 Under the playbook loop above the section reads (illustrative):
 
@@ -917,7 +919,6 @@ and under a recurrence class that got slower (illustrative):
     No change on record in this window.
   These are changes the vault has on record, listed where a number moved. None is shown to be
   the cause. Not on record, so not listed:
-    - which version of a series each run used: the runs record the series only
     - the model and the agent build behind each run: runs do not record them, so a change of either would not show here
     ...
 ```
