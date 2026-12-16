@@ -969,7 +969,7 @@ What turns the report into part of [institutional memory that compounds](CUSTOME
 
 A breach is one of three recorded comparisons: acknowledged at the gate, the incident longer than the rto, or the recovery hop longer than its plan. The two durations are not interchangeable (the hop alone is set against the plan, and the incident length, which includes the wait for approval, against the rto). See [POSTMORTEM.md](POSTMORTEM.md#4-what-counts-as-a-breach).
 
-An example of a report, the limits and what a postmortem is for are in [POSTMORTEM.md](POSTMORTEM.md#8-limits).
+What a postmortem is for is in [POSTMORTEM.md](POSTMORTEM.md#2-what-it-is-for), and an example of a report is at the end of [its worklist section](POSTMORTEM.md#7-the-worklist).
 
 ### vault chain
 

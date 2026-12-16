@@ -252,7 +252,7 @@ flowchart TD
   class L,F,C,D person
 ```
 
-The shaded boxes are a person's acts.
+The shaded boxes are a human operator's input.
 
 These are the three questions of the AWS [DVT framing](https://www.linkedin.com/pulse/compounding-enterprise-rahul-pathak-3xqtc/) (data, velocity, time) as it applies to database operations: 
 
