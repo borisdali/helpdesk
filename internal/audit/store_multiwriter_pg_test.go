@@ -24,6 +24,11 @@ func pgTestDSN(t *testing.T) string {
 	t.Helper()
 	admin := os.Getenv("HELPDESK_TEST_PG_ADMIN_DSN")
 	if admin == "" {
+		// HELPDESK_REQUIRE_INFRA is how the rest of the suite says "a skip is a failure here": the
+		// writers test is the one that shows the chain lock holds, and a run that skipped it said nothing.
+		if os.Getenv("HELPDESK_REQUIRE_INFRA") != "" {
+			t.Fatal("HELPDESK_TEST_PG_ADMIN_DSN is not set and HELPDESK_REQUIRE_INFRA is: the multi-writer test must run on a real PostgreSQL")
+		}
 		t.Skip("HELPDESK_TEST_PG_ADMIN_DSN is not set: no PostgreSQL to create a throwaway database on")
 	}
 	u, err := url.Parse(admin)
@@ -41,6 +46,9 @@ func pgTestDSN(t *testing.T) string {
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
+		if os.Getenv("HELPDESK_REQUIRE_INFRA") != "" {
+			t.Fatalf("PostgreSQL not reachable and HELPDESK_REQUIRE_INFRA is set: %v", err)
+		}
 		t.Skipf("PostgreSQL not reachable: %v", err)
 	}
 	name := "audit_mw_" + strings.ReplaceAll(uuid.New().String()[:12], "-", "")

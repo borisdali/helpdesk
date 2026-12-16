@@ -45,7 +45,7 @@ BIN_PKGS := \
 	fleet-runner:./cmd/fleet-runner/ \
 	faulttest:./testing/cmd/faulttest/
 
-.PHONY: dev-auditd-up dev-auditd-down dev-auditd-wipe test test-nocache cover test-governance cover-governance test-helm integration integration-k8s integration-governance faulttest faulttest-gateway faulttest-gateway-pgbackrest faulttest-pitr pitr-objectives-infra recertify e2e e2e-governance e2e-identity image push binaries bundle build release github-release clean hashapikey fleet-runner docs-tools fmt-check docs-links
+.PHONY: test-audit-pg dev-auditd-up dev-auditd-down dev-auditd-wipe test test-nocache cover test-governance cover-governance test-helm integration integration-k8s integration-governance faulttest faulttest-gateway faulttest-gateway-pgbackrest faulttest-pitr pitr-objectives-infra recertify e2e e2e-governance e2e-identity image push binaries bundle build release github-release clean hashapikey fleet-runner docs-tools fmt-check docs-links
 
 fleet-runner:
 	go build -o fleet-runner ./cmd/fleet-runner/
@@ -88,6 +88,16 @@ docs-tools:
 # ---------------------------------------------------------------------------
 test-helm:
 	go test -v ./testing/helm/...
+
+# ---------------------------------------------------------------------------
+# Audit chain with several writers on a real PostgreSQL (the test project's postgres-auditd, port
+# 15434: `docker compose -f testing/docker/docker-compose.yaml up -d --wait postgres-auditd`).
+# A plain `make test` skips these, which is how the chain lock went unproven; here a skip is a
+# failure. The dev audit database (15440) is refused by the test: it holds history.
+# ---------------------------------------------------------------------------
+test-audit-pg:
+	HELPDESK_REQUIRE_INFRA=1 HELPDESK_TEST_PG_ADMIN_DSN="postgres://postgres:auditdtestpass@localhost:15434/postgres?sslmode=disable" \
+		go test -count=1 -v ./internal/audit/ -run 'PostgreSQL'
 
 cover:
 	@mkdir -p $(DIST)

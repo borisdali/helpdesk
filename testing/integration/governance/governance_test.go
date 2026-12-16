@@ -45,6 +45,8 @@ var (
 	auditorBin string
 	secbotBin  string
 	gatewayBin string
+	// faulttestBin is the real command-line client, run against the real gateway and auditd.
+	faulttestBin string
 )
 
 func TestMain(m *testing.M) {
@@ -56,10 +58,11 @@ func TestMain(m *testing.M) {
 
 	// Build all governance binaries once; all tests share them.
 	bins := map[string]*string{
-		"helpdesk/cmd/auditd":  &auditdBin,
-		"helpdesk/cmd/auditor": &auditorBin,
-		"helpdesk/cmd/secbot":  &secbotBin,
-		"helpdesk/cmd/gateway": &gatewayBin,
+		"helpdesk/cmd/auditd":            &auditdBin,
+		"helpdesk/cmd/auditor":           &auditorBin,
+		"helpdesk/cmd/secbot":            &secbotBin,
+		"helpdesk/cmd/gateway":           &gatewayBin,
+		"helpdesk/testing/cmd/faulttest": &faulttestBin,
 	}
 	for pkg, dest := range bins {
 		bin := filepath.Join(tmpDir, filepath.Base(pkg))
