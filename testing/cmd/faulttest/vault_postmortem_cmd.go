@@ -95,21 +95,20 @@ func noteSeries(n *incidentNarrative) string {
 }
 
 // nothingToExplain is why a model is not asked for a hypothesis, or empty when it should be. A
-// hypothesis answers "why did this move": it is asked for when something is recorded as changed
-// since the class was last seen, or when the recurrence loop says the class got faster or slower.
-// Otherwise there is nothing for it to explain, and a model asked anyway explains noise: on the
-// first real run it accounted for a 6-second difference in a class the loop calls "same", with
-// causes that were only the entries of the "not on record" list. `vault learning` follows the
-// same rule: a number that did not move gets no hypothesis.
+// hypothesis answers "why did this move": it is asked for only when the recurrence loop says the
+// class got faster or slower. A change on record is not a reason by itself: it is listed under
+// "what changed" either way, but when the number did not move there is nothing for it to have
+// caused. A model asked anyway explains noise. Twice on real runs: it accounted for a 6-second
+// difference in a class the loop calls "same", and, with a stored version on record and the class
+// still "same", it wrote that the version may have changed the classification of an incident that
+// is in that class, then two causes copied from the "not on record" list, each "resting on" the
+// version. `vault learning` follows the same rule: a number that did not move gets no hypothesis.
 func nothingToExplain(in postmortemInput) string {
-	if len(in.Changes.Items) > 0 {
-		return ""
-	}
 	if g := in.Group; g != nil && (g.Verdict == recurrenceFaster || g.Verdict == recurrenceSlower) {
 		return ""
 	}
-	return "No hypothesis asked for: nothing is recorded as changed since the class was last seen and the recurrence loop shows no movement, " +
-		"so there is nothing for a model to explain. Asked anyway, a model explains noise."
+	return "No hypothesis asked for: the recurrence loop shows no movement in this class (faster or slower), " +
+		"so there is nothing for a model to explain. What is on record as changed is listed above either way. Asked anyway, a model explains noise."
 }
 
 // matchFiled finds, among a series' notes, the ones that already carry a breach of this run: a
@@ -284,6 +283,7 @@ func postmortemWith(out io.Writer, cfg *HarnessConfig, runID string, opts postmo
 		}
 	}
 	in.Lessons = lessonsOn(notes, entry, generated)
+	in.Awaiting = awaitingOf(in.Filed, notes[series])
 	// How a person closed the follow-up, if one did. A failed read leaves it out: the report is
 	// still worth having, and a closure is only ever added to it, never needed to build it.
 	if recs, cerr := readClosures(cfg, entry); cerr == nil && len(recs) > 0 {

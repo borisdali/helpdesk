@@ -31,6 +31,21 @@ func TestPostmortemTail_ShowsHowTheFollowUpWasClosedOrHowToClose(t *testing.T) {
 		t.Errorf("a closed follow-up is not offered a way to close:\n%s", closed)
 	}
 
+	// Once a person has recorded a lesson, closing "without a lesson" is no longer what is on offer;
+	// a proposed lesson is offered for confirmation, and a confirmed one is not.
+	lesson := audit.SiteNote{NoteID: "note_l", Status: audit.NoteProposed, CreatedBy: "alice@example.com", SeriesID: "pbs_r", Text: "the words"}
+	withLesson := postmortemTail(postmortemInput{N: n, Lessons: []audit.SiteNote{lesson}}, breaches)
+	if strings.Contains(withLesson, "To close it without a lesson") {
+		t.Errorf("a lesson is recorded, so closing without one is not offered:\n%s", withLesson)
+	}
+	if !strings.Contains(withLesson, "faulttest vault note confirm note_l --operator") {
+		t.Errorf("a proposed lesson should be offered for confirmation:\n%s", withLesson)
+	}
+	lesson.Status = audit.NoteConfirmed
+	if done := postmortemTail(postmortemInput{N: n, Lessons: []audit.SiteNote{lesson}}, breaches); strings.Contains(done, "vault note confirm note_l") {
+		t.Errorf("a confirmed lesson is not offered for confirmation:\n%s", done)
+	}
+
 	// An incident with no breach has nothing to close.
 	n.RecoveryDecisions = nil
 	if none := postmortemTail(postmortemInput{N: n}, nil); strings.Contains(none, "To close it without a lesson") {

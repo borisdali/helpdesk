@@ -173,10 +173,13 @@ func callerID(r *http.Request) string {
 // "author" would be the service, and a note would carry the name of a machine as the one who
 // said it. That is refused, and says why. The "used" route is the gateway's own act and keeps
 // callerID.
-func requirePerson(r *http.Request) (string, error) {
+//
+// what names the act in the message ("a note", "a closure"): the same refusal is used by the closure
+// and the fork acknowledgement, and a closure that said "a note needs a named person" misled.
+func requirePerson(r *http.Request, what string) (string, error) {
 	p := authz.PrincipalFromContext(r.Context())
 	if p.Service != "" && p.OperatorID == "" {
-		return "", fmt.Errorf("a note needs a named person, and the caller is the service account %q acting for nobody the service knows (X-User %q matches no user): check the operator's spelling", p.Service, r.Header.Get("X-User"))
+		return "", fmt.Errorf("%s needs a named person, and the caller is the service account %q acting for nobody the service knows (X-User %q matches no user): check the operator's spelling", what, p.Service, r.Header.Get("X-User"))
 	}
 	return callerID(r), nil
 }
@@ -263,7 +266,7 @@ func (s *siteNoteServer) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if req.Source == "" {
 		req.Source = audit.NotePreRegistered
 	}
-	author, err := requirePerson(r)
+	author, err := requirePerson(r, "a note")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -339,7 +342,7 @@ func (s *siteNoteServer) handleConfirm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "confirming a site note takes the "+siteNoteConfirmRole+" role", http.StatusForbidden)
 		return
 	}
-	by, err := requirePerson(r)
+	by, err := requirePerson(r, "a note")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -367,7 +370,7 @@ func (s *siteNoteServer) handleRetire(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `a reason is required to retire a note: {"reason": "..."}`, http.StatusBadRequest)
 		return
 	}
-	by, err := requirePerson(r)
+	by, err := requirePerson(r, "a note")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -396,7 +399,7 @@ func (s *siteNoteServer) handleRedact(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `a reason is required to redact a note: {"reason": "..."}`, http.StatusBadRequest)
 		return
 	}
-	by, err := requirePerson(r)
+	by, err := requirePerson(r, "a note")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

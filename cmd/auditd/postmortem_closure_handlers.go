@@ -38,7 +38,7 @@ func (s *closureServer) handleRecord(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `a closure is {"run_id": "plr_...", "kind": "policy|accepted", "reason": "..."}`, http.StatusBadRequest)
 		return
 	}
-	by, err := requirePerson(r)
+	by, err := requirePerson(r, "a closure")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

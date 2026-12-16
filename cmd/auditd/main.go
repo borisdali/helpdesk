@@ -749,7 +749,7 @@ func (s *server) handleAcknowledgeForks(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, `a reason is required: {"reason": "..."}`, http.StatusBadRequest)
 		return
 	}
-	by, err := requirePerson(r)
+	by, err := requirePerson(r, "acknowledging a fork")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

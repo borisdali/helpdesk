@@ -333,7 +333,7 @@ func TestSiteNoteHandlers_AServiceAccountActingForNobodyIsNotAnAuthor(t *testing
 	}
 	// Create is the one with no role in the way: it must be refused for the author, with the reason.
 	w := noteCall(t, s.handleCreate, "POST", "/x", protectLoader, nobody)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "needs a named person") || !strings.Contains(w.Body.String(), `"gateway"`) {
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "a note needs a named person") || !strings.Contains(w.Body.String(), `"gateway"`) {
 		t.Errorf("create: %d %q, want 400 saying a note needs a named person and naming the service account", w.Code, w.Body)
 	}
 	if all, _ := s.store.List(context.Background(), audit.SiteNoteQuery{}); len(all) != 1 {

@@ -27,6 +27,37 @@ func TestNoteProvenance(t *testing.T) {
 	}
 }
 
+// A version stored with no label printed as "version  stored", a hole, on the real postmortem of
+// plr_9acc1696. It is shown by its id instead, which is also what a hypothesis cites.
+func TestRecurrenceChanges_AVersionWithNoLabelIsShownByItsID(t *testing.T) {
+	base := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	src := changeSources{
+		Versions: func(string) ([]playbookRef, error) {
+			return []playbookRef{
+				{PlaybookID: "pb_3ef8ea5a", Version: "", Source: "generated", CreatedAt: base.Add(time.Hour)},
+				{PlaybookID: "pb_labelled", Version: "2.0", Source: "system", CreatedAt: base.Add(2 * time.Hour)},
+			}, nil
+		},
+		SeriesNotes: func(string) ([]audit.SiteNote, error) { return nil, nil },
+	}
+	g := recurrenceGroup{Attribution: "x", Occurrences: []occurrence{
+		{RunID: "plr_a", At: base, Series: []string{"pbs_x"}}, {RunID: "plr_b", At: base.Add(24 * time.Hour), Series: []string{"pbs_x"}}}}
+	var all []string
+	for _, it := range recurrenceChanges(g, src).Items {
+		all = append(all, it.What)
+	}
+	got := strings.Join(all, "\n")
+	if !strings.Contains(got, "pbs_x: version pb_3ef8ea5a stored (source generated)") {
+		t.Errorf("an unlabelled version should be shown by its id:\n%s", got)
+	}
+	if !strings.Contains(got, "pbs_x: version 2.0 stored (source system)") {
+		t.Errorf("a labelled version keeps its label:\n%s", got)
+	}
+	if strings.Contains(got, "version  stored") {
+		t.Errorf("a hole where the version should be:\n%s", got)
+	}
+}
+
 // A lesson from an earlier postmortem is listed, as one, among what changed before the next
 // occurrence: it is how the next postmortem of a class shows the loop closing.
 func TestRecurrenceChanges_NamesWhereANoteCameFrom(t *testing.T) {

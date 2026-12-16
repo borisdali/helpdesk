@@ -147,6 +147,15 @@ func TestPostmortemSameClass_DrawsNothingFromFewerThanThree(t *testing.T) {
 	}
 }
 
+// The postmortem of the middle one of three has one earlier run; it read "the 1 earlier ones".
+func TestEarlierRuns(t *testing.T) {
+	for n, want := range map[int]string{1: "the 1 earlier one", 2: "the 2 earlier ones", 5: "the 5 earlier ones"} {
+		if got := earlierRuns(n); got != want {
+			t.Errorf("earlierRuns(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
 func TestPostmortemHead_AFailedReadOfTheClassIsNotPassedOffAsNoEarlierIncident(t *testing.T) {
 	n := restoreNarrative(time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC))
 	out, _ := buildPostmortem(postmortemInput{N: n, GroupErr: "gateway returned 500"}, "")
@@ -192,14 +201,22 @@ type postmortemGateway struct {
 
 func newPostmortemGateway(t *testing.T, origin string) *postmortemGateway {
 	t.Helper()
+	// 120s, 100s, 90s: the class moved too little to be called faster, so a model is not asked.
+	return newPostmortemGatewayWithClass(t, origin, 120, 100, 90)
+}
+
+// newPostmortemGatewayWithClass is newPostmortemGateway with the work time, in seconds, of the
+// three occurrences of the class, for a test that needs the class to have got faster or slower.
+func newPostmortemGatewayWithClass(t *testing.T, origin string, first, second, third int) *postmortemGateway {
+	t.Helper()
 	g := &postmortemGateway{}
 	base := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
 	narrative := restoreNarrative(base.Add(2 * 24 * time.Hour))
 	narrative.IncidentRecord.Origin = origin
 	listing := audit.IncidentListing{Incidents: []audit.IncidentWithSeries{
-		withSeries(resolvedIncident("b1", "missing-data-directory", base, 120, false), "pbs_x"),
-		withSeries(resolvedIncident("b2", "missing-data-directory", base.Add(24*time.Hour), 100, false), "pbs_x"),
-		withSeries(resolvedIncident("b3", "missing-data-directory", base.Add(2*24*time.Hour), 90, false), "pbs_x"),
+		withSeries(resolvedIncident("b1", "missing-data-directory", base, first, false), "pbs_x"),
+		withSeries(resolvedIncident("b2", "missing-data-directory", base.Add(24*time.Hour), second, false), "pbs_x"),
+		withSeries(resolvedIncident("b3", "missing-data-directory", base.Add(2*24*time.Hour), third, false), "pbs_x"),
 	}}
 	for i := range listing.Incidents {
 		listing.Incidents[i].TargetKey = "prod"
@@ -331,8 +348,34 @@ func TestPostmortemWith_AFaultInjectedIncidentMayFileItsNotes(t *testing.T) {
 	}
 }
 
+// The real run on plr_9acc1696: a version stored in the window and the class still "same". The
+// model was asked and wrote circular causes; it is not asked, though the change is still listed.
+func TestPostmortemWith_AChangeOnRecordWithNoMovementAsksNoModel(t *testing.T) {
+	g := newPostmortemGateway(t, "real") // 120s, 100s, 90s: the class did not move enough
+	asked := false
+	completer := func(context.Context, string) (string, error) {
+		asked = true
+		return `{"hypotheses":[]}`, nil
+	}
+	out, err := postmortemWith(io.Discard, pmCfg(g, ""), "plr_b3", postmortemOpts{learningOpts: learningOpts{Completer: completer, Model: "m"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked {
+		t.Errorf("a model was asked about a class that did not move")
+	}
+	for _, want := range []string{"No hypothesis asked for", "pbs_x: version 1.1 stored"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report lacks %q (the change on record is still listed, and the report says why no model was asked):\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Hypothesis, not a finding") {
+		t.Errorf("no hypothesis text when none was asked for:\n%s", out)
+	}
+}
+
 func TestPostmortemWith_HypothesisCitesOnlyWhatIsOnRecord(t *testing.T) {
-	g := newPostmortemGateway(t, "real")
+	g := newPostmortemGatewayWithClass(t, "real", 300, 100, 90) // the class got faster: there is a movement to explain
 	var prompt string
 	completer := func(_ context.Context, p string) (string, error) {
 		prompt = p

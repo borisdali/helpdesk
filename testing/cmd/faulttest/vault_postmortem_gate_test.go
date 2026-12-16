@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,8 +17,10 @@ import (
 
 // A hypothesis answers "why did this move". On the first real run a model was asked about an
 // incident whose class the recurrence loop called "same", with nothing recorded as changed, and it
-// accounted for a 6-second difference with the two entries of the "not on record" list. So a model
-// is asked only when something changed or the class got faster or slower.
+// accounted for a 6-second difference with the two entries of the "not on record" list. Then, with
+// a stored version on record and the class still "same", it wrote circular and ungrounded causes,
+// each "resting on" that version. So a model is asked only when the class got faster or slower:
+// a change on record is listed, not explained, while the number has not moved.
 
 func TestNothingToExplain(t *testing.T) {
 	withChange := changeSet{Items: []changeItem{{Ref: "pb_1", What: "version stored"}}}
@@ -29,9 +32,13 @@ func TestNothingToExplain(t *testing.T) {
 		{"nothing changed and the class is the same", postmortemInput{Group: &recurrenceGroup{Verdict: recurrenceSame}}, false},
 		{"nothing changed and there is too little data", postmortemInput{Group: &recurrenceGroup{Verdict: learningNotEnough}}, false},
 		{"the first of its class", postmortemInput{}, false},
-		{"a change is on record", postmortemInput{Changes: withChange, Group: &recurrenceGroup{Verdict: recurrenceSame}}, true},
+		// The real run on plr_9acc1696: a version stored in the window, the class "same".
+		{"a change is on record but the class is the same", postmortemInput{Changes: withChange, Group: &recurrenceGroup{Verdict: recurrenceSame}}, false},
+		{"a change is on record and there is too little data", postmortemInput{Changes: withChange, Group: &recurrenceGroup{Verdict: learningNotEnough}}, false},
+		{"a change is on record and it is the first of its class", postmortemInput{Changes: withChange}, false},
 		{"the class got slower", postmortemInput{Group: &recurrenceGroup{Verdict: recurrenceSlower}}, true},
 		{"the class got faster", postmortemInput{Group: &recurrenceGroup{Verdict: recurrenceFaster}}, true},
+		{"slower with a change on record", postmortemInput{Changes: withChange, Group: &recurrenceGroup{Verdict: recurrenceSlower}}, true},
 	} {
 		got := nothingToExplain(c.in)
 		if (got == "") != c.explained {
@@ -113,14 +120,34 @@ func TestPostmortemTail_SaysWhichFollowUpsAreFiled(t *testing.T) {
 	for i, b := range breaches {
 		all[b.Key()] = "note_" + string(rune('a'+i))
 	}
-	allOut := tail(all)
+	var awaiting []string
+	for _, id := range all {
+		awaiting = append(awaiting, id)
+	}
+	sort.Strings(awaiting)
+	allOut := postmortemTail(postmortemInput{N: n, Filed: all, Awaiting: awaiting}, breaches)
 	if strings.Contains(allOut, "Nothing above is filed") || strings.Contains(allOut, "--file-notes") {
 		t.Errorf("every follow-up is filed, and the report must not say otherwise or offer to file them again:\n%s", allOut)
 	}
-	for _, want := range []string{"All of the above are filed as proposed site notes", "dba_lead", "faulttest vault note confirm note_a"} {
+	for _, want := range []string{"All of the above are filed as site notes", "dba_lead"} {
 		if !strings.Contains(allOut, want) {
 			t.Errorf("all filed: lacks %q:\n%s", want, allOut)
 		}
+	}
+	// Every note still waiting is named, not the first only: on the real run with two filed, the
+	// hint offered one to confirm and the other was left for someone to notice.
+	for _, id := range awaiting {
+		if !strings.Contains(allOut, "faulttest vault note confirm "+id+" --operator") {
+			t.Errorf("no confirm hint for %s:\n%s", id, allOut)
+		}
+	}
+	// A filed note that was confirmed or retired since is not offered for confirmation.
+	settled := postmortemTail(postmortemInput{N: n, Filed: all, Awaiting: awaiting[:1]}, breaches)
+	if strings.Contains(settled, "vault note confirm "+awaiting[1]) || !strings.Contains(settled, "vault note confirm "+awaiting[0]) {
+		t.Errorf("only the note still proposed is offered for confirmation:\n%s", settled)
+	}
+	if none := postmortemTail(postmortemInput{N: n, Filed: all}, breaches); strings.Contains(none, "vault note confirm") || !strings.Contains(none, "None is waiting for a confirmation") {
+		t.Errorf("nothing is waiting, and the report must not tell anyone to confirm:\n%s", none)
 	}
 
 	some := tail(map[string]string{breaches[0].Key(): "note_x"})

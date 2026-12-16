@@ -103,7 +103,8 @@ func playbookChanges(l playbookLoop, src changeSources) changeSet {
 	}
 	for i := from + 1; i <= to; i++ {
 		prev, cur := stored[i-1], stored[i]
-		what := fmt.Sprintf("%s stored (source %s", cur.Version, blankOr(cur.Source, "unknown"))
+		curName, prevName := versionName(cur.Version, cur.PlaybookID), versionName(prev.Version, prev.PlaybookID)
+		what := fmt.Sprintf("%s stored (source %s", curName, blankOr(cur.Source, "unknown"))
 		if cur.JudgeVerdict != "" {
 			what += ", judge " + cur.JudgeVerdict
 			if cur.JudgeModel != "" {
@@ -115,19 +116,19 @@ func playbookChanges(l playbookLoop, src changeSources) changeSet {
 		after, errA := src.Playbook(cur.PlaybookID)
 		switch {
 		case errB != nil || errA != nil:
-			what += "; its text could not be compared with " + prev.Version
+			what += "; its text could not be compared with " + prevName
 		default:
-			what += ": " + strings.Join(summarizeTextChange(before, after), "; ") + " (against " + prev.Version + ")"
+			what += ": " + strings.Join(summarizeTextChange(before, after), "; ") + " (against " + prevName + ")"
 		}
 		cs.Items = append(cs.Items, changeItem{Ref: cur.PlaybookID, At: cur.CreatedAt, What: what})
 
 		notes, err := src.NotesUsedBy(cur.PlaybookID)
 		if err != nil {
-			cs.NotRecorded = append(cs.NotRecorded, fmt.Sprintf("the site notes %s was built with could not be read: %v", cur.Version, err))
+			cs.NotRecorded = append(cs.NotRecorded, fmt.Sprintf("the site notes %s was built with could not be read: %v", curName, err))
 			continue
 		}
 		for _, n := range notes {
-			line := fmt.Sprintf("%s was built with site note %s (%s): %q", cur.Version, n.NoteID, noteProvenance(n), n.Text)
+			line := fmt.Sprintf("%s was built with site note %s (%s): %q", curName, n.NoteID, noteProvenance(n), n.Text)
 			if n.Status != audit.NoteConfirmed {
 				line += " (now " + n.Status + ")"
 			}
@@ -167,7 +168,7 @@ func recurrenceChanges(g recurrenceGroup, src changeSources) changeSet {
 		for _, v := range versions {
 			if in(v.CreatedAt) {
 				cs.Items = append(cs.Items, changeItem{Ref: v.PlaybookID, At: v.CreatedAt,
-					What: fmt.Sprintf("%s: version %s stored (source %s)", s, v.Version, blankOr(v.Source, "unknown"))})
+					What: fmt.Sprintf("%s: version %s stored (source %s)", s, versionName(v.Version, v.PlaybookID), blankOr(v.Source, "unknown"))})
 			}
 		}
 		notes, err := src.SeriesNotes(s)
@@ -214,6 +215,13 @@ func noteProvenance(n audit.SiteNote) string {
 
 func sortChanges(items []changeItem) {
 	sort.SliceStable(items, func(i, j int) bool { return items[i].At.Before(items[j].At) })
+}
+
+// versionName is how a stored version is shown: its label, or its id when it has none. A version
+// stored with no label printed as "version  stored" (two spaces, a hole) on a real postmortem, and
+// the id is what a hypothesis cites, so a reader can tell which version is meant.
+func versionName(label, id string) string {
+	return blankOr(label, id)
 }
 
 func blankOr(s, alt string) string {

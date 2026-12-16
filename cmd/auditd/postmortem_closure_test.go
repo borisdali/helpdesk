@@ -71,8 +71,10 @@ func TestClosureHandlers_Refusals(t *testing.T) {
 		}
 	}
 	// A service account acting for nobody it can name is not a person.
-	if w := noteCall(t, s.handleRecord, "POST", "/x", `{"run_id":"plr_real","kind":"accepted","reason":"r"}`, nobody); w.Code != http.StatusBadRequest {
-		t.Errorf("no named person: %d %q, want 400", w.Code, w.Body)
+	// The refusal names the act: it once said "a note needs a named person" to someone closing a postmortem.
+	w := noteCall(t, s.handleRecord, "POST", "/x", `{"run_id":"plr_real","kind":"accepted","reason":"r"}`, nobody)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "a closure needs a named person") || strings.Contains(w.Body.String(), "a note") {
+		t.Errorf("no named person: %d %q, want 400 saying a closure needs a named person", w.Code, w.Body)
 	}
 	recs, _ := s.store.PostmortemClosures(context.Background(), "")
 	if len(recs) != 0 {

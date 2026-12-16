@@ -33,11 +33,37 @@ type postmortemInput struct {
 	GroupErr string
 	// Filed maps a breach's Key to the note that already carries it.
 	Filed map[string]string
+	// Awaiting are the ids, in order, of the Filed notes that are still proposed: the ones a
+	// dba_lead has yet to confirm. A filed note that was confirmed or retired since is not one.
+	Awaiting []string
 	// Lessons are the notes people put on this run through the postmortem, in their own words.
 	Lessons []audit.SiteNote
 	// Closure is how a person closed the follow-up without a lesson (the latest, when there are
 	// several), or nil.
 	Closure *audit.ClosureRecord
+}
+
+// earlierRuns says how many earlier occurrences there were, in the singular for one: it once read
+// "the 1 earlier ones".
+func earlierRuns(n int) string {
+	if n == 1 {
+		return "the 1 earlier one"
+	}
+	return fmt.Sprintf("the %d earlier ones", n)
+}
+
+// awaitingOf lists, sorted, the filed notes that are still proposed.
+func awaitingOf(filed map[string]string, notes []audit.SiteNote) []string {
+	var out []string
+	for _, id := range filed {
+		for _, n := range notes {
+			if n.NoteID == id && n.Status == audit.NoteProposed {
+				out = append(out, id)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // pmClip shortens text to n characters on one line.
@@ -419,8 +445,8 @@ func pmSameClass(in postmortemInput) string {
 		fmt.Fprintf(&b, "This is the first on record, so it is the baseline: %s of work (the runs added up, without the waits between them).\n", rdSpan(this.WorkSeconds))
 		return b.String()
 	}
-	fmt.Fprintf(&b, "Work time (the runs added up, without the waits): this one %s; the %d earlier ones, median %s.\n",
-		rdSpan(this.WorkSeconds), len(earlier), rdSpan(int64(median(earlier)+0.5)))
+	fmt.Fprintf(&b, "Work time (the runs added up, without the waits): this one %s; %s, median %s.\n",
+		rdSpan(this.WorkSeconds), earlierRuns(len(earlier)), rdSpan(int64(median(earlier)+0.5)))
 	fmt.Fprintf(&b, "Across the class the loop's verdict is %q.\n", strings.ReplaceAll(g.Verdict, "_", " "))
 	return b.String()
 }
@@ -452,11 +478,16 @@ func postmortemTail(in postmortemInput, breaches []recoveryBreach) string {
 			}
 		}
 		switch {
-		case filed == len(breaches):
+		case filed == len(breaches) && len(in.Awaiting) > 0:
 			// Said on the first real run, where the notes were filed and the report still read
-			// "Nothing above is filed".
-			b.WriteString("\nAll of the above are filed as proposed site notes. They change nothing until a person with the dba_lead role confirms them:\n")
-			fmt.Fprintf(&b, "  faulttest vault note confirm %s --operator <a dba_lead>\n", ids[0])
+			// "Nothing above is filed". Every note still waiting is named: with two filed, the
+			// hint once offered the first only.
+			b.WriteString("\nAll of the above are filed as site notes. A proposed one changes nothing until a person with the dba_lead role confirms it:\n")
+			for _, id := range in.Awaiting {
+				fmt.Fprintf(&b, "  faulttest vault note confirm %s --operator <a dba_lead>\n", id)
+			}
+		case filed == len(breaches):
+			b.WriteString("\nAll of the above are filed as site notes. None is waiting for a confirmation (each was confirmed or retired).\n")
 		case filed > 0:
 			fmt.Fprintf(&b, "\n%d of the %d above are filed. To file the rest as proposed site notes under your name, for a person with the dba_lead role to confirm:\n", filed, len(breaches))
 			fmt.Fprintf(&b, "  faulttest vault postmortem %s --file-notes --operator <you>\n", run)
@@ -475,6 +506,11 @@ func postmortemTail(in postmortemInput, breaches []recoveryBreach) string {
 			}
 			fmt.Fprintf(&b, "- %s (%s, by %s, on %s): %s\n", n.NoteID, n.Status, n.CreatedBy, n.SeriesID, pmClip(text, 400))
 		}
+		for _, n := range in.Lessons {
+			if n.Status == audit.NoteProposed {
+				fmt.Fprintf(&b, "\nA proposed lesson waits for a person with the dba_lead role:\n  faulttest vault note confirm %s --operator <a dba_lead>\n", n.NoteID)
+			}
+		}
 	}
 	run := in.N.IncidentID
 	if rec != nil {
@@ -488,7 +524,8 @@ func postmortemTail(in postmortemInput, breaches []recoveryBreach) string {
 		if c.Owner != "" {
 			fmt.Fprintf(&b, "  owner: %s\n", c.Owner)
 		}
-	} else if len(breaches) > 0 {
+	} else if len(breaches) > 0 && len(in.Lessons) == 0 {
+		// Not offered once a person has recorded a lesson: it would no longer be "without one".
 		fmt.Fprintf(&b, "\nTo close it without a lesson, as a decision with a name and a reason:\n  faulttest vault postmortem close %s --kind policy|accepted --reason \"...\" --operator <you>\n", run)
 	}
 	b.WriteString("\n## For a person to write\n\n")
