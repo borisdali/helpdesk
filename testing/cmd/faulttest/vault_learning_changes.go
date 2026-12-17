@@ -180,14 +180,14 @@ func recurrenceChanges(g recurrenceGroup, src changeSources) changeSet {
 		label := func(id string) string {
 			for _, v := range versions {
 				if v.PlaybookID == id {
-					return versionName(v.Version, id)
+					return versionRef(v.Version, id)
 				}
 			}
 			return id
 		}
 		for _, v := range versions {
 			if in(v.CreatedAt) {
-				what := fmt.Sprintf("%s: version %s stored (source %s)", s, versionName(v.Version, v.PlaybookID), blankOr(v.Source, "unknown"))
+				what := fmt.Sprintf("%s: version %s stored (source %s)", s, versionRef(v.Version, v.PlaybookID), blankOr(v.Source, "unknown"))
 				if recorded {
 					if runs := usedBy[v.PlaybookID]; len(runs) > 0 {
 						what += "; used by " + strings.Join(runs, ", ")
@@ -196,6 +196,23 @@ func recurrenceChanges(g recurrenceGroup, src changeSources) changeSet {
 					}
 				}
 				cs.Items = append(cs.Items, changeItem{Ref: v.PlaybookID, At: v.CreatedAt, What: what})
+				// What it was built with. A version used by the class is listed with its notes, so that the
+				// report says the note is in the version and not only that a note was confirmed and a
+				// version was used: that link was read from `vault diff` and not from the postmortem.
+				if src.NotesUsedBy != nil {
+					used, nerr := src.NotesUsedBy(v.PlaybookID)
+					if nerr != nil {
+						cs.NotRecorded = append(cs.NotRecorded, fmt.Sprintf("the site notes %s was built with could not be read: %v", versionRef(v.Version, v.PlaybookID), nerr))
+					}
+					for _, n := range used {
+						text := n.Text
+						if n.Redacted() {
+							text = "[text removed]"
+						}
+						cs.Items = append(cs.Items, changeItem{Ref: n.NoteID, At: v.CreatedAt,
+							What: fmt.Sprintf("%s: version %s was built with site note %s (%s): %q", s, versionRef(v.Version, v.PlaybookID), n.NoteID, noteProvenance(n), text)})
+					}
+				}
 			}
 		}
 		// The class moving from one version to another is a change in what ran, whatever was stored.
@@ -207,7 +224,7 @@ func recurrenceChanges(g recurrenceGroup, src changeSources) changeSet {
 			}
 			if prev != "" && id != prev {
 				cs.Items = append(cs.Items, changeItem{Ref: id, At: o.At,
-					What: fmt.Sprintf("%s: the class ran version %s (%s) where it had run %s (%s)", s, label(id), o.RunID, label(prev), prevRun)})
+					What: fmt.Sprintf("%s: the class ran version %s in %s where it had run %s in %s", s, label(id), o.RunID, label(prev), prevRun)})
 			}
 			prev, prevRun = id, o.RunID
 		}
@@ -279,6 +296,37 @@ func sortChanges(items []changeItem) {
 // the id is what a hypothesis cites, so a reader can tell which version is meant.
 func versionName(label, id string) string {
 	return blankOr(label, id)
+}
+
+// ranVersions says, for one occurrence of a class, which version of each series its runs started with,
+// as "label (id)": the label is looked up among the series' stored versions and, when it cannot be, the
+// id stands alone. A series whose runs recorded no version is not in the map.
+func ranVersions(o occurrence, src changeSources) map[string]string {
+	out := map[string]string{}
+	for series, id := range o.Used {
+		label := ""
+		if src.Versions != nil {
+			if vs, err := src.Versions(series); err == nil {
+				for _, v := range vs {
+					if v.PlaybookID == id {
+						label = v.Version
+					}
+				}
+			}
+		}
+		out[series] = versionRef(label, id)
+	}
+	return out
+}
+
+// versionRef is versionName with the id beside the label, for a list of what ran in a class: two
+// drafts of a series were both labelled 1.2, and a line that read "version 1.2 stored; used by
+// plr_x" next to one that read "version 1.2 stored; no run used it" could not be told apart.
+func versionRef(label, id string) string {
+	if strings.TrimSpace(label) == "" {
+		return id
+	}
+	return label + " (" + id + ")"
 }
 
 func blankOr(s, alt string) string {

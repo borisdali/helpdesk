@@ -13,6 +13,38 @@ import (
 	"helpdesk/testing/faultlib"
 )
 
+// The real `list` said "(since, not with: the runs do not record the version)" after the runs had
+// recorded it. With what each later run recorded, it says how many ran the version.
+func TestLoopStateOf_SaysHowManyLaterRunsRanTheVersion(t *testing.T) {
+	t0 := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	confirmed := audit.SiteNote{NoteID: "n_c", Status: audit.NoteConfirmed, Source: audit.NotePostmortem, ConfirmedBy: "alice@example.com"}
+	base := func(ran func(loopVersion) (int, int)) loopInput {
+		return loopInput{
+			Breaches: []recoveryBreach{{Kind: breachRTO}}, Notes: []audit.SiteNote{confirmed},
+			Versions: map[string][]loopVersion{"n_c": {{Series: "pbs_r", Version: "1.2", PlaybookID: "pb_two", Active: true, StoredAt: t0}}},
+			Later:    func(loopVersion) (int, string) { return 3, recurrenceSame },
+			Ran:      ran,
+		}
+	}
+	s := loopStateOf(base(func(loopVersion) (int, int) { return 3, 3 }))
+	for _, want := range []string{"pbs_r 1.2 (pb_two, active)", "3 later occurrence(s)", "3 of them ran this version", "(3 recorded a version)"} {
+		if !strings.Contains(s.Detail, want) {
+			t.Errorf("detail lacks %q: %q", want, s.Detail)
+		}
+	}
+	if strings.Contains(s.Detail, "do not record") {
+		t.Errorf("the runs DO record the version now: %q", s.Detail)
+	}
+	// Some ran another version: said so, and not counted as running this one.
+	if s := loopStateOf(base(func(loopVersion) (int, int) { return 1, 3 })); !strings.Contains(s.Detail, "1 of them ran this version") {
+		t.Errorf("detail = %q, want 1 of the later runs to have run it", s.Detail)
+	}
+	// None recorded a version: only "since", and says why.
+	if s := loopStateOf(base(func(loopVersion) (int, int) { return 0, 0 })); !strings.Contains(s.Detail, "since, not with: those runs recorded no version") {
+		t.Errorf("detail = %q, want the gap named", s.Detail)
+	}
+}
+
 func TestLoopStateOf(t *testing.T) {
 	t0 := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
 	breached := []recoveryBreach{{Kind: breachRTO}}
@@ -59,7 +91,7 @@ func TestLoopStateOf(t *testing.T) {
 			[]string{"pbs_r 1.8 (active)", "0 later occurrence(s)", "not enough data"}, []string{"since, not with"}},
 		{"built into a version, some later", loopInput{Breaches: breached, Notes: []audit.SiteNote{confirmed},
 			Versions: map[string][]loopVersion{"n_c": {ver("pbs_r", "1.7", false, t0.Add(-time.Hour)), ver("pbs_r", "1.8", false, t0)}}, Later: later(2, recurrenceFaster)}, loopInVersion, false,
-			[]string{"pbs_r 1.8", "2 later occurrence(s)", `"faster"`, "since, not with: the runs do not record the version"}, []string{"1.7"}},
+			[]string{"pbs_r 1.8", "2 later occurrence(s)", `"faster"`, "since, not with: which version those runs ran was not read"}, []string{"1.7"}},
 		{"built into a version, later occurrences unknown", loopInput{Breaches: breached, Notes: []audit.SiteNote{confirmed},
 			Versions: map[string][]loopVersion{"n_c": {ver("pbs_r", "1.8", false, t0)}}, Later: later(-1, "")}, loopInVersion, false,
 			[]string{"pbs_r 1.8"}, []string{"later occurrence"}},
@@ -227,8 +259,8 @@ func TestPostmortemLoops_EachIncidentWhereItsFollowUpStands(t *testing.T) {
 		t.Errorf("B = %+v, want proposed", s)
 	}
 	c := by["plr_c"].State
-	if c.State != loopInVersion || !strings.Contains(c.Detail, "pbs_pgbackrest_pitr_remediate 1.8 (active)") {
-		t.Errorf("C = %+v, want in a version, 1.8 active", c)
+	if c.State != loopInVersion || !strings.Contains(c.Detail, "pbs_pgbackrest_pitr_remediate 1.8 (pb_18, active)") {
+		t.Errorf("C = %+v, want in a version, 1.8 with its id, active", c)
 	}
 	// Version 1.8 was stored after C and before D and E: of the class's incidents, D and E are later.
 	if !strings.Contains(c.Detail, "2 later occurrence(s)") {

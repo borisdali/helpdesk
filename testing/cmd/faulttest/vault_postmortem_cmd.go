@@ -70,8 +70,15 @@ func gatherPostmortem(gatewayURL, apiKey, runID string) (postmortemInput, error)
 		}
 	}
 	if in.Group != nil {
+		src := gatewayChangeSources(gatewayURL, apiKey)
 		if pair, ok := previousOccurrence(*in.Group, rec.EntryRunID); ok {
-			in.Changes = recurrenceChanges(pair, gatewayChangeSources(gatewayURL, apiKey))
+			in.Changes = recurrenceChanges(pair, src)
+		}
+		for _, o := range in.Group.Occurrences {
+			if o.RunID == rec.EntryRunID {
+				in.Ran = ranVersions(o, src)
+				break
+			}
 		}
 	}
 	return in, nil

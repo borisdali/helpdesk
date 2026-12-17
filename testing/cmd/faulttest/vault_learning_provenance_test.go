@@ -50,7 +50,7 @@ func TestRecurrenceChanges_AVersionWithNoLabelIsShownByItsID(t *testing.T) {
 	if !strings.Contains(got, "pbs_x: version pb_3ef8ea5a stored (source generated)") {
 		t.Errorf("an unlabelled version should be shown by its id:\n%s", got)
 	}
-	if !strings.Contains(got, "pbs_x: version 2.0 stored (source system)") {
+	if !strings.Contains(got, "pbs_x: version 2.0 (pb_labelled) stored (source system)") {
 		t.Errorf("a labelled version keeps its label:\n%s", got)
 	}
 	if strings.Contains(got, "version  stored") {

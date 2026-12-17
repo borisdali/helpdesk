@@ -271,7 +271,7 @@ func TestPostmortemWith_ComparesWithTheLastOccurrenceAndFilesNothingUnlessAsked(
 	}
 	for _, want := range []string{
 		"Seen 3 time(s)", "this is number 3",
-		"What changed since the class was last seen", "pbs_x: version 1.1 stored (source system)", // stored between b2 and b3
+		"What changed since the class was last seen", "pbs_x: version 1.1 (pb_v2) stored (source system)", // stored between b2 and b3
 		"Nothing above is filed",
 	} {
 		if !strings.Contains(out, want) {
@@ -364,7 +364,7 @@ func TestPostmortemWith_AChangeOnRecordWithNoMovementAsksNoModel(t *testing.T) {
 	if asked {
 		t.Errorf("a model was asked about a class that did not move")
 	}
-	for _, want := range []string{"No hypothesis asked for", "pbs_x: version 1.1 stored"} {
+	for _, want := range []string{"No hypothesis asked for", "pbs_x: version 1.1 (pb_v2) stored"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q (the change on record is still listed, and the report says why no model was asked):\n%s", want, out)
 		}

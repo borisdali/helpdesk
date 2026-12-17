@@ -46,13 +46,20 @@ const (
 // loopVersion is a playbook version a confirmed note was built into.
 type loopVersion struct {
 	Series, Version string
-	Active          bool
-	StoredAt        time.Time
+	// PlaybookID is the version's id, which the runs record: two versions of a series can carry one label.
+	PlaybookID string
+	Active     bool
+	StoredAt   time.Time
 }
 
 func (v loopVersion) label() string {
 	s := v.Series + " " + blankOr(v.Version, "(version not resolved)")
-	if v.Active {
+	switch {
+	case v.PlaybookID != "" && v.Active:
+		s += " (" + v.PlaybookID + ", active)"
+	case v.PlaybookID != "":
+		s += " (" + v.PlaybookID + ")"
+	case v.Active:
 		s += " (active)"
 	}
 	return s
@@ -70,6 +77,9 @@ type loopInput struct {
 	// Later counts the later occurrences of the incident's class since a version was stored, and the
 	// recurrence loop's verdict for the class. A negative count means it could not be told.
 	Later func(v loopVersion) (n int, verdict string)
+	// Ran counts, among the class's later occurrences, how many recorded which version they ran (known)
+	// and how many of those ran this one (used). Nil when that was not read.
+	Ran func(v loopVersion) (used, known int)
 	// Unknown says what could not be read, which keeps "no follow-up" from being claimed.
 	Unknown string
 }
@@ -118,8 +128,18 @@ func loopStateOf(in loopInput) loopState {
 			if n, verdict := in.Later(*best); n >= 0 {
 				detail += fmt.Sprintf(": %d later occurrence(s) of the class since it was stored, the loop says %q", n, strings.ReplaceAll(verdict, "_", " "))
 				if n > 0 {
-					// The runs record the series, not the version they used.
-					detail += " (since, not with: the runs do not record the version)"
+					// "with" needs the version each run recorded; where none did, it is only "since".
+					switch {
+					case in.Ran == nil:
+						detail += " (since, not with: which version those runs ran was not read)"
+					default:
+						used, known := in.Ran(*best)
+						if known == 0 {
+							detail += " (since, not with: those runs recorded no version)"
+						} else {
+							detail += fmt.Sprintf("; %d of them ran this version, as each run recorded it (%d recorded a version)", used, known)
+						}
+					}
 				}
 			}
 		}
@@ -312,7 +332,7 @@ func postmortemLoops(cfg *HarnessConfig, o loopOpts) ([]loopRow, loopFooter, err
 			info := cache.get(cfg, n.SeriesID)
 			for _, ev := range resolveEmbedded(cfg, n.SeriesID, d.Uses, cache) {
 				versionsOf[n.NoteID] = append(versionsOf[n.NoteID], loopVersion{
-					Series: ev.SeriesID, Version: ev.Version, Active: ev.Active, StoredAt: info.byID[ev.PlaybookID].CreatedAt})
+					Series: ev.SeriesID, Version: ev.Version, PlaybookID: ev.PlaybookID, Active: ev.Active, StoredAt: info.byID[ev.PlaybookID].CreatedAt})
 			}
 		}
 	}
@@ -350,6 +370,24 @@ func postmortemLoops(cfg *HarnessConfig, o loopOpts) ([]loopRow, loopFooter, err
 				}
 			}
 			return n, g.Verdict
+		}
+		in.Ran = func(v loopVersion) (int, int) {
+			if g == nil {
+				return 0, 0
+			}
+			used, known := 0, 0
+			for _, o := range g.Occurrences {
+				if !o.At.After(v.StoredAt) {
+					continue
+				}
+				if id := o.Used[v.Series]; id != "" {
+					known++
+					if id == v.PlaybookID {
+						used++
+					}
+				}
+			}
+			return used, known
 		}
 		row.State = loopStateOf(in)
 		// An incident with no breach is listed only when asked for, or when someone acted on it anyway.

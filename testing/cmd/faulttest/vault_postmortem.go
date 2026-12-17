@@ -33,6 +33,11 @@ type postmortemInput struct {
 	GroupErr string
 	// Filed maps a breach's Key to the note that already carries it.
 	Filed map[string]string
+	// Ran maps each playbook series the incident's runs used to the version it started with, shown as
+	// "label (id)", as the runs recorded it. It is what lets the timeline say which version carried out
+	// each hop: the "what changed" section lists only a CHANGE since the class was last seen, so on the
+	// second run of a new version it said "no change on record" and nothing said which version ran.
+	Ran map[string]string
 	// Awaiting are the ids, in order, of the Filed notes that are still proposed: the ones a
 	// dba_lead has yet to confirm. A filed note that was confirmed or retired since is not one.
 	Awaiting []string
@@ -222,7 +227,11 @@ func postmortemHead(in postmortemInput) string {
 	// 2. Timeline: the chapters in the order they ran, then the events that carry a time.
 	b.WriteString("\n## Timeline\n\n")
 	for _, h := range pmHops(n) {
-		line := fmt.Sprintf("- %s: %s (run %s)", h.Label, blankOr(h.Playbook, "no playbook recorded"), blankOr(h.RunID, "none"))
+		ran := ""
+		if v := in.Ran[h.Playbook]; v != "" {
+			ran = " version " + v
+		}
+		line := fmt.Sprintf("- %s: %s%s (run %s)", h.Label, blankOr(h.Playbook, "no playbook recorded"), ran, blankOr(h.RunID, "none"))
 		if h.Outcome != "" {
 			line += ", " + h.Outcome
 		}

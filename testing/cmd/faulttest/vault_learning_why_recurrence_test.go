@@ -79,8 +79,8 @@ func TestLearningReport_RecurrenceShowsRecordedChangesForAClassThatMoved(t *test
 	for _, want := range []string{
 		"bloat: slower",
 		"What changed, as recorded (bloat, ",
-		"pbs_x: version 1.1 stored (source system)", // inside the window
-		"pbs_x: site note note_mid confirmed",       // inside the window
+		"pbs_x: version 1.1 (pb_mid) stored (source system)", // inside the window
+		"pbs_x: site note note_mid confirmed",                // inside the window
 		notRecordedVersion,
 	} {
 		if !strings.Contains(out, want) {
