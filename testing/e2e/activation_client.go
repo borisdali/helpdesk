@@ -41,9 +41,9 @@ func (c *GatewayClient) postStatus(ctx context.Context, path string, payload map
 }
 
 // PlaybookActivateReason calls POST /api/v1/fleet/playbooks/{id}/activate with a reason and
-// returns the status, whatever it is.
+// returns the status, whatever it is. It sends force, for the reason PlaybookActivate does.
 func (c *GatewayClient) PlaybookActivateReason(ctx context.Context, id, reason string) (int, map[string]any, string, error) {
-	return c.postStatus(ctx, "/api/v1/fleet/playbooks/"+id+"/activate", map[string]any{"reason": reason})
+	return c.postStatus(ctx, "/api/v1/fleet/playbooks/"+id+"/activate", map[string]any{"reason": reason, "force": true})
 }
 
 // PlaybookRollback calls POST /api/v1/fleet/playbooks/{id}/rollback and returns the status,

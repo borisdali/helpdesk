@@ -41,6 +41,15 @@ type PlaybookActivation struct {
 	// later look at a version that did not improve can see what was said then.
 	JudgeVerdict string `json:"judge_verdict,omitempty"`
 
+	// Forced says the version was activated although the judge had not approved it (no verdict, NEEDS_REVIEW
+	// or REJECT): a waiver, made by the person in By, on purpose. Until v0.37 the judge's verdict was checked
+	// only by the command-line client, so a version could go live without it and nothing said so.
+	Forced bool `json:"forced,omitempty"`
+
+	// Unverified says By is a name the caller gave and nothing confirmed: no identity provider was enforcing,
+	// so any caller could have sent any name and was not checked for a role.
+	Unverified bool `json:"unverified,omitempty"`
+
 	ActivatedAt time.Time `json:"activated_at"`
 }
 

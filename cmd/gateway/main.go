@@ -113,6 +113,11 @@ func main() {
 	enforcing := idMode != "" && idMode != "none"
 	authzr := authz.NewAuthorizer(authz.DefaultGatewayPermissions, enforcing)
 	slog.Info("authorization configured", "enforcing", enforcing)
+	if !enforcing {
+		slog.Warn("authorization NOT enforcing (HELPDESK_IDENTITY_PROVIDER is none or unset): no role is checked, any caller may " +
+			"activate or roll back a playbook version, and the names recorded in the audit trail are the callers' own word, marked " +
+			"unverified. Set HELPDESK_IDENTITY_PROVIDER=static or jwt to enforce.")
+	}
 
 	// Initialize audit store if enabled.
 	auditURL := os.Getenv("HELPDESK_AUDIT_URL")

@@ -39,6 +39,47 @@ func TestActivationRefusal(t *testing.T) {
 	}
 }
 
+// The server now checks the judge's verdict itself, so the client must tell it when --force was given: an
+// activation sends force, a rollback never does (it has no verdict to wave through).
+func TestPostActivation_SendsForceOnlyWithAnActivation(t *testing.T) {
+	var got map[string]any
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		got = map[string]any{}
+		json.NewDecoder(r.Body).Decode(&got)                                       //nolint:errcheck
+		json.NewEncoder(w).Encode(playbookRef{PlaybookID: "pb_x", Version: "1.1"}) //nolint:errcheck
+	}))
+	defer srv.Close()
+
+	for _, c := range []struct {
+		route string
+		force bool
+		want  bool
+	}{
+		{"activate", true, true}, {"activate", false, false}, {"rollback", true, false},
+	} {
+		if _, err := postActivation(activationOptions{GatewayURL: srv.URL, PlaybookID: "pb_x", Reason: "why", Force: c.force}, c.route); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(path, "/"+c.route) || got["force"] != c.want || got["reason"] != "why" {
+			t.Errorf("%s with force=%v: sent %v to %s, want force=%v and the reason", c.route, c.force, got, path, c.want)
+		}
+	}
+}
+
+// A refusal from the server (the judge has not approved; the caller lacks the role) reaches the person in the server's words.
+func TestPostActivation_CarriesTheServersRefusal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "the judge's verdict on version pb_x is NEEDS_REVIEW, not APPROVE", http.StatusConflict)
+	}))
+	defer srv.Close()
+	_, err := postActivation(activationOptions{GatewayURL: srv.URL, PlaybookID: "pb_x"}, "activate")
+	if err == nil || !strings.Contains(err.Error(), "409") || !strings.Contains(err.Error(), "NEEDS_REVIEW") {
+		t.Errorf("err = %v, want the 409 and the server's reason", err)
+	}
+}
+
 func TestCertNoticeLines(t *testing.T) {
 	cert := func(fault, series, version string) audit.FaultStabilityCert {
 		return audit.FaultStabilityCert{FaultID: fault, PlaybookSeriesID: series, DiagnosisModel: "m", PlaybookVersion: version}

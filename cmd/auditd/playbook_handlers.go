@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"helpdesk/internal/audit"
+	"helpdesk/internal/authz"
 )
 
 // playbookServer handles HTTP endpoints for fleet playbook management.
@@ -242,9 +243,34 @@ func (s *playbookServer) handleActivate(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "missing playbook ID", http.StatusBadRequest)
 		return
 	}
-	reason, ok := readActivationReason(w, r)
+	body, ok := readActivationBody(w, r)
 	if !ok {
 		return
+	}
+	reason := body.Reason
+	// The judge's verdict is checked HERE, not only by the client: a call that skips the command line
+	// (the client itself prints a curl for it) must not skip the judge. A system version is left to the
+	// store, which refuses it in its own words.
+	target, gerr := s.store.Get(r.Context(), id)
+	if errors.Is(gerr, sql.ErrNoRows) {
+		http.Error(w, "playbook not found", http.StatusNotFound)
+		return
+	}
+	if gerr != nil {
+		slog.Error("failed to read playbook before activation", "id", id, "err", gerr)
+		http.Error(w, "failed to read playbook", http.StatusInternalServerError)
+		return
+	}
+	forced := false
+	// Activating the version that is already active changes nothing, so it needs no verdict.
+	if target.Source != "system" && !target.IsActive {
+		if why := judgeRefusal(target); why != "" {
+			if !body.Force {
+				http.Error(w, why, http.StatusConflict)
+				return
+			}
+			forced = true
+		}
 	}
 	// The store reports what was active before through activate's result; Activate
 	// itself keeps its error-only signature for its other callers, so the previous
@@ -270,7 +296,7 @@ func (s *playbookServer) handleActivate(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "activation succeeded but failed to fetch result", http.StatusInternalServerError)
 		return
 	}
-	s.recordActivation(r, audit.ActivationPromote, pb, before, reason)
+	s.recordActivation(r, audit.ActivationPromote, pb, before, reason, forced)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(pb) //nolint:errcheck
 }
@@ -314,7 +340,7 @@ func (s *playbookServer) handleRollback(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "rollback succeeded but failed to fetch result", http.StatusInternalServerError)
 		return
 	}
-	s.recordActivation(r, audit.ActivationRollback, pb, previousOf{ID: act.PreviousPlaybookID, Version: act.PreviousVersion}, reason)
+	s.recordActivation(r, audit.ActivationRollback, pb, previousOf{ID: act.PreviousPlaybookID, Version: act.PreviousVersion}, reason, false)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(pb) //nolint:errcheck
 }
@@ -342,41 +368,78 @@ func (s *playbookServer) activeBefore(r *http.Request, id string) previousOf {
 	return previousOf{}
 }
 
-// readActivationReason reads the optional {"reason": "..."} body of an activation. An
-// absent body is no reason; a body that is not JSON is refused.
-func readActivationReason(w http.ResponseWriter, r *http.Request) (string, bool) {
+// activationBody is the optional JSON body of an activation or a rollback.
+type activationBody struct {
+	Reason string `json:"reason"`
+	// Force activates a version the judge has not approved. It is a waiver: the event says so and who made it.
+	// A rollback ignores it, and so does an activation of a version the judge did approve.
+	Force bool `json:"force"`
+}
+
+// readActivationBody reads the optional {"reason": "...", "force": true} body. An absent body is
+// no reason and no force; a body that is not JSON is refused.
+func readActivationBody(w http.ResponseWriter, r *http.Request) (activationBody, bool) {
 	if r.Body == nil {
-		return "", true
+		return activationBody{}, true
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
 	if err != nil {
 		http.Error(w, "failed to read body", http.StatusBadRequest)
-		return "", false
+		return activationBody{}, false
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 {
-		return "", true
+		return activationBody{}, true
 	}
-	var body struct {
-		Reason string `json:"reason"`
-	}
+	var body activationBody
 	if err := json.Unmarshal(raw, &body); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
-		return "", false
+		return activationBody{}, false
 	}
-	return strings.TrimSpace(body.Reason), true
+	body.Reason = strings.TrimSpace(body.Reason)
+	return body, true
+}
+
+// readActivationReason reads only the reason of an activation body.
+func readActivationReason(w http.ResponseWriter, r *http.Request) (string, bool) {
+	body, ok := readActivationBody(w, r)
+	return body.Reason, ok
+}
+
+// judgeRefusal is why a version may not be activated without force, or "" when the judge approved it.
+// The judge is a gate against accidents, not a prediction of improvement; but a version it rejected, or
+// never saw, does not go live without someone saying so on purpose. This was checked only by the
+// command-line client until v0.37, so a direct call to the API skipped it.
+func judgeRefusal(pb *audit.Playbook) string {
+	if pb.JudgeVerdict == "APPROVE" {
+		return ""
+	}
+	if pb.JudgeVerdict == "" {
+		return "version " + pb.PlaybookID + " has no judge verdict, so nobody has reviewed it yet: " +
+			"review it (faulttest vault diff " + pb.PlaybookID + " --judge), or activate it on purpose with force"
+	}
+	by := ""
+	if pb.JudgeModel != "" {
+		by = " (" + pb.JudgeModel + ")"
+	}
+	return "the judge's verdict on version " + pb.PlaybookID + " is " + pb.JudgeVerdict + by + ", not APPROVE: " +
+		"read why (faulttest vault diff " + pb.PlaybookID + " --judge), or activate it on purpose with force"
 }
 
 // recordActivation writes the playbook_activated audit event. It is best effort in the
 // sense that the activation has already happened: a failure is logged loudly, not
 // turned into an error that would suggest nothing changed.
-func (s *playbookServer) recordActivation(r *http.Request, kind string, pb *audit.Playbook, before previousOf, reason string) {
+func (s *playbookServer) recordActivation(r *http.Request, kind string, pb *audit.Playbook, before previousOf, reason string, forced bool) {
 	if s.auditStore == nil {
 		return
 	}
+	// By is the VERIFIED identity when one is enforced (callerID), not the raw header, which any caller can
+	// set. When none is, the name is the caller's own word and the event says so.
+	verified := authz.PrincipalFromContext(r.Context()).EffectiveID() != ""
 	ev := audit.NewPlaybookActivationEvent(audit.PlaybookActivation{
 		Kind: kind, PlaybookID: pb.PlaybookID, SeriesID: pb.SeriesID, Version: pb.Version, Name: pb.Name, Source: pb.Source,
 		PreviousPlaybookID: before.ID, PreviousVersion: before.Version,
-		By: r.Header.Get("X-User"), Reason: reason, JudgeVerdict: pb.JudgeVerdict, ActivatedAt: time.Now().UTC(),
+		By: callerID(r), Reason: reason, JudgeVerdict: pb.JudgeVerdict, Forced: forced, Unverified: !verified,
+		ActivatedAt: time.Now().UTC(),
 	})
 	if err := s.auditStore.Record(r.Context(), ev); err != nil {
 		slog.Error("playbook activated but its audit event could not be recorded",

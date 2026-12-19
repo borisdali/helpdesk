@@ -3837,9 +3837,11 @@ func vaultSuggestUpdate(args []string) {
 
 	if traceResult.PlaybookID != "" {
 		fmt.Printf("Proposed draft saved as: %s (inactive, source=generated)\n\n", traceResult.PlaybookID)
-		fmt.Printf("# To activate the proposed draft:\n")
-		fmt.Printf("#   curl -X POST %s/api/v1/fleet/playbooks/%s/activate \\\n", gatewayURL, traceResult.PlaybookID)
-		fmt.Printf("#        -H 'Authorization: Bearer <key>'\n")
+		// Review, then activate: the server will not put a version live that the judge has not approved, and
+		// activating takes the dba_lead role.
+		fmt.Printf("# To review it, then activate it (the judge must approve; activation takes the dba_lead role):\n")
+		fmt.Printf("#   faulttest vault diff %s --judge --gateway %s\n", traceResult.PlaybookID, strings.TrimSuffix(gatewayURL, "/"))
+		fmt.Printf("#   faulttest vault activate %s --gateway %s\n", traceResult.PlaybookID, strings.TrimSuffix(gatewayURL, "/"))
 	} else {
 		fmt.Printf("# To import this proposal (auditd unavailable for auto-save):\n")
 		fmt.Printf("#   curl -X POST %s/api/v1/fleet/playbooks/import \\\n", gatewayURL)
@@ -6740,11 +6742,15 @@ func vaultImport(args []string) {
 	// Step 3: Optionally activate.
 	if activate {
 		activateURL := strings.TrimSuffix(gatewayURL, "/") + "/api/v1/fleet/playbooks/" + saved.PlaybookID + "/activate"
-		actReq, err := http.NewRequest(http.MethodPost, activateURL, nil)
+		// An imported playbook has no judge verdict, and the server will not put a version live that the judge
+		// has not approved unless it is told to on purpose. `--activate` IS that: a waiver, recorded as one.
+		actReq, err := http.NewRequest(http.MethodPost, activateURL,
+			strings.NewReader(`{"reason":"imported and activated with --activate, without a judge review","force":true}`))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error building activate request: %v\n", err)
 			os.Exit(1)
 		}
+		actReq.Header.Set("Content-Type", "application/json")
 		if apiKey != "" {
 			actReq.Header.Set("Authorization", "Bearer "+apiKey)
 		}
@@ -6759,7 +6765,7 @@ func vaultImport(args []string) {
 			fmt.Fprintf(os.Stderr, "Activate failed (%d): %s\n", actResp.StatusCode, actBody)
 			os.Exit(1)
 		}
-		fmt.Printf("Activated: %s is now live.\n", saved.PlaybookID)
+		fmt.Printf("Activated: %s is now live, WITHOUT a judge review: --activate waived it, and the activation event says so.\n", saved.PlaybookID)
 	} else {
 		fmt.Printf("\nTo diff before activating:\n  faulttest vault diff %s --gateway %s\n", saved.PlaybookID, strings.TrimSuffix(gatewayURL, "/"))
 		fmt.Printf("To activate:\n  faulttest vault activate %s --gateway %s\n", saved.PlaybookID, strings.TrimSuffix(gatewayURL, "/"))

@@ -718,6 +718,45 @@ func TestAuditdPermissions_ApproveRequiresRole(t *testing.T) {
 	}
 }
 
+// Putting a playbook version live took no role at all until v0.37: any authenticated user could, with the judge's verdict
+// checked only by the command-line client. Activation takes dba_lead; a rollback, which is protective and urgent, also takes
+// oncall and sre. This holds at the gateway and at auditd, and for an admin by bypass.
+func TestPlaybookActivationAndRollbackTakeARole_AtTheGatewayAndAtAuditd(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		perms   map[string]Permission
+		pattern string
+		allowed []string
+		denied  []string
+	}{
+		{"gateway activate", DefaultGatewayPermissions, "POST /api/v1/fleet/playbooks/{playbookID}/activate",
+			[]string{"dba_lead", "admin"}, []string{"dba", "sre", "oncall", "developer", "fleet-operator"}},
+		{"gateway rollback", DefaultGatewayPermissions, "POST /api/v1/fleet/playbooks/{playbookID}/rollback",
+			[]string{"dba_lead", "oncall", "sre", "admin"}, []string{"dba", "developer", "fleet-operator"}},
+		{"auditd activate", DefaultAuditdPermissions, "POST /v1/fleet/playbooks/{playbookID}/activate",
+			[]string{"dba_lead", "admin"}, []string{"dba", "sre", "oncall", "developer"}},
+		{"auditd rollback", DefaultAuditdPermissions, "POST /v1/fleet/playbooks/{playbookID}/rollback",
+			[]string{"dba_lead", "oncall", "sre", "admin"}, []string{"dba", "developer"}},
+	} {
+		a := NewAuthorizer(tc.perms, true)
+		for _, role := range tc.allowed {
+			if err := a.Authorize(tc.pattern, authedPrincipal(role)); err != nil {
+				t.Errorf("%s: %s refused: %v, want allowed", tc.name, role, err)
+			}
+		}
+		for _, role := range tc.denied {
+			if err := a.Authorize(tc.pattern, authedPrincipal(role)); !errors.Is(err, ErrForbidden) {
+				t.Errorf("%s: %s = %v, want ErrForbidden", tc.name, role, err)
+			}
+		}
+	}
+	// Not enforcing, as with the identity provider "none": nothing is refused. That is why the acts that need a person are refused
+	// elsewhere when no identity is enforced.
+	if err := NewAuthorizer(DefaultGatewayPermissions, false).Authorize("POST /api/v1/fleet/playbooks/{playbookID}/activate", authedPrincipal("developer")); err != nil {
+		t.Errorf("non-enforcing: %v, want nil", err)
+	}
+}
+
 func TestRequire_DynamicApprovalRole(t *testing.T) {
 	a := NewAuthorizer(DefaultAuditdPermissions, true)
 

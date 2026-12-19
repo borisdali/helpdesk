@@ -169,7 +169,9 @@ type activationOptions struct {
 // postActivation calls the gateway's activate or rollback route and returns the version
 // that is now active.
 func postActivation(opts activationOptions, route string) (*playbookRef, error) {
-	body, _ := json.Marshal(map[string]string{"reason": opts.Reason})
+	// force is sent only with an activation: the server checks the judge's verdict itself and, with force,
+	// activates over it and records that it did. A rollback has no verdict to wave through.
+	body, _ := json.Marshal(map[string]any{"reason": opts.Reason, "force": opts.Force && route == "activate"})
 	url := strings.TrimSuffix(opts.GatewayURL, "/") + "/api/v1/fleet/playbooks/" + neturl.PathEscape(opts.PlaybookID) + "/" + route
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {

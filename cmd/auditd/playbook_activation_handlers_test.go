@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"helpdesk/internal/audit"
+	"helpdesk/internal/authz"
 )
 
 // activationServer is a playbook server that records activation events into a store
@@ -98,7 +99,7 @@ func TestActivate_RecordsAnEvent(t *testing.T) {
 // A reason is optional for an activation, and with no body at all it still works.
 func TestActivate_NeedsNoReason(t *testing.T) {
 	srv, store := activationServer(t)
-	draft := makeVersion(t, srv, "pbs_act2", "1.0", false, false, "")
+	draft := makeVersion(t, srv, "pbs_act2", "1.0", false, false, "APPROVE")
 	if w := post(t, srv.handleActivate, draft.PlaybookID, "", ""); w.Code != http.StatusOK {
 		t.Fatalf("activate with no body = %d: %s", w.Code, w.Body.String())
 	}
@@ -116,6 +117,95 @@ func TestActivate_StillRefusesASystemVersion_AndSaysHowToPutOneBack(t *testing.T
 	}
 	if got := activations(t, store); len(got) != 0 {
 		t.Errorf("a refused activation left %d event(s)", len(got))
+	}
+}
+
+// Until v0.37 the judge's verdict was checked only by the command-line client, which itself printed a curl for the route: a
+// direct call put any version live. The server now refuses a version the judge did not approve, and names why.
+func TestActivate_RefusesAVersionTheJudgeDidNotApprove(t *testing.T) {
+	for _, c := range []struct{ name, verdict, want string }{
+		{"never reviewed", "", "no judge verdict"},
+		{"needs review", "NEEDS_REVIEW", "NEEDS_REVIEW (judge-model), not APPROVE"},
+		{"rejected", "REJECT", "REJECT (judge-model), not APPROVE"},
+	} {
+		srv, store := activationServer(t)
+		makeVersion(t, srv, "pbs_judge", "1.0", true, true, "")
+		draft := makeVersion(t, srv, "pbs_judge", "1.1", false, false, c.verdict)
+		w := post(t, srv.handleActivate, draft.PlaybookID, `{"reason":"x"}`, "alice")
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), c.want) || !strings.Contains(w.Body.String(), "force") {
+			t.Errorf("%s: %d %q, want 409 saying %q and how to go on", c.name, w.Code, w.Body.String(), c.want)
+		}
+		if got, _ := srv.store.Get(context.Background(), draft.PlaybookID); got == nil || got.IsActive {
+			t.Errorf("%s: a refused version was activated", c.name)
+		}
+		if got := activations(t, store); len(got) != 0 {
+			t.Errorf("%s: a refused activation left %d event(s)", c.name, len(got))
+		}
+	}
+}
+
+// `force` is a waiver: it activates over the judge, on purpose, and the event says so.
+func TestActivate_ForceIsAWaiverAndTheEventSaysSo(t *testing.T) {
+	srv, store := activationServer(t)
+	makeVersion(t, srv, "pbs_force", "1.0", true, true, "")
+	draft := makeVersion(t, srv, "pbs_force", "1.1", false, false, "NEEDS_REVIEW")
+	w := post(t, srv.handleActivate, draft.PlaybookID, `{"reason":"P1 plumbing test","force":true}`, "alice")
+	if w.Code != http.StatusOK {
+		t.Fatalf("forced activation = %d: %s", w.Code, w.Body.String())
+	}
+	got := activations(t, store)
+	if len(got) != 1 || !got[0].Forced || got[0].JudgeVerdict != "NEEDS_REVIEW" || got[0].By != "alice" || got[0].Reason != "P1 plumbing test" {
+		t.Errorf("event = %+v, want forced, with the verdict that was waived, who, and why", got)
+	}
+}
+
+// Forcing a version the judge approved is not a waiver and is not recorded as one.
+func TestActivate_ForceOverAnApprovedVersionIsNotAWaiver(t *testing.T) {
+	srv, store := activationServer(t)
+	draft := makeVersion(t, srv, "pbs_force2", "1.0", false, false, "APPROVE")
+	if w := post(t, srv.handleActivate, draft.PlaybookID, `{"force":true}`, "alice"); w.Code != http.StatusOK {
+		t.Fatalf("%d: %s", w.Code, w.Body.String())
+	}
+	if got := activations(t, store); len(got) != 1 || got[0].Forced {
+		t.Errorf("event = %+v, want not forced: the judge had approved it", got)
+	}
+}
+
+// Putting back the version that is already live changes nothing, so it needs no verdict.
+func TestActivate_TheAlreadyActiveVersionNeedsNoVerdict(t *testing.T) {
+	srv, _ := activationServer(t)
+	live := makeVersion(t, srv, "pbs_live", "1.0", false, true, "")
+	if w := post(t, srv.handleActivate, live.PlaybookID, "", "alice"); w.Code != http.StatusOK {
+		t.Errorf("re-activating the active version = %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// The event names the verified identity when one is enforced, not the X-User header any caller can set; with none
+// enforced the name is the caller's word and the event says so.
+func TestActivate_TheEventNamesTheVerifiedCallerNotTheHeader(t *testing.T) {
+	srv, store := activationServer(t)
+	a := makeVersion(t, srv, "pbs_who", "1.0", false, false, "APPROVE")
+	b := makeVersion(t, srv, "pbs_who", "1.1", false, false, "APPROVE")
+
+	req := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{"reason":"r"}`))
+	req.SetPathValue("playbookID", a.PlaybookID)
+	req.Header.Set("X-User", "mallory@example.com") // the name a caller can send
+	req = req.WithContext(authz.WithPrincipal(req.Context(), alice))
+	if w := httptest.NewRecorder(); func() int { srv.handleActivate(w, req); return w.Code }() != http.StatusOK {
+		t.Fatal("activation with a verified caller failed")
+	}
+	if w := post(t, srv.handleActivate, b.PlaybookID, `{"reason":"r"}`, "bob@example.com"); w.Code != http.StatusOK {
+		t.Fatalf("activation with no identity enforced failed: %d", w.Code)
+	}
+	got := activations(t, store)
+	if len(got) != 2 {
+		t.Fatalf("events = %d, want 2", len(got))
+	}
+	if got[0].By != "alice@example.com" || got[0].Unverified {
+		t.Errorf("verified caller: %+v, want by alice@example.com and not unverified (the header said mallory)", got[0])
+	}
+	if got[1].By != "bob@example.com" || !got[1].Unverified {
+		t.Errorf("no identity enforced: %+v, want the name given and marked unverified", got[1])
 	}
 }
 
@@ -163,8 +253,8 @@ func TestRollback_SystemVersionWithAReason(t *testing.T) {
 
 func TestActivationEvents_VerifyInTheChain(t *testing.T) {
 	srv, store := activationServer(t)
-	a := makeVersion(t, srv, "pbs_chain", "1.0", false, false, "")
-	b := makeVersion(t, srv, "pbs_chain", "1.1", false, false, "")
+	a := makeVersion(t, srv, "pbs_chain", "1.0", false, false, "APPROVE")
+	b := makeVersion(t, srv, "pbs_chain", "1.1", false, false, "APPROVE")
 	post(t, srv.handleActivate, a.PlaybookID, "", "u")
 	post(t, srv.handleActivate, b.PlaybookID, "", "u")
 	post(t, srv.handleRollback, a.PlaybookID, `{"reason":"back"}`, "u")

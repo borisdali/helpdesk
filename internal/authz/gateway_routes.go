@@ -92,7 +92,9 @@ var DefaultGatewayPermissions = map[string]Permission{
 	"POST /api/v1/postmortem/closures": {AdminBypass: true},
 	"GET /api/v1/postmortem/closures":  {AdminBypass: true},
 
-	// Fleet playbooks: CRUD + run (any authenticated user; same as /fleet/plan)
+	// Fleet playbooks: CRUD + run (any authenticated user; same as /fleet/plan), EXCEPT activate and
+	// rollback. Putting a version live is a decision with consequences, so it takes a role (it was open
+	// to any authenticated user until v0.37); a rollback is protective and urgent, so it takes a wider set.
 	"GET /api/v1/fleet/playbooks":                                 {AdminBypass: true},
 	"GET /api/v1/fleet/playbooks/{playbookID}":                    {AdminBypass: true},
 	"POST /api/v1/fleet/playbooks":                                {AdminBypass: true},
@@ -100,8 +102,8 @@ var DefaultGatewayPermissions = map[string]Permission{
 	"DELETE /api/v1/fleet/playbooks/{playbookID}":                 {AdminBypass: true},
 	"POST /api/v1/fleet/playbooks/from-trace":                     {AdminBypass: true},
 	"POST /api/v1/fleet/playbooks/import":                         {AdminBypass: true},
-	"POST /api/v1/fleet/playbooks/{playbookID}/activate":          {AdminBypass: true},
-	"POST /api/v1/fleet/playbooks/{playbookID}/rollback":          {AdminBypass: true},
+	"POST /api/v1/fleet/playbooks/{playbookID}/activate":          {RequireRoles: []string{"dba_lead"}, AdminBypass: true},
+	"POST /api/v1/fleet/playbooks/{playbookID}/rollback":          {RequireRoles: []string{"dba_lead", "oncall", "sre"}, AdminBypass: true},
 	"POST /api/v1/fleet/playbooks/{playbookID}/run":               {AdminBypass: true},
 	"GET /api/v1/fleet/playbooks/{playbookID}/runs":               {AdminBypass: true},
 	"GET /api/v1/fleet/playbooks/{playbookID}/stats":              {AdminBypass: true},

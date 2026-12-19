@@ -1622,11 +1622,14 @@ faulttest vault activate <draft-id> \
 
 Promotes a draft to active status in its series. Atomically deactivates the previous active version.
 
+**It takes a role**   
+Activating a version takes the `dba_lead` role (or `admin`). Until v0.37 it took none: any authenticated user could put a version live. A rollback is protective and urgent, so it also takes `oncall` and `sre`. With authorization not enforcing (`HELPDESK_IDENTITY_PROVIDER=none`, the default) nothing is checked and the name on the event is the caller's own word: the event is marked `unverified`, and the checks above exist only when an identity provider is enforcing ([AUTHZ.md](AUTHZ.md#31-activation)).
+
 **The judge must have approved it**   
-`vault activate` reads the verdict stored on the draft (`vault diff <id> --judge` stores it) and refuses a version with no verdict, a `NEEDS_REVIEW` or a `REJECT` and says how to read why and how to go on. `--force` activates it anyway. The judge is a gate against accidents, not a prediction of improvement: it sees the two texts and nothing of how the playbook performs and in our own testing it approved a version that, once measured, was no better than the one it replaced. Whether a version is better is what `vault certify` measures.
+The server reads the verdict stored on the draft (`vault diff <id> --judge` stores it) and refuses a version with no verdict, a `NEEDS_REVIEW` or a `REJECT` with `409`, naming the verdict and how to go on. Until v0.37 only the command-line client checked this, so a direct call to the API skipped the judge. `--force` (`"force": true` in the API) activates it anyway: a **waiver**, made on purpose, and the `playbook_activated` event records it (`forced`) with the verdict that was waived and who waived it. Forcing a version the judge did approve is not a waiver and is not recorded as one. Activating the version that is already live changes nothing and needs no verdict. The judge is a gate against accidents, not a prediction of improvement: it sees the two texts and nothing of how the playbook performs and in our own testing it approved a version that, once measured, was no better than the one it replaced. Whether a version is better is what `vault certify` measures.
 
 **It is recorded**   
-Every activation writes a `playbook_activated` event to the audit trail (hash-chained like the rest): who (`--operator` or `HELPDESK_OPERATOR`), the version that was replaced, the reason if one was given and the judge's verdict at the time.
+Every activation writes a `playbook_activated` event to the audit trail (hash-chained like the rest): who (the verified identity when one is enforced, otherwise the name given by `--operator` or `HELPDESK_OPERATOR`, marked `unverified`), the version that was replaced, the reason if one was given, the judge's verdict at the time, and whether the judge was overridden (`forced`).
 
 **It says whether the new version is certified**   
 After the switch it reads the stability certs: a series with none or whose certs were earned on another version, is reported "Uncertified", with the command that certifies it. The trust gate itself looks certs up by series and model and does not compare versions, so this notice is the place the staleness is visible.
@@ -1656,7 +1659,7 @@ faulttest vault rollback <series-id> --to <version|playbook-id> --reason "1.6 ad
 
 Puts an earlier version of a series back as the active one. A **system version is allowed**: `vault activate` refuses one, because a system playbook is managed by the seeder and nobody edits or promotes it, but putting back what shipped is not an edit and without it a version that turned out worse could not be undone. `--to` takes a version number or a playbook ID; `vault history <series-id>` lists them.
 
-A reason is required and goes into the `playbook_activated` event with `kind: rollback`, the operator and the version that was replaced. Rolling back to the version that is already active is refused and so is a draft that has no version number (activate it instead). The version put back keeps the series' root-cause taxonomy, so incidents keep being classified.
+A rollback takes the `dba_lead`, `oncall` or `sre` role (or `admin`): it is protective and urgent, so it is open to more people than an activation. A reason is required and goes into the `playbook_activated` event with `kind: rollback`, the operator and the version that was replaced. Rolling back to the version that is already active is refused and so is a draft that has no version number (activate it instead). The version put back keeps the series' root-cause taxonomy, so incidents keep being classified.
 
 The seeder does not undo a rollback: it skips a version that already exists and re-activates a system version only when nothing in its series is active. A newer system version shipped later is activated on seeding, as before.
 
@@ -1916,7 +1919,7 @@ faulttest vault import playbooks/connection-triage.yaml \
 
 | Flag | Description |
 |------|-------------|
-| `--activate` | Immediately activate the imported playbook (skips draft review) |
+| `--activate` | Immediately activate the imported playbook, **without a judge review**. An imported playbook has no verdict and the server will not put an unreviewed version live unless told to, so this is a waiver: it is recorded as one (`forced`) and takes the `dba_lead` role. The reviewed way is `vault import` without it, then `vault diff <id> --judge`, then `vault activate <id>` |
 | `--force` | Replace an existing draft for the same series |
 | `--series-id` | Attach to a specific series ID instead of the one in the YAML |
 

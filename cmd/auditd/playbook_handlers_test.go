@@ -523,6 +523,10 @@ func TestHandleActivate_Success(t *testing.T) {
 	})
 
 	// v2 was created with an explicit series_id so IsActive defaults to false.
+	// The judge approves it: activation without a verdict is refused (see the activation tests).
+	if err := srv.store.SetJudgeVerdict(context.Background(), v2.PlaybookID, "APPROVE", "judge-model"); err != nil {
+		t.Fatal(err)
+	}
 	// Activate v2.
 	req := httptest.NewRequest(http.MethodPost, "/v1/playbooks/"+v2.PlaybookID+"/activate", nil)
 	req.SetPathValue("playbookID", v2.PlaybookID)

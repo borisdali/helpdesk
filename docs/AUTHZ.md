@@ -69,7 +69,7 @@ Both layers are required in Mode 2 and Mode 3 deployments, see [here](DEPLOYMENT
 
 ### 3.1 Activation
 
-HTTP authorization enforcement is activated by setting `HELPDESK_IDENTITY_PROVIDER` to a value other than `none` (or leaving it unset). When the identity provider is `static` or `jwt`, the authorizer runs in enforcing mode on every request. While the `none` mode is technically permitted, we encourage customers to avoid using it beyond simple testing for the Enterprise [Deployment Modes](DEPLOYMENT_MODES.md).
+HTTP authorization enforcement is activated by setting `HELPDESK_IDENTITY_PROVIDER` to `static` or `jwt`. Leaving it unset means `none`, which does **not** enforce: every request is accepted whatever its role, and a caller's name is whatever it says it is. When the identity provider is `static` or `jwt`, the authorizer runs in enforcing mode on every request. While the `none` mode is technically permitted, we encourage customers to avoid using it beyond simple testing for the Enterprise [Deployment Modes](DEPLOYMENT_MODES.md).
 
 ```bash
 # Enforcing: every request must carry a valid identity

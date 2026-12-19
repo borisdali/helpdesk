@@ -71,12 +71,13 @@ var DefaultAuditdPermissions = map[string]Permission{
 	// Govbot compliance history write
 	"POST /v1/govbot/runs": {ServiceOnly: true, AdminBypass: true},
 
-	// Playbook writes
+	// Playbook writes. Activation takes dba_lead; a rollback is protective and urgent, so oncall and sre
+	// may also (v0.37).
 	"POST /v1/fleet/playbooks":                       {AdminBypass: true},
 	"PUT /v1/fleet/playbooks/{playbookID}":           {AdminBypass: true},
 	"DELETE /v1/fleet/playbooks/{playbookID}":        {AdminBypass: true},
-	"POST /v1/fleet/playbooks/{playbookID}/activate": {AdminBypass: true},
-	"POST /v1/fleet/playbooks/{playbookID}/rollback": {AdminBypass: true},
+	"POST /v1/fleet/playbooks/{playbookID}/activate": {RequireRoles: []string{"dba_lead"}, AdminBypass: true},
+	"POST /v1/fleet/playbooks/{playbookID}/rollback": {RequireRoles: []string{"dba_lead", "oncall", "sre"}, AdminBypass: true},
 
 	// What a certification batch cost (read; the cost is written by the cert upsert itself).
 	"GET /v1/fleet/fault-stability/{faultID}/cost": {AdminBypass: true},
