@@ -211,6 +211,12 @@ func doActivate(out io.Writer, opts activationOptions) error {
 		if msg := activationRefusal(pb.PlaybookID, pb.JudgeVerdict, pb.JudgeModel, opts.Force); msg != "" {
 			return fmt.Errorf("not activated: %s", msg)
 		}
+		// A waiver has to say why: the server refuses one with no reason, and this says so before it is sent.
+		// --force over a version the judge approved is no waiver and needs none.
+		if opts.Force && pb.JudgeVerdict != "APPROVE" && strings.TrimSpace(opts.Reason) == "" {
+			return fmt.Errorf("not activated: this would be a waiver (the judge's verdict on %s is %s), and a waiver needs a reason: add --reason \"why the judge is being set aside\"",
+				pb.PlaybookID, blankOr(pb.JudgeVerdict, "missing"))
+		}
 	}
 	active, err := postActivation(opts, "activate")
 	if err != nil {
@@ -342,7 +348,7 @@ func parseActivateArgs(args []string) (*activateCommand, error) {
 	var reason string
 	var force, certify, baseline bool
 	var copts certifyOptions
-	fs.StringVar(&reason, "reason", "", "Why this version is being activated (optional, recorded in the audit trail)")
+	fs.StringVar(&reason, "reason", "", "Why this version is being activated (recorded in the audit trail; required when --force sets the judge aside)")
 	fs.BoolVar(&force, "force", false, "Activate a version the judge has not approved (REJECT, NEEDS_REVIEW or no verdict)")
 	fs.BoolVar(&certify, "certify", false, "After activating, certify the new version against a test database (--conn, --agent-conn, --infra-config)")
 	fs.BoolVar(&baseline, "baseline", false, "With --certify: first certify the version being replaced, if it has not been, so there is something to compare with")

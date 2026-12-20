@@ -282,6 +282,11 @@ func (s *playbookServer) handleActivate(w http.ResponseWriter, r *http.Request) 
 					"The way without a waiver is to have the judge approve the version: faulttest vault diff "+id+" --judge", http.StatusForbidden)
 				return
 			}
+			// ...and it has to say why. A waiver with no reason is a decision nobody can read afterwards.
+			if reason == "" {
+				http.Error(w, `a waiver needs a reason: say why the judge's verdict is being set aside: {"reason": "...", "force": true}`, http.StatusBadRequest)
+				return
+			}
 			forced = true
 		}
 	}

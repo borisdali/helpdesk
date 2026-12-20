@@ -81,6 +81,25 @@ func TestDoActivate_SaysWhetherTheActivationWasAWaiver(t *testing.T) {
 	}
 }
 
+// A waiver needs a reason, and the command says so before sending anything. Forcing a version the judge approved is not a
+// waiver, so it needs none.
+func TestDoActivate_AWaiverNeedsAReason(t *testing.T) {
+	approved := playbookRef{PlaybookID: "pb_ok", SeriesID: "pbs_s", Version: "1.6", Name: "N", JudgeVerdict: "APPROVE"}
+	review := playbookRef{PlaybookID: "pb_nr", SeriesID: "pbs_s", Version: "1.7", Name: "N", JudgeVerdict: "NEEDS_REVIEW"}
+	gw := newFakeActivationGateway(t, approved, review)
+	var out bytes.Buffer
+	err := doActivate(&out, activationOptions{GatewayURL: gw.srv.URL, APIKey: "k", PlaybookID: "pb_nr", Force: true, Operator: "alice"})
+	if err == nil || !strings.Contains(err.Error(), "waiver needs a reason") || !strings.Contains(err.Error(), "--reason") {
+		t.Errorf("a waiver with no reason = %v, want a refusal naming --reason", err)
+	}
+	if len(gw.posted) != 0 {
+		t.Errorf("a refused waiver reached the gateway: %v", gw.posted)
+	}
+	if err := doActivate(&out, activationOptions{GatewayURL: gw.srv.URL, APIKey: "k", PlaybookID: "pb_ok", Force: true, Operator: "alice"}); err != nil {
+		t.Errorf("--force over an approved version needs no reason: %v", err)
+	}
+}
+
 // The server now checks the judge's verdict itself, so the client must tell it when --force was given: an
 // activation sends force, a rollback never does (it has no verdict to wave through).
 func TestPostActivation_SendsForceOnlyWithAnActivation(t *testing.T) {

@@ -167,6 +167,37 @@ func TestActivate_ForceIsAWaiverAndTheEventSaysSo(t *testing.T) {
 	}
 }
 
+// A waiver has to say why. It was possible to waive the judge with no reason, leaving an event that said `forced` and nothing else.
+func TestActivate_AWaiverNeedsAReason(t *testing.T) {
+	srv, store := activationServer(t)
+	makeVersion(t, srv, "pbs_force5", "1.0", true, true, "")
+	draft := makeVersion(t, srv, "pbs_force5", "1.1", false, false, "REJECT")
+	for _, body := range []string{`{"force":true}`, `{"force":true,"reason":"   "}`} {
+		w := postAs(t, srv.handleActivate, draft.PlaybookID, body, alice)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "a waiver needs a reason") {
+			t.Errorf("%s = %d %q, want 400 saying a waiver needs a reason", body, w.Code, w.Body.String())
+		}
+	}
+	if got, _ := srv.store.Get(context.Background(), draft.PlaybookID); got == nil || got.IsActive {
+		t.Error("a reasonless waiver activated the version")
+	}
+	if got := activations(t, store); len(got) != 0 {
+		t.Errorf("a reasonless waiver left %d event(s)", len(got))
+	}
+	// With the reason it goes, and the reason is on the event.
+	if w := postAs(t, srv.handleActivate, draft.PlaybookID, `{"force":true,"reason":"the judge was wrong about the second step"}`, alice); w.Code != http.StatusOK {
+		t.Fatalf("a waiver with a reason = %d: %s", w.Code, w.Body.String())
+	}
+	if got := activations(t, store); len(got) != 1 || !got[0].Forced || got[0].Reason != "the judge was wrong about the second step" {
+		t.Errorf("events = %+v", got)
+	}
+	// Forcing an approved version is no waiver, so it needs no reason.
+	ok := makeVersion(t, srv, "pbs_force6", "1.0", false, false, "APPROVE")
+	if w := postAs(t, srv.handleActivate, ok.PlaybookID, `{"force":true}`, alice); w.Code != http.StatusOK {
+		t.Errorf("--force over an approved version with no reason = %d: %s", w.Code, w.Body.String())
+	}
+}
+
 // With no identity provider enforcing, the name on a waiver would be the caller's own word: refused, and nothing is
 // activated or recorded. A plain activation of an approved version still works there, marked unverified.
 func TestActivate_AWaiverIsRefusedWhenNoIdentityIsEnforced(t *testing.T) {
