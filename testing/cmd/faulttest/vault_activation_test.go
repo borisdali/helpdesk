@@ -39,6 +39,48 @@ func TestActivationRefusal(t *testing.T) {
 	}
 }
 
+// A person who forces an activation is told whether it was a waiver. It is decided by the verdict the version carried, not by
+// whether --force was typed: forcing a version the judge approved is not a waiver, and forcing one it did not is, whatever the
+// person meant by the flag. A version that was already live is not described, because nothing changed.
+func TestDoActivate_SaysWhetherTheActivationWasAWaiver(t *testing.T) {
+	approved := playbookRef{PlaybookID: "pb_ok", SeriesID: "pbs_s", Version: "1.6", Name: "N", JudgeVerdict: "APPROVE", JudgeModel: "haiku"}
+	review := playbookRef{PlaybookID: "pb_nr", SeriesID: "pbs_s", Version: "1.7", Name: "N", JudgeVerdict: "NEEDS_REVIEW", JudgeModel: "haiku"}
+	unreviewed := playbookRef{PlaybookID: "pb_un", SeriesID: "pbs_s", Version: "1.8", Name: "N"}
+	live := playbookRef{PlaybookID: "pb_live", SeriesID: "pbs_s", Version: "1.5", Name: "N", IsActive: true}
+	run := func(id string, force bool) string {
+		// A fresh gateway for each case: the fake really activates a version and deactivates the rest of its series,
+		// so an earlier case would change what a later one reads.
+		gw := newFakeActivationGateway(t, approved, review, unreviewed, live)
+		var out bytes.Buffer
+		if err := doActivate(&out, activationOptions{GatewayURL: gw.srv.URL, APIKey: "k", PlaybookID: id, Reason: "r", Operator: "alice", Force: force}); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		return out.String()
+	}
+	if out := run("pb_ok", false); !strings.Contains(out, "Judge:     APPROVE (haiku). Not a waiver.") || strings.Contains(out, "WAIVER") {
+		t.Errorf("approved:\n%s", out)
+	}
+	// --force over a version the judge approved is not a waiver, and the output says so.
+	if out := run("pb_ok", true); !strings.Contains(out, "Not a waiver.") || strings.Contains(out, "WAIVER") {
+		t.Errorf("--force over an approved version:\n%s", out)
+	}
+	for _, id := range []string{"pb_nr", "pb_un"} {
+		out := run(id, true)
+		if !strings.Contains(out, "THIS ACTIVATION IS A WAIVER") || !strings.Contains(out, "vault activations --forced") {
+			t.Errorf("%s forced:\n%s", id, out)
+		}
+	}
+	if out := run("pb_nr", true); !strings.Contains(out, "NEEDS_REVIEW (haiku)") {
+		t.Errorf("the verdict that was waived should be named:\n%s", out)
+	}
+	if out := run("pb_un", true); !strings.Contains(out, "no verdict") {
+		t.Errorf("a version nobody reviewed should say so:\n%s", out)
+	}
+	if out := run("pb_live", true); strings.Contains(out, "Judge:") {
+		t.Errorf("the version that was already live is not described:\n%s", out)
+	}
+}
+
 // The server now checks the judge's verdict itself, so the client must tell it when --force was given: an
 // activation sends force, a rollback never does (it has no verdict to wave through).
 func TestPostActivation_SendsForceOnlyWithAnActivation(t *testing.T) {

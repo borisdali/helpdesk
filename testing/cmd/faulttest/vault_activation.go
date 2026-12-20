@@ -218,9 +218,33 @@ func doActivate(out io.Writer, opts activationOptions) error {
 	}
 	fmt.Fprintf(out, "Activated: %s  v%s  %s\n", active.PlaybookID, active.Version, active.Name)
 	fmt.Fprintf(out, "Series:    %s\n", active.SeriesID)
+	if line := judgeLine(pb); line != "" {
+		fmt.Fprintln(out, line)
+	}
 	printCertNotice(out, opts, active)
 	fmt.Fprintf(out, "\nIf it turns out worse, put the earlier version back:\n  faulttest vault rollback %s --to <version> --reason \"...\"\n", active.SeriesID)
 	return nil
+}
+
+// judgeLine says, after an activation, what the judge had said about the version and whether the activation was a
+// WAIVER: one over a judge that had not approved it. It is decided from the verdict the version carried when it went
+// live, not from whether --force was typed: --force over a version the judge approved is no waiver, and a person who
+// types --force out of habit is told which it was. Nothing is said for a version that was already the active one, which
+// the activation did not change.
+func judgeLine(pb *playbookRef) string {
+	if pb.IsActive {
+		return ""
+	}
+	by := ""
+	if pb.JudgeModel != "" {
+		by = " (" + pb.JudgeModel + ")"
+	}
+	if pb.JudgeVerdict == "APPROVE" {
+		return "Judge:     APPROVE" + by + ". Not a waiver."
+	}
+	verdict := blankOr(pb.JudgeVerdict, "no verdict")
+	return "Judge:     " + verdict + by + ". THIS ACTIVATION IS A WAIVER: it went live over a judge that had not approved it.\n" +
+		"           It is recorded as one, with your name and your reason. List the waivers: faulttest vault activations --forced"
 }
 
 // doRollback puts an earlier version of a series back. A system version is allowed.

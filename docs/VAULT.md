@@ -1632,6 +1632,9 @@ The server reads the verdict stored on the draft (`vault diff <id> --judge` stor
 **It is recorded**   
 Every activation writes a `playbook_activated` event to the audit trail (hash-chained like the rest): who (the verified identity when one is enforced, otherwise the name given by `--operator` or `HELPDESK_OPERATOR`, marked `unverified`), the version that was replaced, the reason if one was given, the judge's verdict at the time and whether the judge was overridden (`forced`).
 
+**It says whether it was a waiver**   
+After the switch the command prints a `Judge:` line: what the judge had said about the version and either `Not a waiver.` or `THIS ACTIVATION IS A WAIVER`, with how to list the waivers. It is decided by the verdict the version carried, not by whether `--force` was typed, so `--force` over a version the judge approved says `Not a waiver`, and `--force` over one it did not says so in capitals: a person who adds the flag out of habit is told what it did. Nothing is printed for a version that was already the active one. A script calling the API directly gets the same facts in the response, which is the activated version with its `judge_verdict`, and in the event (`forced`).
+
 **It says whether the new version is certified**   
 After the switch it reads the stability certs: a series with none or whose certs were earned on another version, is reported "Uncertified", with the command that certifies it. The trust gate itself looks certs up by series and model and does not compare versions, so this notice is the place the staleness is visible.
 
