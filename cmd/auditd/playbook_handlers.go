@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"helpdesk/internal/audit"
-	"helpdesk/internal/authz"
 )
 
 // playbookServer handles HTTP endpoints for fleet playbook management.
@@ -248,6 +247,12 @@ func (s *playbookServer) handleActivate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	reason := body.Reason
+	// An activation is a person's act: a service account acting for nobody the service knows is refused,
+	// as it is for a note, so the event never carries the name of a machine as the one who decided.
+	if _, perr := requirePerson(r, "an activation"); perr != nil {
+		http.Error(w, perr.Error(), http.StatusBadRequest)
+		return
+	}
 	// The judge's verdict is checked HERE, not only by the client: a call that skips the command line
 	// (the client itself prints a curl for it) must not skip the judge. A system version is left to the
 	// store, which refuses it in its own words.
@@ -267,6 +272,14 @@ func (s *playbookServer) handleActivate(w http.ResponseWriter, r *http.Request) 
 		if why := judgeRefusal(target); why != "" {
 			if !body.Force {
 				http.Error(w, why, http.StatusConflict)
+				return
+			}
+			// A waiver is a decision that has to be attributable. With no identity provider enforcing, the name on
+			// it would be the caller's own word, so it is refused, not recorded as unverified.
+			if !verifiedCaller(r) {
+				http.Error(w, "a waiver needs an identity provider: with none enforcing, the name on it would be the "+
+					"caller's own word and the record would prove nothing (set HELPDESK_IDENTITY_PROVIDER=static or jwt). "+
+					"The way without a waiver is to have the judge approve the version: faulttest vault diff "+id+" --judge", http.StatusForbidden)
 				return
 			}
 			forced = true
@@ -434,7 +447,7 @@ func (s *playbookServer) recordActivation(r *http.Request, kind string, pb *audi
 	}
 	// By is the VERIFIED identity when one is enforced (callerID), not the raw header, which any caller can
 	// set. When none is, the name is the caller's own word and the event says so.
-	verified := authz.PrincipalFromContext(r.Context()).EffectiveID() != ""
+	verified := verifiedCaller(r)
 	ev := audit.NewPlaybookActivationEvent(audit.PlaybookActivation{
 		Kind: kind, PlaybookID: pb.PlaybookID, SeriesID: pb.SeriesID, Version: pb.Version, Name: pb.Name, Source: pb.Source,
 		PreviousPlaybookID: before.ID, PreviousVersion: before.Version,

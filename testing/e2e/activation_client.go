@@ -40,10 +40,27 @@ func (c *GatewayClient) postStatus(ctx context.Context, path string, payload map
 	return resp.StatusCode, out, string(raw), nil
 }
 
+// approveForActivation records an APPROVE judge verdict on a draft, so that activating it is a reviewed
+// activation. A system version has none to record and is skipped: the server refuses it in its own words.
+func (c *GatewayClient) approveForActivation(ctx context.Context, id string) error {
+	code, _, body, err := c.postStatus(ctx, "/api/v1/fleet/playbooks/"+id+"/judge-verdict",
+		map[string]any{"verdict": "APPROVE", "judge_model": "e2e"})
+	if err != nil {
+		return err
+	}
+	if code != http.StatusNoContent && code != http.StatusOK && code != http.StatusNotFound {
+		return fmt.Errorf("recording a judge verdict on %s: %d %s", id, code, body)
+	}
+	return nil
+}
+
 // PlaybookActivateReason calls POST /api/v1/fleet/playbooks/{id}/activate with a reason and
-// returns the status, whatever it is. It sends force, for the reason PlaybookActivate does.
+// returns the status, whatever it is. It records an APPROVE verdict first, for the reason PlaybookActivate does.
 func (c *GatewayClient) PlaybookActivateReason(ctx context.Context, id, reason string) (int, map[string]any, string, error) {
-	return c.postStatus(ctx, "/api/v1/fleet/playbooks/"+id+"/activate", map[string]any{"reason": reason, "force": true})
+	if err := c.approveForActivation(ctx, id); err != nil {
+		return 0, nil, "", err
+	}
+	return c.postStatus(ctx, "/api/v1/fleet/playbooks/"+id+"/activate", map[string]any{"reason": reason})
 }
 
 // PlaybookRollback calls POST /api/v1/fleet/playbooks/{id}/rollback and returns the status,

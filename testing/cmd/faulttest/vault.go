@@ -139,7 +139,7 @@ func loadHistory() ([]historyRun, error) {
 
 func cmdVault(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault <list|status|drift|accuracy|incidents|budget|drills|learning|journey|versions|calibration|judge-accuracy|cert-compare|hop-certs|suggest|suggest-update|drafts|activate|rollback|certify|uncertified|playbook-compare|cert-headroom|note|diff|discard|import>")
+		fmt.Fprintln(os.Stderr, "Usage: faulttest vault <list|status|drift|accuracy|incidents|budget|drills|learning|journey|versions|calibration|judge-accuracy|cert-compare|hop-certs|suggest|suggest-update|drafts|activate|activations|rollback|certify|uncertified|playbook-compare|cert-headroom|note|diff|discard|import>")
 		fmt.Fprintln(os.Stderr, "")
 		fmt.Fprintln(os.Stderr, "  list            Show fault↔playbook pairings and last-run status")
 		fmt.Fprintln(os.Stderr, "  status          Show pass rate trends from run history")
@@ -160,6 +160,7 @@ func cmdVault(args []string) {
 		fmt.Fprintln(os.Stderr, "  drafts          List inactive (draft) playbooks awaiting activation")
 		fmt.Fprintln(os.Stderr, "  diff            Show field-by-field diff between two playbook versions")
 		fmt.Fprintln(os.Stderr, "  activate        Promote a draft playbook to active status (the judge must have approved it, or --force)")
+		fmt.Fprintln(os.Stderr, "  activations     List the versions put live or back, newest first, and which were waivers (activated over a judge that had not approved)")
 		fmt.Fprintln(os.Stderr, "  rollback        Put an earlier version of a series back as the active one, a system version included")
 		fmt.Fprintln(os.Stderr, "  certify         Run a series' faults N times against a test database, record the certs and what the batch cost, compare with the version before")
 		fmt.Fprintln(os.Stderr, "  uncertified     List the series whose active version has no cert that covers it")
@@ -198,6 +199,8 @@ func cmdVault(args []string) {
 		vaultPostmortem(args[1:])
 	case "chain":
 		vaultChain(args[1:])
+	case "activations":
+		vaultActivations(args[1:])
 	case "journey", "journeys":
 		vaultJourney(args[1:])
 	case "versions":

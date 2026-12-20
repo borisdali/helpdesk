@@ -12,6 +12,7 @@ import (
 
 	"helpdesk/internal/audit"
 	"helpdesk/internal/authz"
+	"helpdesk/internal/identity"
 )
 
 // activationServer is a playbook server that records activation events into a store
@@ -144,18 +145,66 @@ func TestActivate_RefusesAVersionTheJudgeDidNotApprove(t *testing.T) {
 	}
 }
 
+// postAs is post with a principal in the request context, as the authorization middleware leaves one.
+func postAs(t *testing.T, h http.HandlerFunc, id, body string, p identity.ResolvedPrincipal) *httptest.ResponseRecorder {
+	t.Helper()
+	return noteCall(t, h, http.MethodPost, "/x", body, p, "playbookID", id)
+}
+
 // `force` is a waiver: it activates over the judge, on purpose, and the event says so.
 func TestActivate_ForceIsAWaiverAndTheEventSaysSo(t *testing.T) {
 	srv, store := activationServer(t)
 	makeVersion(t, srv, "pbs_force", "1.0", true, true, "")
 	draft := makeVersion(t, srv, "pbs_force", "1.1", false, false, "NEEDS_REVIEW")
-	w := post(t, srv.handleActivate, draft.PlaybookID, `{"reason":"P1 plumbing test","force":true}`, "alice")
+	w := postAs(t, srv.handleActivate, draft.PlaybookID, `{"reason":"P1 plumbing test","force":true}`, alice)
 	if w.Code != http.StatusOK {
 		t.Fatalf("forced activation = %d: %s", w.Code, w.Body.String())
 	}
 	got := activations(t, store)
-	if len(got) != 1 || !got[0].Forced || got[0].JudgeVerdict != "NEEDS_REVIEW" || got[0].By != "alice" || got[0].Reason != "P1 plumbing test" {
-		t.Errorf("event = %+v, want forced, with the verdict that was waived, who, and why", got)
+	if len(got) != 1 || !got[0].Forced || got[0].Unverified || got[0].JudgeVerdict != "NEEDS_REVIEW" ||
+		got[0].By != "alice@example.com" || got[0].Reason != "P1 plumbing test" {
+		t.Errorf("event = %+v, want forced, with the verdict that was waived, who (verified), and why", got)
+	}
+}
+
+// With no identity provider enforcing, the name on a waiver would be the caller's own word: refused, and nothing is
+// activated or recorded. A plain activation of an approved version still works there, marked unverified.
+func TestActivate_AWaiverIsRefusedWhenNoIdentityIsEnforced(t *testing.T) {
+	srv, store := activationServer(t)
+	draft := makeVersion(t, srv, "pbs_force3", "1.0", false, false, "REJECT")
+	// The "none" provider: a principal whose name came from the X-User header, AuthMethod "header".
+	none := identity.ResolvedPrincipal{UserID: "alice@example.com", AuthMethod: "header"}
+	w := postAs(t, srv.handleActivate, draft.PlaybookID, `{"reason":"x","force":true}`, none)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "identity provider") {
+		t.Errorf("waiver with no identity enforced = %d %q, want 403 saying an identity provider is needed", w.Code, w.Body.String())
+	}
+	if got, _ := srv.store.Get(context.Background(), draft.PlaybookID); got == nil || got.IsActive {
+		t.Error("a refused waiver activated the version")
+	}
+	if got := activations(t, store); len(got) != 0 {
+		t.Errorf("a refused waiver left %d event(s)", len(got))
+	}
+	// Having the judge approve it is the way through, and it is recorded as unverified.
+	approved := makeVersion(t, srv, "pbs_force3", "1.1", false, false, "APPROVE")
+	if w := postAs(t, srv.handleActivate, approved.PlaybookID, `{"reason":"ok"}`, none); w.Code != http.StatusOK {
+		t.Fatalf("plain activation with no identity enforced = %d: %s", w.Code, w.Body.String())
+	}
+	if got := activations(t, store); len(got) != 1 || !got[0].Unverified || got[0].Forced {
+		t.Errorf("events = %+v, want one plain activation marked unverified", got)
+	}
+}
+
+// A service account acting for nobody it can name is not a person, for an activation as for a note.
+func TestActivate_ARequestWithNoNamedPersonIsRefused(t *testing.T) {
+	srv, store := activationServer(t)
+	draft := makeVersion(t, srv, "pbs_force4", "1.0", false, false, "APPROVE")
+	nobody := identity.ResolvedPrincipal{Service: "gateway", AuthMethod: "api_key"} // X-User matched no user
+	w := postAs(t, srv.handleActivate, draft.PlaybookID, `{"reason":"x"}`, nobody)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "an activation needs a named person") {
+		t.Errorf("activation by a service account acting for nobody = %d %q", w.Code, w.Body.String())
+	}
+	if got := activations(t, store); len(got) != 0 {
+		t.Errorf("%d event(s) left by a refused activation", len(got))
 	}
 }
 
@@ -163,7 +212,7 @@ func TestActivate_ForceIsAWaiverAndTheEventSaysSo(t *testing.T) {
 func TestActivate_ForceOverAnApprovedVersionIsNotAWaiver(t *testing.T) {
 	srv, store := activationServer(t)
 	draft := makeVersion(t, srv, "pbs_force2", "1.0", false, false, "APPROVE")
-	if w := post(t, srv.handleActivate, draft.PlaybookID, `{"force":true}`, "alice"); w.Code != http.StatusOK {
+	if w := postAs(t, srv.handleActivate, draft.PlaybookID, `{"force":true}`, alice); w.Code != http.StatusOK {
 		t.Fatalf("%d: %s", w.Code, w.Body.String())
 	}
 	if got := activations(t, store); len(got) != 1 || got[0].Forced {

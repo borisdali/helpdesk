@@ -251,11 +251,15 @@ func (c *GatewayClient) PlaybookList(ctx context.Context, query string) ([]map[s
 	return wrapper.Playbooks, nil
 }
 
-// PlaybookActivate calls POST /api/v1/fleet/playbooks/{id}/activate. It sends force: the server refuses a version
-// the judge has not approved (v0.37), and these lifecycle tests activate drafts nobody has judged. It tests
-// activation, not the judge, which has its own tests.
+// PlaybookActivate calls POST /api/v1/fleet/playbooks/{id}/activate. The server refuses a version the judge has
+// not approved (v0.37) and refuses a waiver when no identity is enforced, which is how this stack runs, so it
+// first records an APPROVE verdict, as a reviewed activation would have. These lifecycle tests are about
+// activation; the judge's gate has its own tests.
 func (c *GatewayClient) PlaybookActivate(ctx context.Context, id string) (map[string]any, error) {
-	return c.postJSON(ctx, "/api/v1/fleet/playbooks/"+id+"/activate", map[string]any{"force": true})
+	if err := c.approveForActivation(ctx, id); err != nil {
+		return nil, err
+	}
+	return c.postJSON(ctx, "/api/v1/fleet/playbooks/"+id+"/activate", nil)
 }
 
 // PlaybookImport calls POST /api/v1/fleet/playbooks/import.

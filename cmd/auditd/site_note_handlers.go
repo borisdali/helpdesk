@@ -167,6 +167,19 @@ func callerID(r *http.Request) string {
 	return r.Header.Get("X-User")
 }
 
+// verifiedCaller says whether the caller's identity was established by a provider that checks it (a static
+// user or API key, or a JWT), as opposed to the name any request can carry in X-User, which the "none"
+// provider (the default) accepts as it comes: its principal has AuthMethod "header". An act whose record
+// has to be believable (a waiver) is refused when this is false.
+func verifiedCaller(r *http.Request) bool {
+	p := authz.PrincipalFromContext(r.Context())
+	switch p.AuthMethod {
+	case "static", "api_key", "jwt":
+		return p.EffectiveID() != ""
+	}
+	return false
+}
+
 // requirePerson is callerID for an act that has to be a person's: recording, confirming, retiring
 // or redacting a note. When the caller is a service account acting for nobody the service knows
 // (the gateway's own account with an X-User that matched no user, a typo for instance) the

@@ -37,6 +37,7 @@ The Vault is the library where these Playbooks live. Tracked, versioned and cont
    - [vault drafts](#vault-drafts)
    - [vault diff](#vault-diff)
    - [vault activate](#vault-activate)
+   - [vault activations](#vault-activations)
    - [vault rollback](#vault-rollback)
    - [vault certify](#vault-certify)
    - [vault uncertified](#vault-uncertified)
@@ -892,9 +893,9 @@ Printed whenever a verdict is **improving**, **worse** or **mixed** (playbook lo
 * For the playbook loop: each version stored after the baseline up to the latest judged one, with what its text changed against the version before it (lines of guidance added and removed, symptoms, escalation conditions, operational fields), the site notes it was built with and the judge's verdict.
 * For the recurrence loop: the versions of the playbook series the runs used that were stored between the first and the last occurrence and the site notes of those series confirmed, retired or redacted in that window.
 
-Every line carries the id it can be checked against. **None is shown to be the cause** and the section says so. It also lists what it cannot see: the runs do not record the model or the agent build that ran them, and a version is listed by when it was stored and not when it went live. "No change on record in this window" therefore does not mean nothing changed.
+Every line carries the id it can be checked against. **None is shown to be the cause** and the section says so. It also lists what it cannot see: the runs do not record the model or the agent build that ran them and a version is listed by when it was stored and not when it went live. "No change on record in this window" therefore does not mean nothing changed.
 
-Each run does record the version of its series it started with. For a recurrence that is what separates a version that *could* have mattered from one that did not: a version stored in the window is marked `used by plr_...` when a run of the class started with it and `no run of this class used it` when none did, and the class moving from one version to another between two occurrences is listed as the change it is. Runs from before the version was recorded, if any, are said to have recorded none: they are a gap, not an absence.
+Each run does record the version of its series it started with. For a recurrence that is what separates a version that *could* have mattered from one that did not: a version stored in the window is marked `used by plr_...` when a run of the class started with it and `no run of this class used it` when none did and the class moving from one version to another between two occurrences is listed as the change it is. Runs from before the version was recorded, if any, are said to have recorded none: they are a gap, not an absence.
 
 Under the playbook loop above the section reads (illustrative):
 
@@ -956,21 +957,21 @@ faulttest vault postmortem close <run-id> --kind policy|accepted --reason "..." 
 faulttest vault postmortem list [--origin real|faulttest|all] [--since DATE] [--database KEY] [--open] [--all] [--limit N]
 ```
 
-`vault postmortem` assembles an incident's postmortem from what was recorded, so that nobody writes it from scratch and a person reviews it and adds what only a person knows. The run is the incident's entry run (`plr_...`), as [`vault incidents`](#vault-incidents) lists it. The report involves **no model** except an optional, labelled hypothesis, and it is not stored: asked twice on the same record it says the same thing.
+`vault postmortem` assembles an incident's postmortem from what was recorded, so that nobody writes it from scratch and a person reviews it and adds what only a person knows. The run is the incident's entry run (`plr_...`), as [`vault incidents`](#vault-incidents) lists it. The report involves **no model** except an optional, labelled hypothesis and it is not stored: asked twice on the same record it says the same thing.
 
-What turns the report into part of [institutional memory that compounds](CUSTOMER_MATURITY_MODEL.md#level-6-on-both-tracks-four-things-institutional-memory-can-do) is the loop around it: a breach of an objective becomes a lesson in a person's own words, or a recorded decision with a name and a reason, and a worklist shows which breached restores nobody has followed up. **That, with the diagram, the breach rule, the states and the limits, is in [POSTMORTEM.md](POSTMORTEM.md).**
+What turns the report into part of [institutional memory that compounds](CUSTOMER_MATURITY_MODEL.md#level-6-on-both-tracks-four-things-institutional-memory-can-do) is the loop around it: a breach of an objective becomes a lesson in a person's own words or a recorded decision with a name and a reason and a worklist shows which breached restores nobody has followed up. **That, with the diagram, the breach rule, the states and the limits, is in [POSTMORTEM.md](POSTMORTEM.md).**
 
 | Command | What it does |
 |---|---|
-| `vault postmortem <run>` | The report: summary, timeline, diagnosis with its verification flags, the recovery against its objectives, what changed since the class was last seen, how it compares with earlier occurrences, and the follow-ups it proposes. `--save` writes it as markdown; `--hypothesize` adds a model's labelled hypothesis, but only when something changed or the class got faster or slower |
+| `vault postmortem <run>` | The report: summary, timeline, diagnosis with its verification flags, the recovery against its objectives, what changed since the class was last seen, how it compares with earlier occurrences and the follow-ups it proposes. `--save` writes it as markdown; `--hypothesize` adds a model's labelled hypothesis, but only when something changed or the class got faster or slower |
 | `... --lesson "..." [--series]` | Files what a person now knows, in their own words, as one proposed [site note](#vault-note) on the run (with the generated follow-ups beside it as separate notes). Any incident, with or without a breach |
 | `... --file-notes` | Files only the generated follow-ups, one proposed note per recorded breach, on the series that carried out the recovery |
-| `vault postmortem close <run> --kind policy\|accepted --reason "..."` | Records a decision that is not a lesson (a policy or objective was changed instead, or nothing will be done and why), by a named person, as a hash-covered audit event |
+| `vault postmortem close <run> --kind policy\|accepted --reason "..."` | Records a decision that is not a lesson (a policy or objective was changed instead or nothing will be done and why), by a named person, as a hash-covered audit event |
 | `vault postmortem list` | The worklist: for each restore incident, whether it has no follow-up, a proposed note, a closure, a confirmed note or a version built from one. Stores nothing; a record it cannot read is `unknown`, never "no follow-up" |
 
-A breach is one of three recorded comparisons: acknowledged at the gate, the incident longer than the rto, or the recovery hop longer than its plan. The two durations are not interchangeable (the hop alone is set against the plan, and the incident length, which includes the wait for approval, against the rto). See [POSTMORTEM.md](POSTMORTEM.md#4-what-counts-as-a-breach).
+A breach is one of three recorded comparisons: acknowledged at the gate, the incident longer than the rto or the recovery hop longer than its plan. The two durations are not interchangeable (the hop alone is set against the plan and the incident length, which includes the wait for approval, against the rto). See [POSTMORTEM.md](POSTMORTEM.md#4-what-counts-as-a-breach).
 
-What a postmortem is for is in [POSTMORTEM.md](POSTMORTEM.md#2-what-it-is-for), and an example of a report is at the end of [its worklist section](POSTMORTEM.md#7-the-worklist).
+What a postmortem is for is in [POSTMORTEM.md](POSTMORTEM.md#2-what-it-is-for) and an example of a report is at the end of [its worklist section](POSTMORTEM.md#7-the-worklist).
 
 ### vault chain
 
@@ -1623,13 +1624,13 @@ faulttest vault activate <draft-id> \
 Promotes a draft to active status in its series. Atomically deactivates the previous active version.
 
 **It takes a role**   
-Activating a version takes the `dba_lead` role (or `admin`). Until v0.37 it took none: any authenticated user could put a version live. A rollback is protective and urgent, so it also takes `oncall` and `sre`. With authorization not enforcing (`HELPDESK_IDENTITY_PROVIDER=none`, the default) nothing is checked and the name on the event is the caller's own word: the event is marked `unverified`, and the checks above exist only when an identity provider is enforcing ([AUTHZ.md](AUTHZ.md#31-activation)).
+Activating a version takes the `dba_lead` role (or `admin`). Until v0.37 it took none: any authenticated user could put a version live. A rollback is protective and urgent, so it also takes `oncall` and `sre`. With authorization not enforcing (`HELPDESK_IDENTITY_PROVIDER=none`, the default) nothing is checked and the name on the event is the caller's own word: the event is marked `unverified` and the checks above exist only when an identity provider is enforcing ([AUTHZ.md](AUTHZ.md#31-activation)).
 
 **The judge must have approved it**   
-The server reads the verdict stored on the draft (`vault diff <id> --judge` stores it) and refuses a version with no verdict, a `NEEDS_REVIEW` or a `REJECT` with `409`, naming the verdict and how to go on. Until v0.37 only the command-line client checked this, so a direct call to the API skipped the judge. `--force` (`"force": true` in the API) activates it anyway: a **waiver**, made on purpose, and the `playbook_activated` event records it (`forced`) with the verdict that was waived and who waived it. Forcing a version the judge did approve is not a waiver and is not recorded as one. Activating the version that is already live changes nothing and needs no verdict. The judge is a gate against accidents, not a prediction of improvement: it sees the two texts and nothing of how the playbook performs and in our own testing it approved a version that, once measured, was no better than the one it replaced. Whether a version is better is what `vault certify` measures.
+The server reads the verdict stored on the draft (`vault diff <id> --judge` stores it) and refuses a version with no verdict, a `NEEDS_REVIEW` or a `REJECT` with `409`, naming the verdict and how to go on. Until v0.37 only the command-line client checked this, so a direct call to the API skipped the judge. `--force` (`"force": true` in the API) activates it anyway: a **waiver**, made on purpose and the `playbook_activated` event records it (`forced`) with the verdict that was waived and who waived it. Forcing a version the judge did approve is not a waiver and is not recorded as one. Activating the version that is already live changes nothing and needs no verdict. The judge is a gate against accidents, not a prediction of improvement: it sees the two texts and nothing of how the playbook performs and in our own testing it approved a version that, once measured, was no better than the one it replaced. Whether a version is better is what `vault certify` measures.
 
 **It is recorded**   
-Every activation writes a `playbook_activated` event to the audit trail (hash-chained like the rest): who (the verified identity when one is enforced, otherwise the name given by `--operator` or `HELPDESK_OPERATOR`, marked `unverified`), the version that was replaced, the reason if one was given, the judge's verdict at the time, and whether the judge was overridden (`forced`).
+Every activation writes a `playbook_activated` event to the audit trail (hash-chained like the rest): who (the verified identity when one is enforced, otherwise the name given by `--operator` or `HELPDESK_OPERATOR`, marked `unverified`), the version that was replaced, the reason if one was given, the judge's verdict at the time and whether the judge was overridden (`forced`).
 
 **It says whether the new version is certified**   
 After the switch it reads the stability certs: a series with none or whose certs were earned on another version, is reported "Uncertified", with the command that certifies it. The trust gate itself looks certs up by series and model and does not compare versions, so this notice is the place the staleness is visible.
@@ -1648,6 +1649,19 @@ If it turns out worse, put the earlier version back:
 `--certify` runs [`vault certify`](#vault-certify) on the new version straight after the switch, so the comparison is on the same screen. `--baseline` first certifies the version being replaced if it has not been, because once the new one is active the old one cannot be run: without a certification of the old version there is nothing to compare the new one with. Both refuse before anything is switched if the target is not fit for fault injection.
 
 The `<draft-id>` is the `DRAFT ID` column from `vault drafts`. Once activated, the draft disappears from `vault drafts` (it is no longer inactive) and appears in `vault active` as the current live version.
+
+### vault activations
+
+```bash
+faulttest vault activations [--series pbs_...] [--forced] [--since 2026-12-01] [--limit 200] [--json] \
+  --gateway http://gateway:8080 --api-key $HELPDESK_API_KEY
+```
+
+Lists the versions that were put live or put back, newest first: when, the kind (`activate` or `rollback`), the series and version (label and id), who and the judge's verdict at the time. It reads the `playbook_activated` events of the audit trail through the gateway's events route, so it shows what the trail holds and nothing else.
+
+**A waiver** is an activation of a version the judge had not approved (no verdict, `NEEDS_REVIEW` or `REJECT`), made on purpose with `--force`. The event records it (`forced`), with the verdict that was waived, who waived it and the reason they gave; `vault activations --forced` lists only those and marks them `WAIVED`. A name the caller supplied without an identity provider checking it is marked `(unverified)`; a waiver is not accepted from such a caller at all (see [AUTHZ.md](AUTHZ.md#31-activation)), so every waiver on record carries a verified name. `--json` prints the events' payloads for a script.
+
+`--forced` filters what was read, not what exists: the most recent `--limit` activation events are read first, so an older waiver needs a larger `--limit` or an earlier `--since` and the footer says so.
 
 ### vault rollback
 
