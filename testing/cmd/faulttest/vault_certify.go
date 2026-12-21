@@ -171,7 +171,7 @@ func formatCertComparison(c certComparison, series string) string {
 	fmt.Fprintf(&b, "    %s: %d run(s), %.1f steps, %s of work per run\n", c.Current.PlaybookVersion, c.Current.Runs, c.Current.AvgSteps, formatDuration(c.Current.AvgWorkSecs))
 	if c.Previous == nil {
 		b.WriteString("    No earlier version has a certification to compare with. Certify the version before this one\n")
-		fmt.Fprintf(&b, "    first next time (faulttest vault activate <id> --certify --baseline) or after a rollback to it.\n")
+		fmt.Fprintf(&b, "    first next time (faulttest vault playbook activate <id> --certify --baseline) or after a rollback to it.\n")
 		return b.String()
 	}
 	fmt.Fprintf(&b, "    against %s (%d run(s), %.1f steps, %s):\n", c.Previous.PlaybookVersion, c.Previous.Runs, c.Previous.AvgSteps, formatDuration(c.Previous.AvgWorkSecs))
@@ -180,7 +180,7 @@ func formatCertComparison(c certComparison, series string) string {
 	}
 	fmt.Fprintf(&b, "    %s.\n", strings.ToUpper(c.Verdict[:1])+c.Verdict[1:])
 	if c.Verdict == learningWorse || c.Verdict == playbookMixed {
-		fmt.Fprintf(&b, "    To put the earlier version back: faulttest vault rollback %s --to %s --reason \"...\"\n", series, c.Previous.PlaybookVersion)
+		fmt.Fprintf(&b, "    To put the earlier version back: faulttest vault playbook rollback %s --to %s --reason \"...\"\n", series, c.Previous.PlaybookVersion)
 	}
 	return b.String()
 }
@@ -313,7 +313,7 @@ func certifyPlan(cfg *HarnessConfig, series, version string, faults []Failure, n
 // verdict prints the command and leaves the decision to the operator.
 func runCertify(out io.Writer, cfg *HarnessConfig, series string, runs int, explicitRuns bool, opts certifyOptions) error {
 	if !strings.HasPrefix(series, "pbs_") {
-		return fmt.Errorf("%q is not a series ID (pbs_...): 'faulttest vault history <series>' lists versions", series)
+		return fmt.Errorf("%q is not a series ID (pbs_...): 'faulttest vault playbook list <series>' lists versions", series)
 	}
 	if cfg.GatewayURL == "" {
 		return fmt.Errorf("--gateway is required")

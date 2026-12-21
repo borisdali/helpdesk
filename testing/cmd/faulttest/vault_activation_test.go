@@ -66,7 +66,7 @@ func TestDoActivate_SaysWhetherTheActivationWasAWaiver(t *testing.T) {
 	}
 	for _, id := range []string{"pb_nr", "pb_un"} {
 		out := run(id, true)
-		if !strings.Contains(out, "THIS ACTIVATION IS A WAIVER") || !strings.Contains(out, "vault activations --forced") {
+		if !strings.Contains(out, "THIS ACTIVATION IS A WAIVER") || !strings.Contains(out, "vault playbook history --forced") {
 			t.Errorf("%s forced:\n%s", id, out)
 		}
 	}
@@ -259,7 +259,7 @@ func TestDoActivate(t *testing.T) {
 	if len(gw.posted) != 1 || gw.posted[0] != "activate|pb_ok|because|alice" {
 		t.Errorf("posted = %v: the reason and the operator must reach the gateway", gw.posted)
 	}
-	for _, want := range []string{"Activated: pb_ok", "Uncertified: no stability cert is on record for pbs_s", "vault certify pbs_s", "vault rollback pbs_s"} {
+	for _, want := range []string{"Activated: pb_ok", "Uncertified: no stability cert is on record for pbs_s", "vault certify pbs_s", "vault playbook rollback pbs_s"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}

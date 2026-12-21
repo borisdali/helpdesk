@@ -279,7 +279,7 @@ func (s *playbookServer) handleActivate(w http.ResponseWriter, r *http.Request) 
 			if !verifiedCaller(r) {
 				http.Error(w, "a waiver needs an identity provider: with none enforcing, the name on it would be the "+
 					"caller's own word and the record would prove nothing (set HELPDESK_IDENTITY_PROVIDER=static or jwt). "+
-					"The way without a waiver is to have the judge approve the version: faulttest vault diff "+id+" --judge", http.StatusForbidden)
+					"The way without a waiver is to have the judge approve the version: faulttest vault playbook diff "+id+" --judge", http.StatusForbidden)
 				return
 			}
 			// ...and it has to say why. A waiver with no reason is a decision nobody can read afterwards.
@@ -433,14 +433,14 @@ func judgeRefusal(pb *audit.Playbook) string {
 	}
 	if pb.JudgeVerdict == "" {
 		return "version " + pb.PlaybookID + " has no judge verdict, so nobody has reviewed it yet: " +
-			"review it (faulttest vault diff " + pb.PlaybookID + " --judge), or activate it on purpose with force"
+			"review it (faulttest vault playbook diff " + pb.PlaybookID + " --judge), or activate it on purpose with force"
 	}
 	by := ""
 	if pb.JudgeModel != "" {
 		by = " (" + pb.JudgeModel + ")"
 	}
 	return "the judge's verdict on version " + pb.PlaybookID + " is " + pb.JudgeVerdict + by + ", not APPROVE: " +
-		"read why (faulttest vault diff " + pb.PlaybookID + " --judge), or activate it on purpose with force"
+		"read why (faulttest vault playbook diff " + pb.PlaybookID + " --judge), or activate it on purpose with force"
 }
 
 // recordActivation writes the playbook_activated audit event. It is best effort in the

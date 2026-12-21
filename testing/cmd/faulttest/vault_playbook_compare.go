@@ -175,7 +175,7 @@ func formatFleetComparison(rows []seriesComparison, model string, problemsOnly, 
 					fmt.Fprintf(&b, "    %s: %s\n", f.FaultID, strings.Join(ms, "; "))
 				}
 			}
-			fmt.Fprintf(&b, "    to put %s back: faulttest vault rollback %s --to %s --reason \"...\"\n", r.From, r.SeriesID, r.From)
+			fmt.Fprintf(&b, "    to put %s back: faulttest vault playbook rollback %s --to %s --reason \"...\"\n", r.From, r.SeriesID, r.From)
 		case verdictNotCompared:
 			fmt.Fprintf(&b, "    %s\n", r.Reason)
 		}
@@ -305,7 +305,7 @@ func formatSeriesDetail(d seriesDetail, model string) string {
 			fmt.Fprintf(&b, "  %s\n", l)
 		}
 		if d.FromRef != nil && d.ToRef != nil {
-			fmt.Fprintf(&b, "  full diff: faulttest vault diff %s %s\n", d.FromRef.PlaybookID, d.ToRef.PlaybookID)
+			fmt.Fprintf(&b, "  full diff: faulttest vault playbook diff %s %s\n", d.FromRef.PlaybookID, d.ToRef.PlaybookID)
 		}
 	default:
 		fmt.Fprintf(&b, "  %s\n", d.TextNote)
@@ -376,7 +376,7 @@ func parsePlaybookCompareArgs(args []string) (*playbookCompareCommand, error) {
 	case 1:
 		c.Series = fs.Arg(0)
 		if !strings.HasPrefix(c.Series, "pbs_") {
-			return nil, fmt.Errorf("%q is not a series ID (pbs_...): 'faulttest vault history <series>' lists versions", c.Series)
+			return nil, fmt.Errorf("%q is not a series ID (pbs_...): 'faulttest vault playbook list <series>' lists versions", c.Series)
 		}
 	default:
 		return nil, fmt.Errorf("%s", playbookCompareUsage)

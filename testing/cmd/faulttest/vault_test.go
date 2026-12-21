@@ -6134,7 +6134,7 @@ func TestPrintFaultStabilityCert_ShowsVaultDiffHint_WhenBothPlaybookIDsKnown(t *
 		printFaultStabilityCert(srv.URL, "", "k8s-oomkilled", "")
 	})
 
-	if !strings.Contains(out, "faulttest vault diff pb_be8b5667 pb_31575294") {
+	if !strings.Contains(out, "faulttest vault playbook diff pb_be8b5667 pb_31575294") {
 		t.Errorf("expected vault diff hint in output:\n%s", out)
 	}
 }
@@ -6168,7 +6168,7 @@ func TestPrintFaultStabilityCert_NoVaultDiffHint_WhenPlaybookIDUnknown(t *testin
 	if !strings.Contains(out, "cert was earned against playbook version 1.2, current version is 1.4") {
 		t.Errorf("expected the plain staleness warning to still show:\n%s", out)
 	}
-	if strings.Contains(out, "vault diff") {
+	if strings.Contains(out, "vault playbook diff") {
 		t.Errorf("expected no vault diff hint when the cert has no stored playbook_id:\n%s", out)
 	}
 }
@@ -6204,7 +6204,7 @@ func TestPrintFaultStabilityCert_NoVaultDiffHint_WhenCurrentPlaybookIDUnknown(t 
 	if !strings.Contains(out, "cert was earned against playbook version 1.2, current version is 1.4") {
 		t.Errorf("expected the plain staleness warning to still show:\n%s", out)
 	}
-	if strings.Contains(out, "vault diff") {
+	if strings.Contains(out, "vault playbook diff") {
 		t.Errorf("expected no vault diff hint when the current playbook_id is unknown:\n%s", out)
 	}
 }

@@ -18,7 +18,7 @@ import (
 	"helpdesk/internal/audit"
 )
 
-const activationsUsage = `Usage: faulttest vault activations [--series ID] [--forced] [--since DATE] [--limit N] [--json] --gateway URL [--api-key KEY]
+const activationsUsage = `Usage: faulttest vault playbook history [--series ID] [--forced] [--since DATE] [--limit N] [--json] --gateway URL [--api-key KEY]
 
   Lists the playbook versions that were activated or rolled back, newest first, with who did it, the judge's verdict at the
   time and the reason. --forced keeps the WAIVERS: an activation over a judge that had not approved the version.`

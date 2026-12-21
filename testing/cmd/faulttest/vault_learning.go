@@ -550,7 +550,7 @@ func learningReportWith(gatewayURL, apiKey, database, origin string, limit int, 
 // learningPlaybookHint closes the per-database report: the playbook loop is read per
 // series, so nothing above says it exists.
 const learningPlaybookHint = "\n  For playbook versions: faulttest vault learning --series <series-id>\n" +
-	"  (the series ids are in `faulttest vault versions` and `faulttest vault history`).\n"
+	"  (the series ids are in `faulttest vault playbook versions` and `faulttest vault playbook list`).\n"
 
 // learningPlaybook is the playbook loop of one series, as text.
 func learningPlaybook(gatewayURL, apiKey, seriesID string) (string, error) {

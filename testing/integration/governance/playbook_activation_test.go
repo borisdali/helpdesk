@@ -252,14 +252,15 @@ func TestIntegration_PlaybookActivation_WithAnIdentityProviderEnforcing(t *testi
 	}
 
 	// 7. A customer can list them, and the waiver, through the command line.
-	code, out, errs := faulttestVault(t, "activations", "--forced", "--gateway", s.gateway, "--api-key", s.clientKey)
+	code, out, errs := faulttestVault(t, "playbook", "history", "--forced", "--gateway", s.gateway, "--api-key", s.clientKey)
 	if code != 0 || !strings.Contains(out, "WAIVED") || !strings.Contains(out, "alice@example.com") || !strings.Contains(out, "integration waiver") ||
 		strings.Contains(out, "reviewed") {
-		t.Errorf("vault activations --forced: exit %d\nstdout: %s\nstderr: %s", code, out, errs)
+		t.Errorf("vault playbook history --forced: exit %d\nstdout: %s\nstderr: %s", code, out, errs)
 	}
+	// The older name does the same: it is one code path.
 	code, out, errs = faulttestVault(t, "activations", "--gateway", s.gateway, "--api-key", s.clientKey)
 	if code != 0 || !strings.Contains(out, "3 activation(s) read, 1 waived") || !strings.Contains(out, "rollback") {
-		t.Errorf("vault activations: exit %d\nstdout: %s\nstderr: %s", code, out, errs)
+		t.Errorf("vault activations (the older name): exit %d\nstdout: %s\nstderr: %s", code, out, errs)
 	}
 }
 

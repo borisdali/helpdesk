@@ -73,7 +73,7 @@ func TestPrintCertification_ComparesWithTheVersionBefore(t *testing.T) {
 	printCertification(&out, g.cfg(), "pbs_remed", "1.6", faults)
 	for _, want := range []string{
 		"Certification of pbs_remed 1.6 (model m)", "f-idle::hop:pbs_remed", "STABLE, CLEAN", "gate trust EARNED",
-		"against 1.5", "steps", "5.0 → 8.0", "worse", "vault rollback pbs_remed --to 1.5",
+		"against 1.5", "steps", "5.0 → 8.0", "worse", "vault playbook rollback pbs_remed --to 1.5",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())

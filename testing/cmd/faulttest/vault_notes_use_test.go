@@ -32,7 +32,7 @@ func TestFormatNotesSection_ThreeWaysADraftCanBeBuilt(t *testing.T) {
 	used := []usedNote{{NoteID: "note_ab12", Text: "never terminate ldgr_sync", AppliesTo: "ledger-db", ConfirmedBy: "alice@example.com"}}
 
 	got := formatNotesSection("pbs_x", used, nil, false, boolPtr(true))
-	for _, want := range []string{"--- SITE NOTES ---", "built with 1 confirmed note(s) of pbs_x", "note_ab12  never terminate ldgr_sync  (applies to: ledger-db)", "vault diff <active> <draft> --judge"} {
+	for _, want := range []string{"--- SITE NOTES ---", "built with 1 confirmed note(s) of pbs_x", "note_ab12  never terminate ldgr_sync  (applies to: ledger-db)", "vault playbook diff <active> <draft> --judge"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("with notes: missing %q:\n%s", want, got)
 		}

@@ -59,7 +59,7 @@ func formatNotesSection(seriesID string, used []usedNote, warnings []string, noN
 		for _, n := range used {
 			b.WriteString(n.line() + "\n")
 		}
-		b.WriteString("Read the draft for a rule for each one before activating. `faulttest vault diff <active> <draft> --judge` checks that for you.\n")
+		b.WriteString("Read the draft for a rule for each one before activating. `faulttest vault playbook diff <active> <draft> --judge` checks that for you.\n")
 	default:
 		fmt.Fprintf(&b, "No confirmed site notes for %s: the draft was built from the trace and the active version alone.\n", seriesID)
 		fmt.Fprintf(&b, "  Only a confirmed note is used. A proposed one waits for a dba_lead: faulttest vault note list --series %s\n", seriesID)

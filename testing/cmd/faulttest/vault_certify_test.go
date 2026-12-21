@@ -144,7 +144,7 @@ func TestCompareCerts(t *testing.T) {
 func TestFormatCertComparison_OffersRollbackOnlyWhenWorse(t *testing.T) {
 	good := certRow(1, true, true, true)
 	worse := formatCertComparison(compareCerts("f", cost("1.6", 5, 8, 50), cost("1.5", 5, 5, 50), good, good), "pbs_x")
-	if !strings.Contains(worse, "vault rollback pbs_x --to 1.5") {
+	if !strings.Contains(worse, "vault playbook rollback pbs_x --to 1.5") {
 		t.Errorf("a worse verdict prints the rollback command:\n%s", worse)
 	}
 	flat := formatCertComparison(compareCerts("f", cost("1.6", 5, 5, 50), cost("1.5", 5, 5, 50), good, good), "pbs_x")

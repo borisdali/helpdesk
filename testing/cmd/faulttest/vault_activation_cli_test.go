@@ -35,7 +35,7 @@ func TestParseActivateArgs(t *testing.T) {
 		t.Errorf("default gateway = %v %v", c, err)
 	}
 
-	if _, err := parseActivateArgs(nil); err == nil || !strings.Contains(err.Error(), "Usage: faulttest vault activate") {
+	if _, err := parseActivateArgs(nil); err == nil || !strings.Contains(err.Error(), "Usage: faulttest vault playbook activate") {
 		t.Errorf("no draft id = %v, want the usage", err)
 	}
 	if _, err := parseActivateArgs([]string{"pb_new", "--baseline"}); err == nil || !strings.Contains(err.Error(), "--baseline only makes sense with --certify") {
@@ -51,7 +51,7 @@ func TestParseRollbackArgs(t *testing.T) {
 	if c.SeriesID != "pbs_s" || c.To != "1.5" || c.Opts.Reason != "1.6 was slower" || c.Opts.Operator != "bob" || !c.Certify {
 		t.Errorf("command = %+v", c)
 	}
-	if _, err := parseRollbackArgs([]string{"pbs_s", "--reason", "x"}); err == nil || !strings.Contains(err.Error(), "Usage: faulttest vault rollback") {
+	if _, err := parseRollbackArgs([]string{"pbs_s", "--reason", "x"}); err == nil || !strings.Contains(err.Error(), "Usage: faulttest vault playbook rollback") {
 		t.Errorf("no --to = %v, want the usage", err)
 	}
 	if _, err := parseRollbackArgs([]string{"--to", "1.5"}); err == nil {

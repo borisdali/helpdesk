@@ -32,6 +32,7 @@ The Vault is the library where these Playbooks live. Tracked, versioned and cont
    - [vault drift](#vault-drift)
    - [vault versions](#vault-versions)
    - [vault calibration](#vault-calibration)
+   - [vault playbook](#vault-playbook)
    - [vault suggest](#vault-suggest)
    - [vault suggest-update](#vault-suggest-update)
    - [vault drafts](#vault-drafts)
@@ -1360,6 +1361,29 @@ Calibration is determined by comparing `ACCURACY` against the midpoint of each b
 
 The gateway endpoint backing this command: `GET /api/v1/fleet/calibration?series_id=<optional>`.
 
+### vault playbook
+
+The versions of a playbook series and what is done with them, are one group, as [`vault postmortem`](POSTMORTEM.md) and [`vault note`](#vault-note) are for what they act on:
+
+```bash
+faulttest vault playbook <verb> [flags]      # "playbooks" works too; every verb takes -h
+```
+
+| Verb | What it does | Section |
+|---|---|---|
+| `list` | **What exists**: the active version of every series; with a series, every version stored for it (inactive and system ones too); with `--drafts`, the drafts awaiting activation | [active](#vault-active), [history](#vault-history), [drafts](#vault-drafts) |
+| `versions <series>` | Per-version run stats | [vault versions](#vault-versions) |
+| `diff <id> [<id>] [--judge]` | The difference between two versions and the judge's review | [vault diff](#vault-diff) |
+| `activate <id>` | Put a draft live (the judge must have approved it; `--force` with a `--reason` is a waiver) | [vault activate](#vault-activate) |
+| `rollback <series> --to …` | Put an earlier version back | [vault rollback](#vault-rollback) |
+| `history` | **What happened**: the versions put live or back, newest first and which were waivers | [vault activations](#vault-activations) |
+| `import`, `discard` | Bring in a YAML playbook as a draft; delete a draft | [import](#vault-import), [discard](#vault-discard) |
+| `suggest`, `suggest-update` | Draft a playbook or an update, from an audit trace | [suggest](#vault-suggest), [suggest-update](#vault-suggest-update) |
+
+The older flat names (`vault active`, `drafts`, `versions`, `diff`, `activate`, `rollback`, `activations`, `import`, `discard`, `suggest`, `suggest-update`) still work and run the same code: they are routed through this group, so they cannot differ from it. The sections below keep their older headings and are the reference for each command's flags.
+
+Two names changed meaning, because someone with the old habit will look for them. The flat `vault history <series>` listed every stored version of a series; that is now `vault playbook list <series>` (the flat `history` still does it). `vault playbook history` is the log of activations and rollbacks, which was `vault activations`. Certification (`certify`, `uncertified`, `playbook-compare`, `hop-certs`, `cert-headroom`) is a different subject and stays where it is.
+
 ### vault suggest
 
 ```bash
@@ -1614,7 +1638,7 @@ After printing the verdict, `vault diff` automatically persists it to the draft'
 ### vault activate
 
 ```bash
-faulttest vault activate <draft-id> \
+faulttest vault playbook activate <draft-id> \   # (the older `faulttest vault activate` does the same)
   [--reason "adds the lock check"] [--operator alice@example.com] [--force] \
   [--certify [--baseline] --conn <test database> --agent-conn <alias> --infra-config infrastructure.json] \
   --gateway http://gateway:8080 \
@@ -1633,7 +1657,7 @@ The server reads the verdict stored on the draft (`vault diff <id> --judge` stor
 Every activation writes a `playbook_activated` event to the audit trail (hash-chained like the rest): who (the verified identity when one is enforced, otherwise the name given by `--operator` or `HELPDESK_OPERATOR`, marked `unverified`), the version that was replaced, the reason if one was given, the judge's verdict at the time and whether the judge was overridden (`forced`).
 
 **It says whether it was a waiver**   
-After the switch the command prints a `Judge:` line: what the judge had said about the version and either `Not a waiver.` or `THIS ACTIVATION IS A WAIVER`, with how to list the waivers. It is decided by the verdict the version carried, not by whether `--force` was typed, so `--force` over a version the judge approved says `Not a waiver`, and `--force` over one it did not says so in capitals: a person who adds the flag out of habit is told what it did. Nothing is printed for a version that was already the active one. A script calling the API directly gets the same facts in the response, which is the activated version with its `judge_verdict`, and in the event (`forced`).
+After the switch the command prints a `Judge:` line: what the judge had said about the version and either `Not a waiver.` or `THIS ACTIVATION IS A WAIVER`, with how to list the waivers. It is decided by the verdict the version carried, not by whether `--force` was typed, so `--force` over a version the judge approved says `Not a waiver` and `--force` over one it did not says so in capitals: a person who adds the flag out of habit is told what it did. Nothing is printed for a version that was already the active one. A script calling the API directly gets the same facts in the response, which is the activated version with its `judge_verdict` and in the event (`forced`).
 
 **It says whether the new version is certified**   
 After the switch it reads the stability certs: a series with none or whose certs were earned on another version, is reported "Uncertified", with the command that certifies it. The trust gate itself looks certs up by series and model and does not compare versions, so this notice is the place the staleness is visible.
@@ -1656,8 +1680,9 @@ The `<draft-id>` is the `DRAFT ID` column from `vault drafts`. Once activated, t
 ### vault activations
 
 ```bash
-faulttest vault activations [--series pbs_...] [--forced] [--since 2026-12-01] [--limit 200] [--json] \
+faulttest vault playbook history [--series pbs_...] [--forced] [--since 2026-12-01] [--limit 200] [--json] \
   --gateway http://gateway:8080 --api-key $HELPDESK_API_KEY
+# the older name, `faulttest vault activations`, does the same
 ```
 
 Lists the versions that were put live or put back, newest first: when, the kind (`activate` or `rollback`), the series and version (label and id), who and the judge's verdict at the time. It reads the `playbook_activated` events of the audit trail through the gateway's events route, so it shows what the trail holds and nothing else.
@@ -1669,7 +1694,7 @@ Lists the versions that were put live or put back, newest first: when, the kind 
 ### vault rollback
 
 ```bash
-faulttest vault rollback <series-id> --to <version|playbook-id> --reason "1.6 added a step and no gain" \
+faulttest vault playbook rollback <series-id> --to <version|playbook-id> --reason "1.6 added a step and no gain" \
   [--operator alice@example.com] [--certify ...] \
   --gateway http://gateway:8080 --api-key $HELPDESK_API_KEY
 ```
@@ -2168,10 +2193,12 @@ The `SOURCE` column indicates how the active version entered the Vault:
 ### vault history
 
 ```bash
-faulttest vault history <series-id> \
+faulttest vault playbook list <series-id> \   # the same as the older `faulttest vault history <series-id>`
   --gateway http://gateway:8080 \
   --api-key $HELPDESK_API_KEY
 ```
+
+> This is the list of **what exists**. The word `history` now also names `vault playbook history`, the log of **what happened** (the activations and rollbacks): see [vault playbook](#vault-playbook).
 
 Lists **every stored version** of a playbook series — active, inactive, system and generated — regardless of whether any runs have been recorded against them. This is the complete provenance ledger for a series and the primary way to discover playbook IDs for `vault diff <id1> <id2>`.
 

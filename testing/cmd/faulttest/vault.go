@@ -139,7 +139,7 @@ func loadHistory() ([]historyRun, error) {
 
 func cmdVault(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault <list|status|drift|accuracy|incidents|budget|drills|learning|journey|versions|calibration|judge-accuracy|cert-compare|hop-certs|suggest|suggest-update|drafts|activate|activations|rollback|certify|uncertified|playbook-compare|cert-headroom|note|diff|discard|import>")
+		fmt.Fprintln(os.Stderr, "Usage: faulttest vault <list|status|drift|accuracy|incidents|budget|drills|learning|postmortem|chain|journey|playbook|calibration|judge-accuracy|cert-compare|hop-certs|certify|uncertified|playbook-compare|cert-headroom|note>")
 		fmt.Fprintln(os.Stderr, "")
 		fmt.Fprintln(os.Stderr, "  list            Show fault↔playbook pairings and last-run status")
 		fmt.Fprintln(os.Stderr, "  status          Show pass rate trends from run history")
@@ -150,25 +150,16 @@ func cmdVault(args []string) {
 		fmt.Fprintln(os.Stderr, "  drills          List the restore drills recorded for a database, or show one in full")
 		fmt.Fprintln(os.Stderr, "  learning        Show whether a database's restore plans are getting closer to what its restores take")
 		fmt.Fprintln(os.Stderr, "  journey         Show audit trail for a trace (tools, decisions, delegations)")
-		fmt.Fprintln(os.Stderr, "  versions        Show per-version run stats for a playbook series")
+		fmt.Fprintln(os.Stderr, "  playbook        The versions of a playbook series and what is done with them: list, versions, diff, activate, rollback, history, import, discard, suggest, suggest-update (run `vault playbook` for each; the older flat names still work)")
 		fmt.Fprintln(os.Stderr, "  calibration     Show how well diagnosis scores predict operator-confirmed accuracy")
 		fmt.Fprintln(os.Stderr, "  judge-accuracy  Compare judge predictions (from vault diff) to actual run outcomes")
 		fmt.Fprintln(os.Stderr, "  cert-compare    Compare stability certs across two diagnosis models (model upgrade gating)")
 		fmt.Fprintln(os.Stderr, "  hop-certs       Show stability certs for a playbook series, including chain-only (hop) certs")
-		fmt.Fprintln(os.Stderr, "  suggest         Generate a playbook draft from an audit trace")
-		fmt.Fprintln(os.Stderr, "  suggest-update  Show proposed update for an existing playbook from a trace")
-		fmt.Fprintln(os.Stderr, "  drafts          List inactive (draft) playbooks awaiting activation")
-		fmt.Fprintln(os.Stderr, "  diff            Show field-by-field diff between two playbook versions")
-		fmt.Fprintln(os.Stderr, "  activate        Promote a draft playbook to active status (the judge must have approved it, or --force)")
-		fmt.Fprintln(os.Stderr, "  activations     List the versions put live or back, newest first, and which were waivers (activated over a judge that had not approved)")
-		fmt.Fprintln(os.Stderr, "  rollback        Put an earlier version of a series back as the active one, a system version included")
-		fmt.Fprintln(os.Stderr, "  certify         Run a series' faults N times against a test database, record the certs and what the batch cost, compare with the version before")
+		fmt.Fprintln(os.Stderr, "  certify        Run a series' faults N times against a test database, record the certs and what the batch cost, compare with the version before")
 		fmt.Fprintln(os.Stderr, "  uncertified     List the series whose active version has no cert that covers it")
 		fmt.Fprintln(os.Stderr, "  playbook-compare  Set a playbook version against another by certification batches: every series, or one in detail")
 		fmt.Fprintln(os.Stderr, "  cert-headroom   Rank the certs on record, worst first: where the handling is weakest and a correction or a certification would help most")
 		fmt.Fprintln(os.Stderr, "  note            Record what a person knows about the system a database serves (add, flag, list, show, confirm, retire): a confirmed note is used when a new version is generated")
-		fmt.Fprintln(os.Stderr, "  discard         Delete a draft playbook")
-		fmt.Fprintln(os.Stderr, "  import          Import a local YAML playbook file as a draft (and optionally activate)")
 		os.Exit(1)
 	}
 	// Print gateway identity banner before any subcommand output so operators
@@ -199,12 +190,10 @@ func cmdVault(args []string) {
 		vaultPostmortem(args[1:])
 	case "chain":
 		vaultChain(args[1:])
-	case "activations":
-		vaultActivations(args[1:])
+	case "playbook", "playbooks":
+		vaultPlaybookGroup(args[1:])
 	case "journey", "journeys":
 		vaultJourney(args[1:])
-	case "versions":
-		vaultVersions(args[1:])
 	case "calibration":
 		vaultCalibration(args[1:])
 	case "judge-accuracy":
@@ -213,18 +202,6 @@ func cmdVault(args []string) {
 		vaultCertCompare(args[1:])
 	case "hop-certs":
 		vaultHopCerts(args[1:])
-	case "suggest":
-		vaultSuggest(args[1:])
-	case "suggest-update":
-		vaultSuggestUpdate(args[1:])
-	case "drafts":
-		vaultDrafts(args[1:])
-	case "active":
-		vaultActive(args[1:])
-	case "activate":
-		vaultActivate(args[1:])
-	case "rollback":
-		vaultRollback(args[1:])
 	case "certify":
 		vaultCertify(args[1:])
 	case "uncertified":
@@ -235,14 +212,9 @@ func cmdVault(args []string) {
 		vaultCertHeadroom(args[1:])
 	case "note", "notes":
 		vaultNote(args[1:])
-	case "diff":
-		vaultDiff(args[1:])
-	case "history":
-		vaultHistory(args[1:])
-	case "discard":
-		vaultDiscard(args[1:])
-	case "import":
-		vaultImport(args[1:])
+	case "active", "drafts", "history", "versions", "diff", "activate", "activations", "rollback", "discard", "import", "suggest", "suggest-update":
+		// The older flat names of `vault playbook <verb>`, through the same code: see legacyPlaybookCommands.
+		runLegacyPlaybook(args[0], args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown vault subcommand: %q\n", args[0])
 		os.Exit(1)
@@ -1720,7 +1692,7 @@ func printFaultStabilityCert(gatewayURL, apiKey, faultID, currentModel string) {
 		} else if currentVersion, _, currentPlaybookID := fetchPlaybookVersion(gatewayURL, apiKey, cert.PlaybookSeriesID); currentVersion != "" && currentVersion != cert.PlaybookVersion {
 			fmt.Printf("  ⚠ cert was earned against playbook version %s, current version is %s — consider re-running --repeat to refresh\n", cert.PlaybookVersion, currentVersion)
 			if cert.PlaybookID != "" && currentPlaybookID != "" && cert.PlaybookID != currentPlaybookID {
-				fmt.Printf("    See what changed: faulttest vault diff %s %s\n", cert.PlaybookID, currentPlaybookID)
+				fmt.Printf("    See what changed: faulttest vault playbook diff %s %s\n", cert.PlaybookID, currentPlaybookID)
 			}
 		}
 	}
@@ -3737,9 +3709,9 @@ func vaultSuggestUpdate(args []string) {
 		fmt.Printf("Uploaded: %s  v%s  %s\n", saved.PlaybookID, saved.Version, saved.Name)
 		fmt.Printf("Series:   %s\n\n", saved.SeriesID)
 		fmt.Printf("# To diff against active version:\n")
-		fmt.Printf("#   faulttest vault diff --judge <active-id> %s --gateway %s --api-key <key>\n", saved.PlaybookID, gatewayURL)
+		fmt.Printf("#   faulttest vault playbook diff --judge <active-id> %s --gateway %s --api-key <key>\n", saved.PlaybookID, gatewayURL)
 		fmt.Printf("# To activate:\n")
-		fmt.Printf("#   faulttest vault activate %s --gateway %s --api-key <key>\n", saved.PlaybookID, gatewayURL)
+		fmt.Printf("#   faulttest vault playbook activate %s --gateway %s --api-key <key>\n", saved.PlaybookID, gatewayURL)
 		return
 	}
 	// Step 1: Fetch current active playbook. Its type decides which trace a draft is made from,
@@ -3843,8 +3815,8 @@ func vaultSuggestUpdate(args []string) {
 		// Review, then activate: the server will not put a version live that the judge has not approved, and
 		// activating takes the dba_lead role.
 		fmt.Printf("# To review it, then activate it (the judge must approve; activation takes the dba_lead role):\n")
-		fmt.Printf("#   faulttest vault diff %s --judge --gateway %s\n", traceResult.PlaybookID, strings.TrimSuffix(gatewayURL, "/"))
-		fmt.Printf("#   faulttest vault activate %s --gateway %s\n", traceResult.PlaybookID, strings.TrimSuffix(gatewayURL, "/"))
+		fmt.Printf("#   faulttest vault playbook diff %s --judge --gateway %s\n", traceResult.PlaybookID, strings.TrimSuffix(gatewayURL, "/"))
+		fmt.Printf("#   faulttest vault playbook activate %s --gateway %s\n", traceResult.PlaybookID, strings.TrimSuffix(gatewayURL, "/"))
 	} else {
 		fmt.Printf("# To import this proposal (auditd unavailable for auto-save):\n")
 		fmt.Printf("#   curl -X POST %s/api/v1/fleet/playbooks/import \\\n", gatewayURL)
@@ -4423,7 +4395,7 @@ func vaultVersions(args []string) {
 		os.Exit(1)
 	}
 	if len(fs.Args()) == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault versions <fault-id or series-id> [--gateway ...] [--api-key ...]")
+		fmt.Fprintln(os.Stderr, "Usage: faulttest vault playbook versions <fault-id or series-id> [--gateway ...] [--api-key ...]")
 		os.Exit(1)
 	}
 
@@ -4590,7 +4562,7 @@ func vaultJudgeAccuracy(args []string) {
 			}
 		}
 		if len(seriesIDs) == 0 {
-			fmt.Println("No judge verdicts recorded yet. Run `faulttest vault diff` on a draft to generate them.")
+			fmt.Println("No judge verdicts recorded yet. Run `faulttest vault playbook diff` on a draft to generate them.")
 			return
 		}
 	}
@@ -5977,7 +5949,7 @@ func vaultHistory(args []string) {
 		os.Exit(1)
 	}
 	if fs.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault history <series-id> [--gateway ...] [--api-key ...]")
+		fmt.Fprintln(os.Stderr, "Usage: faulttest vault playbook list <series-id> [--gateway ...] [--api-key ...]")
 		fmt.Fprintln(os.Stderr, "  Lists every version stored for a series, including inactive and system versions.")
 		fmt.Fprintln(os.Stderr, "  Use playbook IDs from the ID column with 'vault diff <id1> <id2>'.")
 		os.Exit(1)
@@ -6060,7 +6032,7 @@ func vaultHistory(args []string) {
 	}
 	fmt.Println()
 	fmt.Println("* = currently active version")
-	fmt.Println("Use: faulttest vault diff <id1> <id2> to compare any two versions.")
+	fmt.Println("Use: faulttest vault playbook diff <id1> <id2> to compare any two versions.")
 }
 
 // ── vault drafts ──────────────────────────────────────────────────────────
@@ -6131,7 +6103,7 @@ func vaultDiff(args []string) {
 		os.Exit(1)
 	}
 	if fs.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault diff <draft-id> [<second-id>] [--gateway ...] [--api-key ...]")
+		fmt.Fprintln(os.Stderr, "Usage: faulttest vault playbook diff <draft-id> [<second-id>] [--gateway ...] [--api-key ...]")
 		fmt.Fprintln(os.Stderr, "  Single ID: compares draft against the currently active version in its series.")
 		fmt.Fprintln(os.Stderr, "  Two IDs:   compares any two versions directly (use 'vault versions' to get IDs).")
 		fmt.Fprintln(os.Stderr, "  --judge:   ask an LLM to review whether the change is an improvement.")
@@ -6140,7 +6112,7 @@ func vaultDiff(args []string) {
 	for _, arg := range fs.Args() {
 		if strings.HasPrefix(arg, "pbs_") {
 			fmt.Fprintf(os.Stderr, "Error: %q looks like a series ID, not a playbook ID.\n", arg)
-			fmt.Fprintf(os.Stderr, "  Run: faulttest vault versions %s --gateway ... to list playbook IDs.\n", arg)
+			fmt.Fprintf(os.Stderr, "  Run: faulttest vault playbook versions %s --gateway ... to list playbook IDs.\n", arg)
 			os.Exit(1)
 		}
 	}
@@ -6176,7 +6148,7 @@ func vaultDiff(args []string) {
 		}
 		if draft.IsActive {
 			fmt.Fprintf(os.Stderr, "%s is already active — use two-ID mode: vault diff <id1> <id2>\n", draftID)
-			fmt.Fprintf(os.Stderr, "  Run 'faulttest vault versions <fault-id>' to look up playbook IDs.\n")
+			fmt.Fprintf(os.Stderr, "  Run 'faulttest vault playbook versions <fault-id>' to look up playbook IDs.\n")
 			os.Exit(1)
 		}
 		current, err := fetchActivePlaybook(gatewayURL, apiKey, draft.SeriesID)
@@ -6246,7 +6218,7 @@ func vaultDiff(args []string) {
 		fmt.Println()
 	}
 	if !after.IsActive {
-		fmt.Printf("To activate:  faulttest vault activate %s --gateway %s --api-key <key>\n",
+		fmt.Printf("To activate:  faulttest vault playbook activate %s --gateway %s --api-key <key>\n",
 			after.PlaybookID, strings.TrimSuffix(gatewayURL, "/"))
 		fmt.Printf("To discard:   curl -X DELETE %s/api/v1/fleet/playbooks/%s -H 'Authorization: Bearer <key>'\n",
 			strings.TrimSuffix(gatewayURL, "/"), after.PlaybookID)
@@ -6541,7 +6513,7 @@ func vaultDrafts(args []string) {
 		fmt.Printf("↑ = imported via vault import\n")
 	}
 	fmt.Printf("\nTo activate a draft:\n")
-	fmt.Printf("  faulttest vault activate <DRAFT_ID> --gateway %s --api-key <key>\n", strings.TrimSuffix(gatewayURL, "/"))
+	fmt.Printf("  faulttest vault playbook activate <DRAFT_ID> --gateway %s --api-key <key>\n", strings.TrimSuffix(gatewayURL, "/"))
 }
 
 // ── vault discard ─────────────────────────────────────────────────────────
@@ -6555,8 +6527,8 @@ func vaultDiscard(args []string) {
 		os.Exit(1)
 	}
 	if fs.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault discard <draft-id> [--gateway ...] [--api-key ...]")
-		fmt.Fprintln(os.Stderr, "  Run 'faulttest vault drafts' to list pending draft IDs.")
+		fmt.Fprintln(os.Stderr, "Usage: faulttest vault playbook discard <draft-id> [--gateway ...] [--api-key ...]")
+		fmt.Fprintln(os.Stderr, "  Run 'faulttest vault playbook list --drafts' to list pending draft IDs.")
 		os.Exit(1)
 	}
 	draftID := fs.Arg(0)
@@ -6583,7 +6555,7 @@ func vaultDiscard(args []string) {
 	}
 
 	fmt.Printf("Discarded: %s\n", draftID)
-	fmt.Printf("\nfaulttest vault drafts --gateway %s\n", strings.TrimSuffix(gatewayURL, "/"))
+	fmt.Printf("\nfaulttest vault playbook list --drafts --gateway %s\n", strings.TrimSuffix(gatewayURL, "/"))
 }
 
 // ── vault import ──────────────────────────────────────────────────────────
@@ -6604,7 +6576,7 @@ func vaultImport(args []string) {
 		os.Exit(1)
 	}
 	if fs.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: faulttest vault import <file.yaml> [--activate] [--force] [--gateway ...] [--api-key ...]")
+		fmt.Fprintln(os.Stderr, "Usage: faulttest vault playbook import <file.yaml> [--activate] [--force] [--gateway ...] [--api-key ...]")
 		fmt.Fprintln(os.Stderr, "  Reads a YAML playbook file, validates it, saves it as a draft, and optionally activates it.")
 		fmt.Fprintln(os.Stderr, "  --activate     Immediately activate the imported draft (skips manual vault activate step)")
 		fmt.Fprintln(os.Stderr, "  --force        Save draft even when warnings are present")
@@ -6770,8 +6742,8 @@ func vaultImport(args []string) {
 		}
 		fmt.Printf("Activated: %s is now live, WITHOUT a judge review: --activate waived it, and the activation event says so.\n", saved.PlaybookID)
 	} else {
-		fmt.Printf("\nTo diff before activating:\n  faulttest vault diff %s --gateway %s\n", saved.PlaybookID, strings.TrimSuffix(gatewayURL, "/"))
-		fmt.Printf("To activate:\n  faulttest vault activate %s --gateway %s\n", saved.PlaybookID, strings.TrimSuffix(gatewayURL, "/"))
+		fmt.Printf("\nTo diff before activating:\n  faulttest vault playbook diff %s --gateway %s\n", saved.PlaybookID, strings.TrimSuffix(gatewayURL, "/"))
+		fmt.Printf("To activate:\n  faulttest vault playbook activate %s --gateway %s\n", saved.PlaybookID, strings.TrimSuffix(gatewayURL, "/"))
 	}
 }
 

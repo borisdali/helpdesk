@@ -172,7 +172,7 @@ func TestFleetComparison_WorstFirst_AndNotComparedHiddenUnlessAsked(t *testing.T
 	for _, want := range []string{
 		"by certification batches (model m)", "WORSE", "FLAT",
 		"f-idle::hop:pbs_remed: steps 5.0 → 8.0 worse",
-		"faulttest vault rollback pbs_remed --to 1.5",
+		"faulttest vault playbook rollback pbs_remed --to 1.5",
 		"2 series compared: 1 worse, 0 mixed, 0 improving, 1 flat.",
 		"2 have no comparison yet (--all lists them)", "nothing was rolled back",
 	} {
@@ -241,7 +241,7 @@ func TestSeriesComparison_Detail(t *testing.T) {
 		"Playbook pbs_remed: 1.5 → 1.6   (model m)",
 		"judge verdict APPROVE (judge-m)",
 		"guidance: +1 −0 lines", "symptoms: +1 −0", "escalation conditions: +2 −0",
-		"full diff: faulttest vault diff pb_r5 pb_r6",
+		"full diff: faulttest vault playbook diff pb_r5 pb_r6",
 		"Certification batches (the basis of the verdict)",
 		"The judge approved this version; the batches say otherwise.",
 		"All runs of each version (monitoring, not a verdict",

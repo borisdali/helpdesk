@@ -83,7 +83,7 @@ func activationRefusal(id, verdict, judgeModel string, force bool) string {
 	}
 	if verdict == "" {
 		return fmt.Sprintf("version %s has no judge verdict, so nobody has reviewed it yet.\n"+
-			"  Review it:  faulttest vault diff %s --judge\n"+
+			"  Review it:  faulttest vault playbook diff %s --judge\n"+
 			"  Or activate without a review: add --force", id, id)
 	}
 	by := ""
@@ -91,7 +91,7 @@ func activationRefusal(id, verdict, judgeModel string, force bool) string {
 		by = " (" + judgeModel + ")"
 	}
 	return fmt.Sprintf("the judge's verdict on version %s is %s%s, not APPROVE.\n"+
-		"  Read why:  faulttest vault diff %s --judge\n"+
+		"  Read why:  faulttest vault playbook diff %s --judge\n"+
 		"  Or activate anyway: add --force", id, verdict, by, id)
 }
 
@@ -228,7 +228,7 @@ func doActivate(out io.Writer, opts activationOptions) error {
 		fmt.Fprintln(out, line)
 	}
 	printCertNotice(out, opts, active)
-	fmt.Fprintf(out, "\nIf it turns out worse, put the earlier version back:\n  faulttest vault rollback %s --to <version> --reason \"...\"\n", active.SeriesID)
+	fmt.Fprintf(out, "\nIf it turns out worse, put the earlier version back:\n  faulttest vault playbook rollback %s --to <version> --reason \"...\"\n", active.SeriesID)
 	return nil
 }
 
@@ -250,7 +250,7 @@ func judgeLine(pb *playbookRef) string {
 	}
 	verdict := blankOr(pb.JudgeVerdict, "no verdict")
 	return "Judge:     " + verdict + by + ". THIS ACTIVATION IS A WAIVER: it went live over a judge that had not approved it.\n" +
-		"           It is recorded as one, with your name and your reason. List the waivers: faulttest vault activations --forced"
+		"           It is recorded as one, with your name and your reason. List the waivers: faulttest vault playbook history --forced"
 }
 
 // doRollback puts an earlier version of a series back. A system version is allowed.
@@ -325,9 +325,10 @@ var (
 	certifyBaselineFn = certifyBaseline
 )
 
-const activateUsage = `Usage: faulttest vault activate <draft-id> [--reason R] [--force] [--certify [--baseline] --conn ... --agent-conn ... --infra-config ...]
-  Run 'faulttest vault drafts' to list pending draft IDs.
-  A version is activated only when the judge approved it (faulttest vault diff <id> --judge), unless --force.
+const activateUsage = `Usage: faulttest vault playbook activate <draft-id> [--reason R] [--force] [--certify [--baseline] --conn ... --agent-conn ... --infra-config ...]
+  Run 'faulttest vault playbook list --drafts' to list pending draft IDs.
+  A version is activated only when the judge approved it (faulttest vault playbook diff <id> --judge), unless --force.
+  --force is a waiver and needs --reason: it is recorded, with who and why (faulttest vault playbook history --forced).
   --certify runs the stability batch on the new version and prints it against the one before.`
 
 // activateCommand is a parsed `vault activate`.
@@ -412,9 +413,9 @@ func vaultActivate(args []string) {
 	}
 }
 
-const rollbackUsage = `Usage: faulttest vault rollback <series-id> --to <version|playbook-id> --reason "..." [--operator WHO] [--certify ...]
+const rollbackUsage = `Usage: faulttest vault playbook rollback <series-id> --to <version|playbook-id> --reason "..." [--operator WHO] [--certify ...]
   Puts an earlier version of the series back as the active one, a system version included.
-  'faulttest vault history <series-id>' lists the versions.`
+  'faulttest vault playbook list <series-id>' lists the versions.`
 
 // rollbackCommand is a parsed `vault rollback`.
 type rollbackCommand struct {
