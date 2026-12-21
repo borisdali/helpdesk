@@ -10,6 +10,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -149,14 +150,22 @@ func hasPositional(args []string) bool {
 	return false
 }
 
-// stripBoolFlag removes a bare --name (or -name) from args and says whether it was there.
+// stripBoolFlag removes --name or -name from args, and also the --name=true and --name=false forms the flag package
+// accepts, and says whether it was given as true. A value that is not a boolean is left for the command's own flag
+// parsing to refuse in its own words.
 func stripBoolFlag(args []string, name string) ([]string, bool) {
 	var out []string
 	found := false
 	for _, a := range args {
-		if a == "--"+name || a == "-"+name {
+		switch {
+		case a == "--"+name || a == "-"+name:
 			found = true
 			continue
+		case strings.HasPrefix(a, "--"+name+"=") || strings.HasPrefix(a, "-"+name+"="):
+			if v, err := strconv.ParseBool(a[strings.Index(a, "=")+1:]); err == nil {
+				found = found || v
+				continue
+			}
 		}
 		out = append(out, a)
 	}

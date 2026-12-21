@@ -1,10 +1,15 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -135,6 +140,137 @@ func TestPlaybookUsage_NamesEveryVerbAndTheRenamedOnes(t *testing.T) {
 		if !strings.Contains(u, want) {
 			t.Errorf("the usage should explain the rename, lacking %q:\n%s", want, u)
 		}
+	}
+}
+
+// --drafts=true and --drafts=false are valid forms of a Go flag; they must not be mistaken for a series or an unknown flag.
+func TestStripBoolFlag_AcceptsTheEqualsForms(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want bool
+		rest []string
+	}{
+		{[]string{"--drafts"}, true, nil},
+		{[]string{"-drafts"}, true, nil},
+		{[]string{"--drafts=true"}, true, nil},
+		{[]string{"--drafts=1"}, true, nil},
+		{[]string{"--drafts=false"}, false, nil},
+		{[]string{"--gateway", "http://g", "--drafts=true"}, true, []string{"--gateway", "http://g"}},
+		// Not a boolean: left for the command's own flag parsing to refuse in its words.
+		{[]string{"--drafts=maybe"}, false, []string{"--drafts=maybe"}},
+		// Another flag that merely starts with the name is not it.
+		{[]string{"--drafts-only"}, false, []string{"--drafts-only"}},
+	} {
+		rest, got := stripBoolFlag(c.args, "drafts")
+		if got != c.want || !reflect.DeepEqual(rest, c.rest) {
+			t.Errorf("stripBoolFlag(%v) = %v, %v; want %v, %v", c.args, rest, got, c.rest, c.want)
+		}
+	}
+}
+
+// The older names and the group are one code path, so they must also MAKE the same requests and PRINT the same. Wiring
+// tests show which function is reached; this shows what a person gets. Run through the real entry point, against a gateway that
+// records what it is asked.
+func TestPlaybookGroupAndTheOlderNames_MakeTheSameRequestsAndPrintTheSame(t *testing.T) {
+	var mu sync.Mutex
+	var reqs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reqs = append(reqs, r.URL.RequestURI())
+		mu.Unlock()
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v1/governance/events"):
+			w.Write([]byte("[]")) //nolint:errcheck
+		case strings.HasPrefix(r.URL.Path, "/api/v1/fleet/playbooks"):
+			json.NewEncoder(w).Encode(map[string]any{"playbooks": []map[string]any{ //nolint:errcheck
+				{"playbook_id": "pb_live", "series_id": "pbs_x", "version": "1.1", "name": "N", "is_active": true, "source": "system"},
+				{"playbook_id": "pb_draft", "series_id": "pbs_x", "version": "1.2", "name": "N", "is_active": false, "source": "generated"},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	run := func(args []string) (entryResult, []string) {
+		mu.Lock()
+		reqs = nil
+		mu.Unlock()
+		r := runEntry(t, srv.URL, append(append([]string{}, args...), "--gateway", srv.URL, "--api-key", "k")...)
+		mu.Lock()
+		defer mu.Unlock()
+		return r, append([]string{}, reqs...)
+	}
+	for _, c := range []struct {
+		name     string
+		new, old []string
+		wantReq  string // a request both must make
+	}{
+		{"the active versions", []string{"playbook", "list"}, []string{"active"}, "active_only=true"},
+		{"the drafts", []string{"playbook", "list", "--drafts"}, []string{"drafts"}, "active_only=false"},
+		{"the drafts, spelled with =", []string{"playbook", "list", "--drafts=true"}, []string{"drafts"}, "active_only=false"},
+		{"a series' stored versions", []string{"playbook", "list", "pbs_x"}, []string{"history", "pbs_x"}, "series_id=pbs_x"},
+		{"the log of activations", []string{"playbook", "history"}, []string{"activations"}, "event_type=playbook_activated"},
+	} {
+		rn, qn := run(c.new)
+		ro, qo := run(c.old)
+		if rn.panicked() || ro.panicked() {
+			t.Errorf("%s: a panic:\n%s\n%s", c.name, rn.stderr, ro.stderr)
+			continue
+		}
+		if rn.code != ro.code || rn.stdout != ro.stdout || rn.stderr != ro.stderr {
+			t.Errorf("%s: `vault %s` and `vault %s` differ:\n--- new (exit %d)\n%s%s\n--- old (exit %d)\n%s%s",
+				c.name, strings.Join(c.new, " "), strings.Join(c.old, " "), rn.code, rn.stdout, rn.stderr, ro.code, ro.stdout, ro.stderr)
+		}
+		if !reflect.DeepEqual(qn, qo) || !strings.Contains(strings.Join(qn, "\n"), c.wantReq) {
+			t.Errorf("%s: the requests differ or lack %q:\n new: %v\n old: %v", c.name, c.wantReq, qn, qo)
+		}
+		if rn.code != 0 {
+			t.Errorf("%s: exit %d, want 0:\n%s%s", c.name, rn.code, rn.stdout, rn.stderr)
+		}
+	}
+}
+
+// Every `faulttest vault ...` a message tells a person to run must be a command that exists. A rename leaves hints behind
+// (about fifteen still name the older flat commands, which work as aliases): this checks that none points nowhere, now and
+// after the next rename.
+func TestEveryCommandHintNamesACommandThatExists(t *testing.T) {
+	top := map[string]bool{}
+	for _, s := range vaultSubcommands(t) {
+		top[s] = true
+	}
+	verbs := map[string]bool{}
+	for _, v := range playbookVerbs {
+		verbs[v.name] = true
+	}
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hint := regexp.MustCompile("faulttest vault (playbooks? )?([a-z][a-z-]*)")
+	checked := 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(src), "\n") {
+			for _, m := range hint.FindAllStringSubmatch(line, -1) {
+				checked++
+				group, word := strings.TrimSpace(m[1]), m[2]
+				switch {
+				case group != "" && !verbs[word]:
+					t.Errorf("%s:%d: `faulttest vault %s %s`: %q is not a verb of the playbook group", f, i+1, group, word, word)
+				case group == "" && !top[word]:
+					t.Errorf("%s:%d: `faulttest vault %s`: %q is not a vault command", f, i+1, word, word)
+				}
+			}
+		}
+	}
+	if checked < 20 {
+		t.Errorf("only %d hints were found: the pattern no longer matches how the messages are written", checked)
 	}
 }
 

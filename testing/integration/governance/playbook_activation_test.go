@@ -262,6 +262,31 @@ func TestIntegration_PlaybookActivation_WithAnIdentityProviderEnforcing(t *testi
 	if code != 0 || !strings.Contains(out, "3 activation(s) read, 1 waived") || !strings.Contains(out, "rollback") {
 		t.Errorf("vault activations (the older name): exit %d\nstdout: %s\nstderr: %s", code, out, errs)
 	}
+
+	// 8. The rest of the group reads the real playbooks, and each older name prints exactly what its verb does.
+	for _, c := range []struct {
+		what     string
+		new, old []string
+		want     []string // ids the output must contain
+	}{
+		// `list` shows series and versions, not ids; a version that was once live (v3) is no longer a draft.
+		{"the active versions", []string{"playbook", "list"}, []string{"active"}, []string{series}},
+		{"the drafts", []string{"playbook", "list", "--drafts"}, []string{"drafts"}, nil},
+		{"a series' stored versions", []string{"playbook", "list", series}, []string{"history", series}, []string{v2, v3}},
+	} {
+		flags := []string{"--gateway", s.gateway, "--api-key", s.clientKey}
+		cn, outN, errN := faulttestVault(t, append(append([]string{}, c.new...), flags...)...)
+		co, outO, errO := faulttestVault(t, append(append([]string{}, c.old...), flags...)...)
+		if cn != 0 || co != 0 || outN != outO {
+			t.Errorf("%s: new exit %d, old exit %d, same output=%v\nnew: %s%s\nold: %s%s", c.what, cn, co, outN == outO, outN, errN, outO, errO)
+			continue
+		}
+		for _, id := range c.want {
+			if !strings.Contains(outN, id) {
+				t.Errorf("%s: the output lacks %s:\n%s", c.what, id, outN)
+			}
+		}
+	}
 }
 
 // With no identity provider enforcing, which is the default, a name is the caller's own word: a waiver is refused,
