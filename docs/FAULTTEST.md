@@ -26,6 +26,7 @@ The tool was designed for two complementary use cases:
    - [SSH injection mode](#33-ssh-injection-mode)
    - [Remediation mode](#34-remediation-mode)
 4. [Policy safety: the infra-config guard](#4-policy-safety-the-infra-config-guard)
+   - [The clone licence: a fault that changes things runs only on a verified clone](#41-the-clone-licence-a-fault-that-changes-things-runs-only-on-a-verified-clone)
 5. [CLI reference](#5-cli-reference)
    - [list](#51-list)
    - [run](#52-run)
@@ -504,6 +505,46 @@ faulttest run --external \
 # ✗ prod-db has no "test" or "chaos" tag — injection refused
 ```
 
+### 4.1 The clone licence: a fault that changes things runs only on a verified clone
+
+The tag guard above says a database may be injected into. It does not say the database is **not the real one**: a production database can carry the `test` tag by mistake. So a fault that changes what it runs against also needs the target to be shown to be a **verified clone**.
+
+**What a fault declares.** Every fault has an `impact`, what the *injection* does to the target:
+
+| `impact` | What it does | Needs a verified clone |
+|---|---|---|
+| `runtime` | Transient state only: sessions, locks, a temporary object. The teardown ends it | no |
+| `config` | Changes the instance's configuration or the access it allows | **yes** |
+| `data` | Creates, changes or destroys durable data, the data directory, WAL or the backup repository | **yes** |
+| `host` | Stops, pauses or kills a process or container or fills a disk | **yes** |
+
+It is a third classification and it answers a different question from the other two. [`severity`](#6-fault-catalog) (critical, high, medium) says how bad the *failure* is. The *action class* of the [policy engine](AIGOVERNANCE.md#32-policy-evaluation-flow) (read, write, destructive, escalation) classifies what an *agent or operator* may do, by its verb and nothing here goes through it. `impact` says whether the harness's own injection would survive its teardown, which the action class cannot: opening sessions and changing `archive_command` are both a `write`.
+
+**The rule.** It applies to faults against a **database** (the `database` and `host` categories). A Kubernetes or compound fault deploys a broken workload of its own and keeps the tag and environment checks: a drill names a database clone, so it cannot license a cluster. Every entry point (`run`, `inject`, `teardown`, `vault certify` and the test harness) goes through one check before anything is injected.
+
+**What shows a target is a verified clone.** A restore drill on record ([RESTORE_OPS.md](RESTORE_OPS.md)) that
+
+- is counted (verified or verified with warnings) and not superseded;
+- names **this target as the clone**: the drill's clone endpoint is the target's host and port;
+- names a source at a **different** endpoint, which is not where that source is in `infrastructure.json` today;
+- and carries the **system identifier the target reports now**, for both source and clone.
+
+A clone has the same system identifier as its source, so the identifier cannot tell them apart; the endpoint does. Together they catch the two ways it goes wrong: a clone's name repointed at the real server and another server answering at the clone's address.
+
+**It fails closed.** If the target's identifier cannot be read or the drill records cannot, the fault does not run. A refused injection is **not** followed by the fault's teardown, which could do harm to a server that may be real. A teardown is checked too, unless the same process injected the fault and licensed it, so cleaning up a licensed injection is never blocked.
+
+```
+refusing to run db-pitr-dropped-table (impact data) on orders-clone: no restore drill is on record for the system at
+clone.test:5433 (system identifier 7436120000000000001)
+  A fault like this changes what it runs against, so it runs only on a clone whose restore drill is on record.
+  Record one for this clone (helpdesk-client --drill-record, docs/RESTORE_OPS.md) or, if this is one of aiHelpDesk's own
+  disposable test databases, tag it "lab" in infrastructure.json.
+```
+
+**Two exemptions, each logged.** A database tagged `lab` in `infrastructure.json` (aiHelpDesk's own disposable test databases: the lab's file `testing/testing.infra.json` tags all of its) and the throwaway container `--auto-db` creates for itself. `lab` is your own statement, as `test` and `chaos` are; it is not a way to run on a server you care about and the production-environment check of [`vault certify`](VAULT.md#vault-certify) still applies beside it.
+
+**What it does not check.** Whether the clone is still *like* its source (size, age of the drill, drift) is **fidelity**, a measure for the report and not a gate. There is no override flag: an audited waiver is planned. Until then the ways through are a drill or the `lab` tag.
+
 ### Storing the password outside the config file
 
 Plain-text passwords in `infrastructure.json` are not acceptable in most environments. Use `password_env` to store the password in an environment variable instead:
@@ -646,6 +687,7 @@ Validates one or more customer catalog files before running them. Errors (exit 1
 | Severity | Condition |
 |----------|-----------|
 | **Error** | Missing `id`, `name`, `category` or `inject.type` |
+| **Error** | Missing `impact` or one that is not `runtime`, `config`, `data` or `host` ([4.1](#41-the-clone-licence-a-fault-that-changes-things-runs-only-on-a-verified-clone)). Left out at run time it is read as `data`, the strict value, so say what the fault does |
 | **Error** | `inject.type` is not a known type |
 | **Error** | Duplicate ID — conflicts with built-in catalog or another custom file |
 | **Error** | `script:` file referenced and `--testing-dir` set but file not found |
@@ -1473,7 +1515,7 @@ faulttest example --category host
 faulttest example --category compound
 ```
 
-Every field supported in the built-in catalog is supported in customer catalogs. The `version` field is optional in customer files (it is required in the built-in catalog). The `source` field is set automatically by `faulttest` — never write it in YAML. A fault whose remediation restores a value from history can ask for a reading to be recorded before injection: see [`pre_snapshots`](#recording-a-healthy-reading-first-pre_snapshots).
+Every field supported in the built-in catalog is supported in customer catalogs and every entry must declare its **`impact`**: what the injection does to the target. Everything but `runtime` runs only on a verified clone ([4.1](#41-the-clone-licence-a-fault-that-changes-things-runs-only-on-a-verified-clone)). The `version` field is optional in customer files (it is required in the built-in catalog). The `source` field is set automatically by `faulttest` — never write it in YAML. A fault whose remediation restores a value from history can ask for a reading to be recorded before injection: see [`pre_snapshots`](#recording-a-healthy-reading-first-pre_snapshots).
 
 **Minimal example (SQL fault):**
 
@@ -1483,6 +1525,7 @@ failures:
     name: "Custom: Slow query storm"
     category: database
     severity: high
+    impact: runtime                  # required: runtime | config | data | host (see 4.1). runtime = sessions only
     description: >
       Simulates a storm of long-running queries. The agent should detect
       blocked sessions and recommend termination.

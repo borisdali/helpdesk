@@ -45,7 +45,7 @@ BIN_PKGS := \
 	fleet-runner:./cmd/fleet-runner/ \
 	faulttest:./testing/cmd/faulttest/
 
-.PHONY: test-audit-pg dev-auditd-up dev-auditd-down dev-auditd-wipe test test-nocache cover test-governance cover-governance test-helm integration integration-k8s integration-governance faulttest faulttest-gateway faulttest-gateway-pgbackrest faulttest-pitr pitr-objectives-infra recertify e2e e2e-governance e2e-identity image push binaries bundle build release github-release clean hashapikey fleet-runner docs-tools fmt-check docs-links
+.PHONY: test-audit-pg test-clone-licence dev-auditd-up dev-auditd-down dev-auditd-wipe test test-nocache cover test-governance cover-governance test-helm integration integration-k8s integration-governance faulttest faulttest-gateway faulttest-gateway-pgbackrest faulttest-pitr pitr-objectives-infra recertify e2e e2e-governance e2e-identity image push binaries bundle build release github-release clean hashapikey fleet-runner docs-tools fmt-check docs-links
 
 fleet-runner:
 	go build -o fleet-runner ./cmd/fleet-runner/
@@ -98,6 +98,14 @@ test-helm:
 test-audit-pg:
 	HELPDESK_REQUIRE_INFRA=1 HELPDESK_TEST_PG_ADMIN_DSN="postgres://postgres:auditdtestpass@localhost:15434/postgres?sslmode=disable" \
 		go test -count=1 -v ./internal/audit/ -run 'PostgreSQL'
+
+# ---------------------------------------------------------------------------
+# The clone licence end to end: the real faulttest, a real Postgres (its system identifier is read with psql), the real gateway
+# and the real auditd's drill records. Same disposable server as above; a skip is a failure here too.
+# ---------------------------------------------------------------------------
+test-clone-licence:
+	HELPDESK_REQUIRE_INFRA=1 HELPDESK_TEST_PG_ADMIN_DSN="postgres://postgres:auditdtestpass@localhost:15434/postgres?sslmode=disable" \
+		go test -tags integration -timeout 280s -count=1 -v ./testing/integration/governance/ -run 'CloneLicence'
 
 cover:
 	@mkdir -p $(DIST)

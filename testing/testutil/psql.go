@@ -41,6 +41,17 @@ func RunSQLBool(ctx context.Context, connStr, sql string) error {
 	return nil
 }
 
+// QueryString runs a query with psql and returns its single value, trimmed. Unlike RunSQLBool it says what the
+// query returned, for a caller that has to compare it (the harness reads the target's system identifier this way).
+func QueryString(ctx context.Context, connStr, sql string) (string, error) {
+	cmd := exec.CommandContext(ctx, "psql", connStr, "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", sql)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("psql: %v\n%s", err, out)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 // RunSQLString executes a SQL string against the database using psql.
 // Statements are piped via stdin (-f -) rather than passed with -c so that
 // each statement is sent in its own protocol message. This is required for

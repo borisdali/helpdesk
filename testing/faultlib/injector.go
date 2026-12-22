@@ -22,6 +22,11 @@ type Injector struct {
 
 	mu         sync.Mutex
 	lastOutput string // the output of the last Inject (shell_exec); see InjectOutput
+
+	// licenceSrc is what the licence check reads (licence.go); zero means the real ones. licensed holds the faults this
+	// injector has passed the check for, so that their teardown is not blocked by a failure to re-verify.
+	licenceSrc LicenceSources
+	licensed   map[string]bool
 }
 
 // NewInjector creates a new Injector with the given config.
@@ -33,6 +38,11 @@ func NewInjector(cfg *HarnessConfig) *Injector {
 // ExternalInject is used when set.
 func (i *Injector) Inject(ctx context.Context, f Failure) error {
 	i.setOutput("")
+	// Before anything runs: a fault that changes what it runs against runs only on a verified clone (licence.go). Every entry
+	// point injects through here, so none can skip the check.
+	if err := i.checkLicence(ctx, f, "inject"); err != nil {
+		return err
+	}
 	spec := f.Inject
 	if (i.cfg.External || i.cfg.SSHHost != "") && f.ExternalInject.Type != "" {
 		spec = f.ExternalInject
@@ -58,6 +68,11 @@ func (i *Injector) setOutput(s string) {
 // Teardown removes a failure mode. In external mode or when SSHHost is configured,
 // ExternalTeardown is used when set.
 func (i *Injector) Teardown(ctx context.Context, f Failure) error {
+	// A teardown is as able to do harm as an injection when nothing was injected: it is checked too, unless this injector
+	// injected the fault itself.
+	if err := i.checkLicence(ctx, f, "teardown"); err != nil {
+		return err
+	}
 	spec := f.Teardown
 	if (i.cfg.External || i.cfg.SSHHost != "") && f.ExternalTeardown.Type != "" {
 		spec = f.ExternalTeardown

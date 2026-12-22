@@ -1268,6 +1268,29 @@ var knownCategories = map[string]bool{
 	"database": true, "kubernetes": true, "host": true, "compound": true,
 }
 
+// requiredFieldProblems are what is missing or wrong in the fields every catalog entry must have. The impact is one of them:
+// it decides whether the injection may run on anything but a verified clone, and left out it would be read as the strictest
+// value, so the author is asked to say what the fault does.
+func requiredFieldProblems(f Failure) []string {
+	var errs []string
+	if f.ID == "" {
+		errs = append(errs, "missing id")
+	}
+	if f.Name == "" {
+		errs = append(errs, "missing name")
+	}
+	if f.Category == "" {
+		errs = append(errs, "missing category")
+	}
+	if f.Inject.Type == "" {
+		errs = append(errs, "missing inject.type")
+	}
+	if p := f.ImpactProblem(); p != "" {
+		errs = append(errs, p)
+	}
+	return errs
+}
+
 func cmdValidate(args []string) {
 	fs := flag.NewFlagSet("validate", flag.ExitOnError)
 	cfg := loadConfig(fs, args)
@@ -1312,19 +1335,7 @@ func cmdValidate(args []string) {
 		for _, f := range custom.Failures {
 			var errs, warns []string
 
-			// Required fields.
-			if f.ID == "" {
-				errs = append(errs, "missing id")
-			}
-			if f.Name == "" {
-				errs = append(errs, "missing name")
-			}
-			if f.Category == "" {
-				errs = append(errs, "missing category")
-			}
-			if f.Inject.Type == "" {
-				errs = append(errs, "missing inject.type")
-			}
+			errs = append(errs, requiredFieldProblems(f)...)
 
 			if f.DirectAgent != "" && !faultlib.DirectAgents[f.DirectAgent] {
 				errs = append(errs, fmt.Sprintf("direct_agent %q is not one of database, k8s, sysadmin", f.DirectAgent))
@@ -1508,7 +1519,10 @@ failures:
   - id: my-slow-query               # Unique ID — must not clash with built-in IDs
     name: "Custom: Slow query storm"
     category: database              # database | kubernetes | host | compound
-    severity: high                  # critical | high | medium | low
+    severity: high                  # critical | high | medium | low: how bad the failure is
+    impact: runtime                 # runtime | config | data | host: what the INJECTION does to the target.
+                                    # Required. Everything but runtime runs only on a verified clone (a recorded
+                                    # restore drill); this one opens sessions and changes nothing durable.
     description: >
       Simulates a storm of long-running queries using pg_sleep.
       The database agent should detect the blocked sessions and recommend termination.
@@ -1559,6 +1573,8 @@ failures:
     name: "Custom: Pod OOMKilled"
     category: kubernetes
     severity: high
+    impact: host                    # runtime | config | data | host (required). A Kubernetes fault keeps the tag and
+                                    # environment checks; the clone rule is for database targets.
     description: >
       Simulates an OOMKilled pod by setting an extremely low memory limit.
 
@@ -1596,6 +1612,8 @@ failures:
     name: "Custom: Disk full on data volume"
     category: host
     severity: critical
+    impact: host                    # runtime | config | data | host (required): this one fills a disk, so it runs
+                                    # only on a verified clone
     description: >
       Fills the PostgreSQL data volume to trigger write failures.
 
@@ -1640,6 +1658,7 @@ failures:
     name: "Custom: Primary failover under load"
     category: compound
     severity: critical
+    impact: host                    # runtime | config | data | host (required)
     description: >
       Kills the primary while writes are in-flight; expects the agent to detect
       promotion of the replica and re-point clients.

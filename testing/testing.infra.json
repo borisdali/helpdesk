@@ -8,14 +8,14 @@
       "k8s_namespace": "helpdesk-test",
       "vm_name": "faulttest-vm",
       "container_name": "helpdesk-test-pg",
-      "tags": ["development", "chaos"]
+      "tags": ["development", "chaos", "lab"]
     },
     "pgbackrest-db": {
       "name": "pgBackRest Fault Test Database",
       "connection_string": "host=localhost port=15435 dbname=testdb user=postgres password=testpass",
       "vm_name": "pgbackrest-vm",
       "container_name": "helpdesk-test-pg-pgbackrest",
-      "tags": ["development", "chaos"]
+      "tags": ["development", "chaos", "lab"]
     },
     "pgbackrest-db-ssh": {
       "_comment": "Same real container as pgbackrest-db, reached over SSH instead of docker exec — tests agents/sysadmin's SSH-dispatch path for pgBackRest specifically, not just the generic SSH mechanism (already covered by sshexec_test.go's synthetic server). connection_string's port is the SSH port (15436), not the Postgres port (15435, same as pgbackrest-db) — deliberately distinct so port-based target resolution can't confuse the two entries; nothing here actually dials this port via psql, it's only used for infra-config matching. systemd_unit below is a placeholder only: resolveHost requires it for any non-docker/podman VM runtime, but pgBackRest's own SSH dispatch never reads it.",
@@ -23,7 +23,7 @@
       "connection_string": "host=localhost port=15436 dbname=testdb user=postgres password=testpass",
       "vm_name": "pgbackrest-vm-ssh",
       "systemd_unit": "postgresql",
-      "tags": ["development", "chaos"]
+      "tags": ["development", "chaos", "lab"]
     },
     "pgbackrest-ubuntu-vm": {
       "_comment": "Real Ubuntu 24.04 (noble) host/VM, not a Docker container — PostgreSQL 16 + pgBackRest installed via testing/docker/setup-pgbackrest-vm.sh, reached over real SSH as the systemd/VM dispatch path (runtime left empty on the vms entry below). Backs db-pgdata-corrupted-vm.",
@@ -32,7 +32,7 @@
       "vm_name": "pgbackrest-real-ubuntu-vm",
       "systemd_unit": "postgresql@16-main",
       "pg_log_dir": "/var/log/postgresql",
-      "tags": ["test"]
+      "tags": ["test", "lab"]
     }
   },
 

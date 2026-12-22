@@ -13,10 +13,13 @@ type Catalog struct {
 
 // Failure describes a single failure mode with injection and evaluation config.
 type Failure struct {
-	ID          string     `yaml:"id"`
-	Name        string     `yaml:"name"`
-	Category    string     `yaml:"category"`
-	Severity    string     `yaml:"severity"`
+	ID       string `yaml:"id"`
+	Name     string `yaml:"name"`
+	Category string `yaml:"category"`
+	Severity string `yaml:"severity"`
+	// Impact says what the injection does to the target: runtime, config, data or host (see impact.go). Every fault declares
+	// it; all but runtime need a verified clone. It is NOT the severity (how bad the failure is) and NOT an agent action class.
+	Impact      string     `yaml:"impact"`
 	Description string     `yaml:"description"`
 	Inject      InjectSpec `yaml:"inject"`
 	Teardown    InjectSpec `yaml:"teardown"`
