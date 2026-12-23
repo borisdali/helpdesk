@@ -531,7 +531,9 @@ It is a third classification and it answers a different question from the other 
 
 A clone has the same system identifier as its source, so the identifier cannot tell them apart; the endpoint does. Together they catch the two ways it goes wrong: a clone's name repointed at the real server and another server answering at the clone's address.
 
-**It fails closed.** If the target's identifier cannot be read or the drill records cannot, the fault does not run. A refused injection is **not** followed by the fault's teardown, which could do harm to a server that may be real. A teardown is checked too, unless the same process injected the fault and licensed it, so cleaning up a licensed injection is never blocked.
+**It fails closed.** If the target's identifier cannot be read or the drill records cannot, the fault does not run. A refused injection is **not** followed by the fault's teardown, which could do harm to a server that may be real. A teardown is checked too, unless the same process injected the fault and licensed it, so cleaning up a licensed injection is never blocked. The refusal names the target by its `infrastructure.json` key or its host and port, never by its connection string, which can carry a password.
+
+**A refused fault is *not run*, which is not a failure.** `faulttest run` lists it as `[NOT RUN]` and counts it apart (`Not run: N`, and `summary.refused` in the JSON report). It is left out of the totals, the pass rate, the run history and the stability certificates, so a target with no drill never reads as a failing fault. A run in which nothing ran exits **2**.
 
 ```
 refusing to run db-pitr-dropped-table (impact data) on orders-clone: no restore drill is on record for the system at
@@ -541,9 +543,9 @@ clone.test:5433 (system identifier 7436120000000000001)
   disposable test databases, tag it "lab" in infrastructure.json.
 ```
 
-**Two exemptions, each logged.** A database tagged `lab` in `infrastructure.json` (aiHelpDesk's own disposable test databases: the lab's file `testing/testing.infra.json` tags all of its) and the throwaway container `--auto-db` creates for itself. `lab` is your own statement, as `test` and `chaos` are; it is not a way to run on a server you care about and the production-environment check of [`vault certify`](VAULT.md#vault-certify) still applies beside it.
+**Two exemptions, each logged.** A database tagged `lab` in `infrastructure.json` (aiHelpDesk's own disposable test databases: the lab's file `testing/testing.infra.json` tags all of its) and the throwaway container `--auto-db` creates for itself. `lab` is your own statement, as `test` and `chaos` are; it is not a way to run on a server you care about and the production-environment check of [`vault certify`](VAULT.md#vault-certify) still applies beside it. The exemption is about an *address*: if any other entry in `infrastructure.json` sits at the same host and port as a `lab` one and is not tagged `lab` too, the address is not exempt, so a real server entered behind a lab one's address is never run on by mistake.
 
-**What it does not check.** Whether the clone is still *like* its source (size, age of the drill, drift) is **fidelity**, a measure for the report and not a gate. There is no override flag: an audited waiver is planned. Until then the ways through are a drill or the `lab` tag.
+**What it does not check.** Whether the clone is still *like* its source (size, age of the drill, drift) is **fidelity**, a measure for the report and not a gate. A drill does not expire as a licence: what guards against a clone that has since been retired or its address reused is the live system identifier and the endpoint comparison above, and a re-verification that fails supersedes the drill and withdraws the licence. There is no override flag: an audited waiver is planned. Until then the ways through are a drill or the `lab` tag.
 
 ### Storing the password outside the config file
 

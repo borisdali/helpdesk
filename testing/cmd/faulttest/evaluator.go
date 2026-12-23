@@ -40,6 +40,10 @@ type EvalResult struct {
 	ResponseText     string `json:"response_text"`
 	Duration         string `json:"duration"`
 	Error            string `json:"error,omitempty"`
+	// Refused is set when the fault was not run for want of a verified clone (faultlib.LicenceError). Nothing was injected, so
+	// the result is neither a pass nor a failure: it is left out of the totals, the pass rate, the history and the stability
+	// certificates, and the report lists it as not run.
+	Refused bool `json:"refused,omitempty"`
 
 	// Component scores — always populated, allow operators to see exactly why
 	// the composite score came out as it did without reverse-engineering.

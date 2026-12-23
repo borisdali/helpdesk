@@ -518,6 +518,18 @@ func runFaults(cfg *HarnessConfig) {
 				if cycle.TeardownErr != nil {
 					slog.Error("teardown failed", "id", f.ID, "rep", rep+1, "err", cycle.TeardownErr)
 				}
+				if faultlib.IsLicenceError(cycle.InjectErr) {
+					// Nothing ran: not a failure of the fault, so not scored as one.
+					slog.Warn("not run: no verified clone", "id", f.ID, "err", cycle.InjectErr)
+					repResults = append(repResults, EvalResult{
+						FailureID:   f.ID,
+						FailureName: f.Name,
+						Category:    f.Category,
+						Refused:     true,
+						Error:       cycle.InjectErr.Error(),
+					})
+					break
+				}
 				slog.Error("injection failed", "id", f.ID, "rep", rep+1, "err", cycle.InjectErr)
 				repResults = append(repResults, EvalResult{
 					FailureID:   f.ID,
@@ -885,7 +897,8 @@ func runFaults(cfg *HarnessConfig) {
 
 		results = append(results, repResults...)
 
-		if repeatMode {
+		if repeatMode && len(ranOnly(repResults)) > 0 {
+			repResults := ranOnly(repResults)
 			sr := buildStabilityReport(f, repResults)
 			cr := buildCleanReport(f, repResults)
 			var attrSummary *attributionSummary
@@ -946,7 +959,10 @@ func runFaults(cfg *HarnessConfig) {
 	if target == "" {
 		target = cfg.ConnStr
 	}
-	if err := appendHistory(report, target); err != nil {
+	if report.Summary.Total == 0 && report.Summary.Refused > 0 {
+		// Every fault was refused: nothing ran, so there is no run to put in the history.
+		slog.Info("run history not appended: no fault ran")
+	} else if err := appendHistory(report, target); err != nil {
 		slog.Warn("failed to append to run history", "err", err, "path", historyFilePath())
 	}
 
@@ -954,6 +970,11 @@ func runFaults(cfg *HarnessConfig) {
 	// with operator feedback for calibration. Failures are non-fatal.
 	if cfg.GatewayURL != "" {
 		postEvaluations(cfg.GatewayURL, cfg.GatewayAPIKey, report.Results)
+	}
+
+	// A run in which nothing ran is not a success, whatever the exit code of a run that scored nothing would say.
+	if report.Summary.Total == 0 && report.Summary.Refused > 0 {
+		os.Exit(2)
 	}
 }
 

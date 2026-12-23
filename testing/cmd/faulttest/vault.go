@@ -80,6 +80,9 @@ func appendHistory(report Report, target string) error {
 
 	var faultResults []historyFaultResult
 	for _, r := range report.Results {
+		if r.Refused {
+			continue // not run: nothing to record as a pass or a failure
+		}
 		faultResults = append(faultResults, historyFaultResult{
 			FailureID:        r.FailureID,
 			FailureName:      r.FailureName,

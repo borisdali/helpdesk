@@ -35,6 +35,7 @@ import (
 	neturl "net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"helpdesk/internal/audit"
@@ -125,6 +126,46 @@ func fetchDrillsBySystem(ctx context.Context, gatewayURL, apiKey, systemID strin
 	return out, nil
 }
 
+// LicenceMemory remembers which faults an injection has been licensed for, so that the teardown that follows is not refused
+// because the target could not be re-verified a moment later. It is shared by every Injector one run builds: the faulttest
+// command builds a fresh Injector for each inject and teardown, and without a shared memory each would forget the last.
+type LicenceMemory struct {
+	mu  sync.Mutex
+	ids map[string]bool
+}
+
+func (m *LicenceMemory) mark(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ids == nil {
+		m.ids = map[string]bool{}
+	}
+	m.ids[id] = true
+}
+
+func (m *LicenceMemory) has(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ids[id]
+}
+
+// UseLicenceMemory makes the Injector remember, and read, licensed faults in m.
+func (i *Injector) UseLicenceMemory(m *LicenceMemory) {
+	i.mu.Lock()
+	i.mem = m
+	i.mu.Unlock()
+}
+
+// memory is the Injector's LicenceMemory, made on first use.
+func (i *Injector) memory() *LicenceMemory {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.mem == nil {
+		i.mem = &LicenceMemory{}
+	}
+	return i.mem
+}
+
 // UseLicenceSources replaces what the check reads. For tests.
 func (i *Injector) UseLicenceSources(s LicenceSources) {
 	i.mu.Lock()
@@ -141,10 +182,7 @@ func (i *Injector) checkLicence(ctx context.Context, f Failure, phase string) er
 	// A teardown follows an injection this injector already licensed: it must not be blocked because the target could not be
 	// re-verified a moment later (a config fault swaps the connection string and puts it back), or the fault would be left
 	// injected. A teardown with no injection of its own in this process is checked like an injection.
-	i.mu.Lock()
-	already := i.licensed[f.ID]
-	i.mu.Unlock()
-	if phase == "teardown" && already {
+	if phase == "teardown" && i.memory().has(f.ID) {
 		return nil
 	}
 
@@ -158,23 +196,25 @@ func (i *Injector) checkLicence(ctx context.Context, f Failure, phase string) er
 		return nil
 	}
 
-	target := i.cfg.ConnStr
-	var srv *infra.DBServer
-	key := ""
+	// The target is named by its infrastructure key when it has one, else by host:port: never the connection string, which
+	// can carry a password and would be printed in the refusal, the log and the report.
+	target := "(no target)"
+	if strings.TrimSpace(i.cfg.ConnStr) != "" {
+		target = EndpointOf(i.cfg.ConnStr)
+	}
 	var cfg *infra.Config
+	var keys []string
 	if i.cfg.InfraConfigPath != "" {
 		if c, err := infra.Load(i.cfg.InfraConfigPath); err == nil {
 			cfg = c
-			if s, k, ok := c.FindDBByConnStr(i.cfg.ConnStr); ok {
-				srv, key = s, k
-			}
+			keys = serversAt(c, i.cfg.ConnStr)
 		}
 	}
-	if key != "" {
-		target = key
+	if len(keys) > 0 {
+		target = keys[0]
 	}
-	if srv != nil && hasTag(srv.Tags, LabTag) {
-		slog.Warn("licence waived: the target is tagged lab in infrastructure.json", "fault", f.ID, "target", key)
+	if allLab(cfg, keys) {
+		slog.Warn("licence waived: the target is tagged lab in infrastructure.json", "fault", f.ID, "target", target)
 		i.markLicensed(f.ID)
 		return nil
 	}
@@ -224,13 +264,53 @@ func oneLine(err error) string {
 	return s
 }
 
-func (i *Injector) markLicensed(faultID string) {
-	i.mu.Lock()
-	if i.licensed == nil {
-		i.licensed = map[string]bool{}
+func (i *Injector) markLicensed(faultID string) { i.memory().mark(faultID) }
+
+// serversAt lists, sorted, the keys of every database in infrastructure.json that connStr names: by key, name or connection
+// string, or by sitting at the same host:port. More than one is possible (the same server entered twice, or a lab copy and a
+// real one behind the same address), and the lab exemption must not depend on which of them a map happens to yield first.
+func serversAt(cfg *infra.Config, connStr string) []string {
+	if cfg == nil || strings.TrimSpace(connStr) == "" {
+		return nil
 	}
-	i.licensed[faultID] = true
-	i.mu.Unlock()
+	// The addresses the target is at: its own, when it is a connection string, and those of every entry it names by key,
+	// name or connection string (a key has no address of its own).
+	eps := map[string]bool{}
+	if strings.Contains(connStr, "=") || strings.Contains(connStr, "://") {
+		eps[EndpointOf(connStr)] = true
+	}
+	named := map[string]bool{}
+	for key, db := range cfg.DBServers {
+		if key == connStr || db.Name == connStr || db.ConnectionString == connStr {
+			named[key] = true
+			if r := db.ResolvedConnectionString(); strings.TrimSpace(r) != "" {
+				eps[EndpointOf(r)] = true
+			}
+		}
+	}
+	var keys []string
+	for key, db := range cfg.DBServers {
+		r := db.ResolvedConnectionString()
+		if named[key] || (strings.TrimSpace(r) != "" && eps[EndpointOf(r)]) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// allLab says whether the target is exempt: it names at least one database in infrastructure.json, and EVERY one it names is
+// tagged lab. A real server entered at the same address as a lab one means the address is not safely a lab database.
+func allLab(cfg *infra.Config, keys []string) bool {
+	if cfg == nil || len(keys) == 0 {
+		return false
+	}
+	for _, k := range keys {
+		if !hasTag(cfg.DBServers[k].Tags, LabTag) {
+			return false
+		}
+	}
+	return true
 }
 
 func hasTag(tags []string, want string) bool {

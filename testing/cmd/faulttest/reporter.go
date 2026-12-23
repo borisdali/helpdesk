@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -17,9 +18,11 @@ type Report struct {
 
 // Summary contains aggregate statistics.
 type Summary struct {
-	Total      int                `json:"total"`
-	Passed     int                `json:"passed"`
-	Failed     int                `json:"failed"`
+	Total  int `json:"total"`
+	Passed int `json:"passed"`
+	Failed int `json:"failed"`
+	// Refused counts faults that were not run for want of a verified clone. They are in none of the other numbers.
+	Refused    int                `json:"refused,omitempty"`
 	PassRate   float64            `json:"pass_rate"`
 	Categories map[string]CatStat `json:"categories"`
 }
@@ -41,6 +44,10 @@ func BuildReport(runID string, results []EvalResult) Report {
 
 	cats := make(map[string]*CatStat)
 	for _, r := range results {
+		if r.Refused {
+			report.Summary.Refused++
+			continue
+		}
 		if _, ok := cats[r.Category]; !ok {
 			cats[r.Category] = &CatStat{}
 		}
@@ -53,7 +60,7 @@ func BuildReport(runID string, results []EvalResult) Report {
 		}
 	}
 
-	report.Summary.Total = len(results)
+	report.Summary.Total = len(results) - report.Summary.Refused
 	if report.Summary.Total > 0 {
 		report.Summary.PassRate = float64(report.Summary.Passed) / float64(report.Summary.Total)
 	}
@@ -67,6 +74,18 @@ func BuildReport(runID string, results []EvalResult) Report {
 	}
 
 	return report
+}
+
+// ranOnly is the results of faults that actually ran: those refused for want of a verified clone are left out, so they are
+// scored, stored and certified as nothing.
+func ranOnly(results []EvalResult) []EvalResult {
+	var out []EvalResult
+	for _, r := range results {
+		if !r.Refused {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // WriteJSON writes the report to a JSON file.
@@ -112,6 +131,10 @@ func (r Report) PrintSummary() {
 	}
 
 	for _, res := range r.Results {
+		if res.Refused {
+			fmt.Printf("[NOT RUN] %s (%s)\n       %s\n", res.FailureName, res.FailureID, strings.ReplaceAll(res.Error, "\n", "\n       "))
+			continue
+		}
 		status := "PASS"
 		if !res.Passed {
 			status = "FAIL"
@@ -195,6 +218,9 @@ func (r Report) PrintSummary() {
 	fmt.Printf("Total: %d | Passed: %d | Failed: %d | Rate: %d%%\n",
 		r.Summary.Total, r.Summary.Passed, r.Summary.Failed,
 		int(r.Summary.PassRate*100))
+	if r.Summary.Refused > 0 {
+		fmt.Printf("Not run: %d (no verified clone; not counted above)\n", r.Summary.Refused)
+	}
 
 	for name, stat := range r.Summary.Categories {
 		fmt.Printf("  %s: %d/%d (%d%%)\n", name, stat.Passed, stat.Total, int(stat.Rate*100))

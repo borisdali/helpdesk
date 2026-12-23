@@ -23,10 +23,11 @@ type Injector struct {
 	mu         sync.Mutex
 	lastOutput string // the output of the last Inject (shell_exec); see InjectOutput
 
-	// licenceSrc is what the licence check reads (licence.go); zero means the real ones. licensed holds the faults this
-	// injector has passed the check for, so that their teardown is not blocked by a failure to re-verify.
+	// licenceSrc is what the licence check reads (licence.go); zero means the real ones. mem holds the faults that have passed
+	// the check, so that their teardown is not blocked by a failure to re-verify. A caller that builds a fresh Injector per
+	// call shares one LicenceMemory between them (UseLicenceMemory).
 	licenceSrc LicenceSources
-	licensed   map[string]bool
+	mem        *LicenceMemory
 }
 
 // NewInjector creates a new Injector with the given config.

@@ -50,6 +50,7 @@ func freePort(t *testing.T) int {
 type identityStack struct {
 	gateway, auditd string
 	clientKey       string // a service account's key, as a script or a CLI presents
+	gatewayKey      string // the gateway's own key to auditd, which only a service may record a drill with
 }
 
 func startIdentityStack(t *testing.T) *identityStack {
@@ -118,7 +119,7 @@ service_accounts:
 	if !ready {
 		t.Fatal("gateway (static identity) did not become ready")
 	}
-	return &identityStack{gateway: gwURL, auditd: auditdURL, clientKey: clientKey}
+	return &identityStack{gateway: gwURL, auditd: auditdURL, clientKey: clientKey, gatewayKey: gwKey}
 }
 
 // do sends a request the way a client does: an API key, and X-User naming the person acting.
