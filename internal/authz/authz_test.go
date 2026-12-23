@@ -229,6 +229,37 @@ func TestAuthorize_Incidents_CreateIsServiceOnly(t *testing.T) {
 	}
 }
 
+// An exercise is recorded by the gateway's service account on behalf of the caller, never by a person straight at auditd: the
+// recorder named on it is the one the gateway verified. Reads are open to any authenticated user.
+func TestAuthorize_Exercises_RecordIsServiceOnlyAndReadsAreOpen(t *testing.T) {
+	a := NewAuthorizer(DefaultAuditdPermissions, true)
+
+	for _, p := range []identity.ResolvedPrincipal{authedPrincipal("dba"), authedPrincipal("sre"), authedPrincipal()} {
+		if err := a.Authorize("POST /v1/exercises", p); !errors.Is(err, ErrForbidden) {
+			t.Errorf("Authorize(POST /v1/exercises, human %v) = %v, want ErrForbidden", p.Roles, err)
+		}
+		for _, read := range []string{"GET /v1/exercises", "GET /v1/exercises/{exerciseID}"} {
+			if err := a.Authorize(read, p); err != nil {
+				t.Errorf("Authorize(%s, human %v) = %v, want nil", read, p.Roles, err)
+			}
+		}
+	}
+	if err := a.Authorize("POST /v1/exercises", servicePrincipal("gateway")); err != nil {
+		t.Errorf("Authorize(POST /v1/exercises, service) = %v, want nil", err)
+	}
+
+	// The gateway side is open to any authenticated user, and to nobody who is not.
+	g := NewAuthorizer(DefaultGatewayPermissions, true)
+	for _, route := range []string{"POST /api/v1/exercises", "GET /api/v1/exercises", "GET /api/v1/exercises/{id}"} {
+		if err := g.Authorize(route, authedPrincipal()); err != nil {
+			t.Errorf("Authorize(%s, authenticated) = %v, want nil", route, err)
+		}
+		if err := g.Authorize(route, anonPrincipal()); err == nil {
+			t.Errorf("Authorize(%s, anonymous) = nil, want a refusal", route)
+		}
+	}
+}
+
 func TestAuthorize_Incidents_ReadsAndUpdatesOpenToAnyAuthenticatedUser(t *testing.T) {
 	a := NewAuthorizer(DefaultAuditdPermissions, true)
 
@@ -485,6 +516,9 @@ var gatewayRoutes = []string{
 	"POST /api/v1/drills",
 	"GET /api/v1/drills",
 	"GET /api/v1/drills/{id}",
+	"POST /api/v1/exercises",
+	"GET /api/v1/exercises",
+	"GET /api/v1/exercises/{id}",
 	"POST /api/v1/admin/infra/register-db",
 	"GET /api/v1/governance",
 	"GET /api/v1/governance/policies",
@@ -629,6 +663,9 @@ var auditdRoutes = []string{
 	"POST /v1/drills",
 	"GET /v1/drills",
 	"GET /v1/drills/{drillID}",
+	"POST /v1/exercises",
+	"GET /v1/exercises",
+	"GET /v1/exercises/{exerciseID}",
 	"POST /v1/uploads",
 	"GET /v1/uploads/{uploadID}",
 	"GET /v1/uploads/{uploadID}/content",

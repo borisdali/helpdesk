@@ -66,7 +66,7 @@ func (f Failure) EffectiveImpact() string {
 //
 // It applies to faults against a DATABASE: a drill record names a database clone, so it cannot license a Kubernetes
 // workload. The k8s-* and compound-* faults deploy a broken workload of their own into a namespace and are covered by the
-// tag and environment checks (and the namespace guards in their own scripts); a licence for a disposable cluster is not
+// tag and environment checks (and the namespace guards in their own scripts); a license for a disposable cluster is not
 // part of this rule. A runtime fault needs no clone.
 func (f Failure) NeedsClone() bool {
 	if f.EffectiveImpact() == ImpactRuntime {

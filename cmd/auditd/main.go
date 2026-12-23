@@ -101,6 +101,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Create exercise store: what a test run on a verified clone left behind (shares the same database connection)
+	exerciseStore, err := audit.NewExerciseStore(store.DB(), store.IsPostgres())
+	if err != nil {
+		slog.Error("failed to create exercise store", "err", err)
+		os.Exit(1)
+	}
+
 	// Create fleet store (shares the same database connection)
 	fleetStore, err := audit.NewFleetStore(store.DB(), store.IsPostgres())
 	if err != nil {
@@ -279,6 +286,7 @@ func main() {
 	playbookSrv := &playbookServer{store: playbookStore, runStore: playbookRunStore, feedbackStore: runFeedbackStore, auditStore: store}
 	uploadSrv := &uploadServer{store: uploadStore}
 	toolResultSrv := &toolResultServer{store: toolResultStore}
+	exerciseSrv := &exerciseServer{store: exerciseStore, drills: restoreDrillStore, runs: playbookRunStore, auditStore: store}
 	playbookRunSrv := &playbookRunServer{store: playbookRunStore, playbookStore: playbookStore, feedbackStore: runFeedbackStore, evaluationStore: runEvaluationStore}
 	incidentSrv := &incidentServer{store: incidentStore, runs: playbookRunStore}
 	playbookRunStepSrv := &playbookRunStepServer{store: playbookRunStepStore}
@@ -339,6 +347,11 @@ func main() {
 	mux.HandleFunc("POST /v1/drills", auth("POST /v1/drills", drillSrv.handleRecordDrill))
 	mux.HandleFunc("GET /v1/drills", auth("GET /v1/drills", drillSrv.handleListDrills))
 	mux.HandleFunc("GET /v1/drills/{drillID}", auth("GET /v1/drills/{drillID}", drillSrv.handleGetDrill))
+
+	// Exercise endpoints: what a test run on a verified clone left behind
+	mux.HandleFunc("POST /v1/exercises", auth("POST /v1/exercises", exerciseSrv.handleRecordExercise))
+	mux.HandleFunc("GET /v1/exercises", auth("GET /v1/exercises", exerciseSrv.handleListExercises))
+	mux.HandleFunc("GET /v1/exercises/{exerciseID}", auth("GET /v1/exercises/{exerciseID}", exerciseSrv.handleGetExercise))
 
 	// Fleet runner job tracking endpoints
 	mux.HandleFunc("POST /v1/fleet/jobs", auth("POST /v1/fleet/jobs", fleetSrv.handleCreateJob))

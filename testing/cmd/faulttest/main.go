@@ -518,7 +518,7 @@ func runFaults(cfg *HarnessConfig) {
 				if cycle.TeardownErr != nil {
 					slog.Error("teardown failed", "id", f.ID, "rep", rep+1, "err", cycle.TeardownErr)
 				}
-				if faultlib.IsLicenceError(cycle.InjectErr) {
+				if faultlib.IsLicenseError(cycle.InjectErr) {
 					// Nothing ran: not a failure of the fault, so not scored as one.
 					slog.Warn("not run: no verified clone", "id", f.ID, "err", cycle.InjectErr)
 					repResults = append(repResults, EvalResult{

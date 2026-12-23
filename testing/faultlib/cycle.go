@@ -103,7 +103,7 @@ func RunFaultCycle(ctx context.Context, injector FaultInjector, runner FaultRunn
 		result.InjectErr = err
 		// Refused for want of a verified clone: nothing was injected, and the target may be a real server, so the
 		// teardown of a fault that was never applied must not run against it.
-		if IsLicenceError(err) {
+		if IsLicenseError(err) {
 			return result
 		}
 		if beforeTeardown != nil {

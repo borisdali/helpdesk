@@ -1,6 +1,6 @@
 package faultlib
 
-// The licence: a fault that changes what it is run against (impact config, data or host, on a database) runs only on a
+// The license: a fault that changes what it is run against (impact config, data or host, on a database) runs only on a
 // target that is shown to be a VERIFIED CLONE, not the real server.
 //
 // This is SAFETY, and nothing else. Whether the clone is still like its source (size, age, drift) is FIDELITY: a measure for
@@ -14,7 +14,7 @@ package faultlib
 //
 // A clone has the same system identifier as its source, so the identifier alone cannot tell them apart: that is why the
 // endpoint is compared, and why the identifier is read from the live target and not taken from the record. Together they catch
-// the two ways a licence goes wrong: a key repointed at the real server (the endpoint no longer matches), and another server
+// the two ways a license goes wrong: a key repointed at the real server (the endpoint no longer matches), and another server
 // answering at the clone's endpoint (the identifier no longer matches).
 //
 // The check fails closed: if the target's identifier cannot be read, or the drill records cannot be, the fault does not run.
@@ -43,33 +43,33 @@ import (
 	"helpdesk/testing/testutil"
 )
 
-// LabTag marks a database in infrastructure.json as one of aiHelpDesk's own disposable test databases, exempt from the licence.
+// LabTag marks a database in infrastructure.json as one of aiHelpDesk's own disposable test databases, exempt from the license.
 const LabTag = "lab"
 
-// LicenceError is why an injection was refused for want of a verified clone. Nothing was injected, and the target may be a
+// LicenseError is why an injection was refused for want of a verified clone. Nothing was injected, and the target may be a
 // real server, so a caller must NOT run the fault's teardown after it (RunFaultCycle does not).
-type LicenceError struct {
+type LicenseError struct {
 	FaultID string
 	Impact  string
 	Target  string
 	Reason  string
 }
 
-func (e *LicenceError) Error() string {
+func (e *LicenseError) Error() string {
 	return fmt.Sprintf("refusing to run %s (impact %s) on %s: %s\n"+
 		"  A fault like this changes what it runs against, so it runs only on a clone whose restore drill is on record.\n"+
 		"  Record one for this clone (helpdesk-client --drill-record, docs/RESTORE_OPS.md), or, if this is one of aiHelpDesk's own\n"+
 		"  disposable test databases, tag it %q in infrastructure.json.", e.FaultID, e.Impact, e.Target, e.Reason, LabTag)
 }
 
-// IsLicenceError reports whether err is, or wraps, a LicenceError.
-func IsLicenceError(err error) bool {
-	var le *LicenceError
+// IsLicenseError reports whether err is, or wraps, a LicenseError.
+func IsLicenseError(err error) bool {
+	var le *LicenseError
 	return errors.As(err, &le)
 }
 
-// Licence is the proof that a target is a verified clone, or the fact that it is exempt.
-type Licence struct {
+// License is the proof that a target is a verified clone, or the fact that it is exempt.
+type License struct {
 	Exempt        bool
 	Why           string // for an exemption
 	DrillID       string
@@ -80,17 +80,17 @@ type Licence struct {
 	VerifiedAt    time.Time
 }
 
-// LicenceSources are what the check reads, replaceable so a test needs no database or gateway.
-type LicenceSources struct {
+// LicenseSources are what the check reads, replaceable so a test needs no database or gateway.
+type LicenseSources struct {
 	// SystemID reads the system identifier of the server answering at connStr.
 	SystemID func(ctx context.Context, connStr string) (string, error)
 	// Drills lists the current drill records of the system with that identifier, through the gateway.
 	Drills func(ctx context.Context, gatewayURL, apiKey, systemID string) ([]audit.DrillRecord, error)
 }
 
-// DefaultLicenceSources reads the identifier with psql and the drills from the gateway's GET /api/v1/drills.
-func DefaultLicenceSources() LicenceSources {
-	return LicenceSources{
+// DefaultLicenseSources reads the identifier with psql and the drills from the gateway's GET /api/v1/drills.
+func DefaultLicenseSources() LicenseSources {
+	return LicenseSources{
 		SystemID: func(ctx context.Context, connStr string) (string, error) {
 			return testutil.QueryString(ctx, connStr, "SELECT system_identifier FROM pg_control_system()")
 		},
@@ -126,15 +126,15 @@ func fetchDrillsBySystem(ctx context.Context, gatewayURL, apiKey, systemID strin
 	return out, nil
 }
 
-// LicenceMemory remembers which faults an injection has been licensed for, so that the teardown that follows is not refused
+// LicenseMemory remembers which faults an injection has been licensed for, so that the teardown that follows is not refused
 // because the target could not be re-verified a moment later. It is shared by every Injector one run builds: the faulttest
 // command builds a fresh Injector for each inject and teardown, and without a shared memory each would forget the last.
-type LicenceMemory struct {
+type LicenseMemory struct {
 	mu  sync.Mutex
 	ids map[string]bool
 }
 
-func (m *LicenceMemory) mark(id string) {
+func (m *LicenseMemory) mark(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.ids == nil {
@@ -143,39 +143,39 @@ func (m *LicenceMemory) mark(id string) {
 	m.ids[id] = true
 }
 
-func (m *LicenceMemory) has(id string) bool {
+func (m *LicenseMemory) has(id string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.ids[id]
 }
 
-// UseLicenceMemory makes the Injector remember, and read, licensed faults in m.
-func (i *Injector) UseLicenceMemory(m *LicenceMemory) {
+// UseLicenseMemory makes the Injector remember, and read, licensed faults in m.
+func (i *Injector) UseLicenseMemory(m *LicenseMemory) {
 	i.mu.Lock()
 	i.mem = m
 	i.mu.Unlock()
 }
 
-// memory is the Injector's LicenceMemory, made on first use.
-func (i *Injector) memory() *LicenceMemory {
+// memory is the Injector's LicenseMemory, made on first use.
+func (i *Injector) memory() *LicenseMemory {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if i.mem == nil {
-		i.mem = &LicenceMemory{}
+		i.mem = &LicenseMemory{}
 	}
 	return i.mem
 }
 
-// UseLicenceSources replaces what the check reads. For tests.
-func (i *Injector) UseLicenceSources(s LicenceSources) {
+// UseLicenseSources replaces what the check reads. For tests.
+func (i *Injector) UseLicenseSources(s LicenseSources) {
 	i.mu.Lock()
-	i.licenceSrc = s
+	i.licenseSrc = s
 	i.mu.Unlock()
 }
 
-// checkLicence is the gate. It returns nil when the fault needs no clone, when the target is exempt, or when the target is
-// shown to be a verified clone; otherwise a *LicenceError.
-func (i *Injector) checkLicence(ctx context.Context, f Failure, phase string) error {
+// checkLicense is the gate. It returns nil when the fault needs no clone, when the target is exempt, or when the target is
+// shown to be a verified clone; otherwise a *LicenseError.
+func (i *Injector) checkLicense(ctx context.Context, f Failure, phase string) error {
 	if !f.NeedsClone() {
 		return nil
 	}
@@ -187,11 +187,11 @@ func (i *Injector) checkLicence(ctx context.Context, f Failure, phase string) er
 	}
 
 	fail := func(target, reason string) error {
-		return &LicenceError{FaultID: f.ID, Impact: f.EffectiveImpact(), Target: target, Reason: reason}
+		return &LicenseError{FaultID: f.ID, Impact: f.EffectiveImpact(), Target: target, Reason: reason}
 	}
 
 	if i.cfg.AutoDB {
-		slog.Info("licence not required: the target is the throwaway container --auto-db created", "fault", f.ID)
+		slog.Info("license not required: the target is the throwaway container --auto-db created", "fault", f.ID)
 		i.markLicensed(f.ID)
 		return nil
 	}
@@ -214,7 +214,7 @@ func (i *Injector) checkLicence(ctx context.Context, f Failure, phase string) er
 		target = keys[0]
 	}
 	if allLab(cfg, keys) {
-		slog.Warn("licence waived: the target is tagged lab in infrastructure.json", "fault", f.ID, "target", target)
+		slog.Warn("license waived: the target is tagged lab in infrastructure.json", "fault", f.ID, "target", target)
 		i.markLicensed(f.ID)
 		return nil
 	}
@@ -228,10 +228,10 @@ func (i *Injector) checkLicence(ctx context.Context, f Failure, phase string) er
 	}
 
 	i.mu.Lock()
-	src := i.licenceSrc
+	src := i.licenseSrc
 	i.mu.Unlock()
 	if src.SystemID == nil || src.Drills == nil {
-		src = DefaultLicenceSources()
+		src = DefaultLicenseSources()
 	}
 
 	live, err := src.SystemID(ctx, connStr)
@@ -243,7 +243,7 @@ func (i *Injector) checkLicence(ctx context.Context, f Failure, phase string) er
 		return fail(target, fmt.Sprintf("the drill records could not be read (%s), so it cannot be shown to be a verified clone", oneLine(err)))
 	}
 
-	lic, why := matchLicence(drills, live, connStr, cfg)
+	lic, why := matchLicense(drills, live, connStr, cfg)
 	if lic == nil {
 		return fail(target, why)
 	}
@@ -322,8 +322,8 @@ func hasTag(tags []string, want string) bool {
 	return false
 }
 
-// matchLicence picks the newest drill that licenses the target, or says why none does.
-func matchLicence(drills []audit.DrillRecord, live, connStr string, cfg *infra.Config) (*Licence, string) {
+// matchLicense picks the newest drill that licenses the target, or says why none does.
+func matchLicense(drills []audit.DrillRecord, live, connStr string, cfg *infra.Config) (*License, string) {
 	targetEP := EndpointOf(connStr)
 	var best *audit.DrillRecord
 	reasons := map[string]int{}
@@ -350,7 +350,7 @@ func matchLicence(drills []audit.DrillRecord, live, connStr string, cfg *infra.C
 		}
 	}
 	if best != nil {
-		return &Licence{DrillID: best.DrillID, CloneKey: best.CloneKey, CloneEndpoint: best.CloneEndpoint,
+		return &License{DrillID: best.DrillID, CloneKey: best.CloneKey, CloneEndpoint: best.CloneEndpoint,
 			SourceKey: best.SourceKey, SystemID: live, VerifiedAt: drillTime(*best)}, ""
 	}
 	if len(drills) == 0 {
@@ -414,19 +414,6 @@ func EndpointOf(connStr string) string {
 }
 
 // NormalizeEndpoint lowercases a host:port, drops a trailing /database, and treats the loopback names as one, so that
-// "localhost:5432", "127.0.0.1:5432" and "[::1]:5432" are the same place.
-func NormalizeEndpoint(ep string) string {
-	ep = strings.ToLower(strings.TrimSpace(ep))
-	if i := strings.Index(ep, "/"); i >= 0 {
-		ep = ep[:i]
-	}
-	host, port, err := net.SplitHostPort(ep)
-	if err != nil {
-		host, port = ep, "5432"
-	}
-	switch host {
-	case "127.0.0.1", "::1", "0.0.0.0", "":
-		host = "localhost"
-	}
-	return net.JoinHostPort(host, port)
-}
+// "localhost:5432", "127.0.0.1:5432" and "[::1]:5432" are the same place. It is audit.NormalizeEndpoint, the one
+// implementation: auditd checks an exercise's target against a drill's clone endpoint with the same rule the license uses.
+func NormalizeEndpoint(ep string) string { return audit.NormalizeEndpoint(ep) }

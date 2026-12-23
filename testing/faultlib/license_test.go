@@ -128,8 +128,8 @@ type fakeSources struct {
 	gotArgs struct{ url, key, sys string }
 }
 
-func (s *fakeSources) sources() LicenceSources {
-	return LicenceSources{
+func (s *fakeSources) sources() LicenseSources {
+	return LicenseSources{
 		SystemID: func(ctx context.Context, connStr string) (string, error) {
 			s.idCalls.Add(1)
 			return s.sysID, s.sysErr
@@ -149,14 +149,14 @@ func licensedInjector(t *testing.T, s *fakeSources, mutate func(*HarnessConfig))
 		mutate(cfg)
 	}
 	inj := NewInjector(cfg)
-	inj.UseLicenceSources(s.sources())
+	inj.UseLicenseSources(s.sources())
 	return inj
 }
 
 // A fault with a no-op injection: only the gate is under test.
 func dataFault() Failure { return Failure{ID: "f-data", Category: "database", Impact: ImpactData} }
 
-func TestLicence_AVerifiedCloneIsLicensed(t *testing.T) {
+func TestLicense_AVerifiedCloneIsLicensed(t *testing.T) {
 	s := &fakeSources{sysID: liveSysID, drills: []audit.DrillRecord{goodDrill()}}
 	inj := licensedInjector(t, s, nil)
 	if err := inj.Inject(context.Background(), dataFault()); err != nil {
@@ -168,7 +168,7 @@ func TestLicence_AVerifiedCloneIsLicensed(t *testing.T) {
 	}
 }
 
-func TestLicence_ARuntimeFaultNeedsNoCloneAndNothingIsRead(t *testing.T) {
+func TestLicense_ARuntimeFaultNeedsNoCloneAndNothingIsRead(t *testing.T) {
 	s := &fakeSources{sysErr: errors.New("must not be asked")}
 	inj := licensedInjector(t, s, nil)
 	if err := inj.Inject(context.Background(), Failure{ID: "f-rt", Category: "database", Impact: ImpactRuntime}); err != nil {
@@ -179,7 +179,7 @@ func TestLicence_ARuntimeFaultNeedsNoCloneAndNothingIsRead(t *testing.T) {
 	}
 }
 
-func TestLicence_Refusals(t *testing.T) {
+func TestLicense_Refusals(t *testing.T) {
 	other := goodDrill()
 	other.CloneEndpoint = "elsewhere.test:5433"
 	refused := goodDrill()
@@ -211,31 +211,31 @@ func TestLicence_Refusals(t *testing.T) {
 	} {
 		inj := licensedInjector(t, c.s, c.mutate)
 		err := inj.Inject(context.Background(), dataFault())
-		if err == nil || !IsLicenceError(err) || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s: err = %v, want a licence refusal saying %q", c.name, err, c.want)
+		if err == nil || !IsLicenseError(err) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want a license refusal saying %q", c.name, err, c.want)
 			continue
 		}
 		// The refusal names the way out in both directions.
 		if !strings.Contains(err.Error(), "--drill-record") || !strings.Contains(err.Error(), `"lab"`) {
-			t.Errorf("%s: the refusal should say how to get a licence:\n%v", c.name, err)
+			t.Errorf("%s: the refusal should say how to get a license:\n%v", c.name, err)
 		}
 	}
 }
 
 // The newest of several drills licenses the target, and a stale one does not outweigh it.
-func TestLicence_TheNewestMatchingDrillIsUsed(t *testing.T) {
+func TestLicense_TheNewestMatchingDrillIsUsed(t *testing.T) {
 	old := goodDrill()
 	old.DrillID, old.RecordedAt = "drl_old", old.RecordedAt.Add(-48*time.Hour)
 	elsewhere := goodDrill()
 	elsewhere.DrillID, elsewhere.CloneEndpoint, elsewhere.RecordedAt = "drl_elsewhere", "elsewhere.test:5433", elsewhere.RecordedAt.Add(24*time.Hour)
-	lic, why := matchLicence([]audit.DrillRecord{old, goodDrill(), elsewhere}, liveSysID, cloneDSN, nil)
+	lic, why := matchLicense([]audit.DrillRecord{old, goodDrill(), elsewhere}, liveSysID, cloneDSN, nil)
 	if lic == nil || lic.DrillID != "drl_good" {
-		t.Errorf("licence = %+v (%s), want drl_good: the newest drill that names THIS endpoint", lic, why)
+		t.Errorf("license = %+v (%s), want drl_good: the newest drill that names THIS endpoint", lic, why)
 	}
 }
 
 // A clone's key repointed at the real server: the source, as infrastructure.json has it today, sits at the target's endpoint.
-func TestLicence_TheSourceNowAtTheTargetIsRefused(t *testing.T) {
+func TestLicense_TheSourceNowAtTheTargetIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	infraPath := filepath.Join(dir, "infra.json")
 	// prod-orders (the drill's source) now points at clone.test:5433, where the "clone" is being injected.
@@ -246,12 +246,12 @@ func TestLicence_TheSourceNowAtTheTargetIsRefused(t *testing.T) {
 	s := &fakeSources{sysID: liveSysID, drills: []audit.DrillRecord{goodDrill()}}
 	inj := licensedInjector(t, s, func(c *HarnessConfig) { c.InfraConfigPath = infraPath })
 	err := inj.Inject(context.Background(), dataFault())
-	if !IsLicenceError(err) || !strings.Contains(err.Error(), "the source prod-orders is now at this endpoint") {
+	if !IsLicenseError(err) || !strings.Contains(err.Error(), "the source prod-orders is now at this endpoint") {
 		t.Errorf("err = %v, want a refusal because the source now answers at the target's endpoint", err)
 	}
 }
 
-func TestLicence_TheLabTagAndAutoDBAreExempt(t *testing.T) {
+func TestLicense_TheLabTagAndAutoDBAreExempt(t *testing.T) {
 	dir := t.TempDir()
 	infraPath := filepath.Join(dir, "infra.json")
 	infra := `{"db_servers":{"lab-db":{"name":"lab","connection_string":"host=clone.test port=5433 dbname=orders","tags":["chaos","lab"]},
@@ -268,11 +268,11 @@ func TestLicence_TheLabTagAndAutoDBAreExempt(t *testing.T) {
 	if s.idCalls.Load()+s.drCalls.Load() != 0 {
 		t.Error("an exempt target was read")
 	}
-	// Tagged chaos but not lab: the tag that lets the harness inject is not the licence.
+	// Tagged chaos but not lab: the tag that lets the harness inject is not the license.
 	s2 := &fakeSources{sysID: liveSysID}
 	inj2 := licensedInjector(t, s2, func(c *HarnessConfig) { c.InfraConfigPath = infraPath; c.ConnStr = "plain-db" })
-	if err := inj2.Inject(context.Background(), dataFault()); !IsLicenceError(err) {
-		t.Errorf("a chaos-tagged database with no drill = %v, want a licence refusal", err)
+	if err := inj2.Inject(context.Background(), dataFault()); !IsLicenseError(err) {
+		t.Errorf("a chaos-tagged database with no drill = %v, want a license refusal", err)
 	}
 	// --auto-db: the throwaway container the harness created.
 	s3 := &fakeSources{sysErr: errors.New("must not be asked")}
@@ -310,7 +310,7 @@ func TestLabInfraFile_EveryDatabaseIsExempt(t *testing.T) {
 		}
 		s := &fakeSources{sysErr: errors.New("a lab database must not be read")}
 		inj := NewInjector(&HarnessConfig{ConnStr: db.ConnectionString, InfraConfigPath: path})
-		inj.UseLicenceSources(s.sources())
+		inj.UseLicenseSources(s.sources())
 		if err := inj.Inject(context.Background(), dataFault()); err != nil {
 			t.Errorf("%s: a destructive fault was refused on a lab database: %v", key, err)
 		}
@@ -323,7 +323,7 @@ func TestLabInfraFile_EveryDatabaseIsExempt(t *testing.T) {
 // A teardown after an injection this injector licensed must go through even if the target cannot be re-verified a moment later
 // (a config fault swaps the connection string and puts it back): leaving the fault injected would be worse. A teardown with no
 // injection of its own is checked like one.
-func TestLicence_TeardownFollowsALicensedInjectionButNotAStrangersWithNoDrill(t *testing.T) {
+func TestLicense_TeardownFollowsALicensedInjectionButNotAStrangersWithNoDrill(t *testing.T) {
 	s := &fakeSources{sysID: liveSysID, drills: []audit.DrillRecord{goodDrill()}}
 	inj := licensedInjector(t, s, nil)
 	f := dataFault()
@@ -336,12 +336,12 @@ func TestLicence_TeardownFollowsALicensedInjectionButNotAStrangersWithNoDrill(t 
 	}
 	// A different injector (a manual teardown, a fresh process) has injected nothing: it has to show the target is a clone.
 	stranger := licensedInjector(t, &fakeSources{sysID: liveSysID}, nil)
-	if err := stranger.Teardown(context.Background(), f); !IsLicenceError(err) {
-		t.Errorf("a teardown with no injection and no drill = %v, want a licence refusal", err)
+	if err := stranger.Teardown(context.Background(), f); !IsLicenseError(err) {
+		t.Errorf("a teardown with no injection and no drill = %v, want a license refusal", err)
 	}
 }
 
-// The cycle: a licence refusal is not followed by the fault's teardown, which would run against a server that may be real.
+// The cycle: a license refusal is not followed by the fault's teardown, which would run against a server that may be real.
 type recordingInjector struct {
 	injectErr error
 	teardowns int
@@ -354,11 +354,11 @@ type noRun struct{}
 
 func (noRun) Run(context.Context, Failure) testutil.AgentResponse { return testutil.AgentResponse{} }
 
-func TestRunFaultCycle_ALicenceRefusalIsNotFollowedByATeardown(t *testing.T) {
-	refusal := &LicenceError{FaultID: "f", Impact: ImpactData, Target: "t", Reason: "no drill"}
+func TestRunFaultCycle_ALicenseRefusalIsNotFollowedByATeardown(t *testing.T) {
+	refusal := &LicenseError{FaultID: "f", Impact: ImpactData, Target: "t", Reason: "no drill"}
 	inj := &recordingInjector{injectErr: refusal}
 	res := RunFaultCycle(context.Background(), inj, noRun{}, dataFault(), "", func() { t.Error("beforeTeardown ran after a refusal") })
-	if !IsLicenceError(res.InjectErr) || inj.teardowns != 0 {
+	if !IsLicenseError(res.InjectErr) || inj.teardowns != 0 {
 		t.Errorf("InjectErr = %v, teardowns = %d: a refused fault was torn down", res.InjectErr, inj.teardowns)
 	}
 	// Any other injection failure still tears down, as before.

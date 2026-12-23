@@ -23,11 +23,11 @@ type Injector struct {
 	mu         sync.Mutex
 	lastOutput string // the output of the last Inject (shell_exec); see InjectOutput
 
-	// licenceSrc is what the licence check reads (licence.go); zero means the real ones. mem holds the faults that have passed
+	// licenseSrc is what the license check reads (license.go); zero means the real ones. mem holds the faults that have passed
 	// the check, so that their teardown is not blocked by a failure to re-verify. A caller that builds a fresh Injector per
-	// call shares one LicenceMemory between them (UseLicenceMemory).
-	licenceSrc LicenceSources
-	mem        *LicenceMemory
+	// call shares one LicenseMemory between them (UseLicenseMemory).
+	licenseSrc LicenseSources
+	mem        *LicenseMemory
 }
 
 // NewInjector creates a new Injector with the given config.
@@ -39,9 +39,9 @@ func NewInjector(cfg *HarnessConfig) *Injector {
 // ExternalInject is used when set.
 func (i *Injector) Inject(ctx context.Context, f Failure) error {
 	i.setOutput("")
-	// Before anything runs: a fault that changes what it runs against runs only on a verified clone (licence.go). Every entry
+	// Before anything runs: a fault that changes what it runs against runs only on a verified clone (license.go). Every entry
 	// point injects through here, so none can skip the check.
-	if err := i.checkLicence(ctx, f, "inject"); err != nil {
+	if err := i.checkLicense(ctx, f, "inject"); err != nil {
 		return err
 	}
 	spec := f.Inject
@@ -71,7 +71,7 @@ func (i *Injector) setOutput(s string) {
 func (i *Injector) Teardown(ctx context.Context, f Failure) error {
 	// A teardown is as able to do harm as an injection when nothing was injected: it is checked too, unless this injector
 	// injected the fault itself.
-	if err := i.checkLicence(ctx, f, "teardown"); err != nil {
+	if err := i.checkLicense(ctx, f, "teardown"); err != nil {
 		return err
 	}
 	spec := f.Teardown

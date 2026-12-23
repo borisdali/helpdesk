@@ -214,10 +214,10 @@ func TestVMWalGap_ThroughTheInjectorOverSSH(t *testing.T) {
 	original := repoFiles(t, repo)
 
 	// The target is a verified clone, as it has to be for a fault that changes the backup repository: this test is about the
-	// SSH scripts, so the licence is satisfied by a drill on record rather than skipped.
+	// SSH scripts, so the license is satisfied by a drill on record rather than skipped.
 	inj := NewInjector(&HarnessConfig{SSHHost: "postgres@10.0.0.9", SSHKeyPath: "/etc/faulttest-ssh/id_ed25519", SSHPort: 2222,
 		ConnStr: cloneDSN, GatewayURL: "http://gateway.test"})
-	inj.UseLicenceSources((&fakeSources{sysID: liveSysID, drills: []audit.DrillRecord{goodDrill()}}).sources())
+	inj.UseLicenseSources((&fakeSources{sysID: liveSysID, drills: []audit.DrillRecord{goodDrill()}}).sources())
 	if err := inj.Inject(context.Background(), f); err != nil {
 		t.Fatalf("Inject: %v", err)
 	}

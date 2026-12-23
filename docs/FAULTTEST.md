@@ -26,7 +26,7 @@ The tool was designed for two complementary use cases:
    - [SSH injection mode](#33-ssh-injection-mode)
    - [Remediation mode](#34-remediation-mode)
 4. [Policy safety: the infra-config guard](#4-policy-safety-the-infra-config-guard)
-   - [The clone licence: a fault that changes things runs only on a verified clone](#41-the-clone-licence-a-fault-that-changes-things-runs-only-on-a-verified-clone)
+   - [The clone license: a fault that changes things runs only on a verified clone](#41-the-clone-license-a-fault-that-changes-things-runs-only-on-a-verified-clone)
 5. [CLI reference](#5-cli-reference)
    - [list](#51-list)
    - [run](#52-run)
@@ -505,7 +505,7 @@ faulttest run --external \
 # ✗ prod-db has no "test" or "chaos" tag — injection refused
 ```
 
-### 4.1 The clone licence: a fault that changes things runs only on a verified clone
+### 4.1 The clone license: a fault that changes things runs only on a verified clone
 
 The tag guard above says a database may be injected into. It does not say the database is **not the real one**: a production database can carry the `test` tag by mistake. So a fault that changes what it runs against also needs the target to be shown to be a **verified clone**.
 
@@ -545,7 +545,7 @@ clone.test:5433 (system identifier 7436120000000000001)
 
 **Two exemptions, each logged.** A database tagged `lab` in `infrastructure.json` (aiHelpDesk's own disposable test databases: the lab's file `testing/testing.infra.json` tags all of its) and the throwaway container `--auto-db` creates for itself. `lab` is your own statement, as `test` and `chaos` are; it is not a way to run on a server you care about and the production-environment check of [`vault certify`](VAULT.md#vault-certify) still applies beside it. The exemption is about an *address*: if any other entry in `infrastructure.json` sits at the same host and port as a `lab` one and is not tagged `lab` too, the address is not exempt, so a real server entered behind a lab one's address is never run on by mistake.
 
-**What it does not check.** Whether the clone is still *like* its source (size, age of the drill, drift) is **fidelity**, a measure for the report and not a gate. A drill does not expire as a licence: what guards against a clone that has since been retired or its address reused is the live system identifier and the endpoint comparison above, and a re-verification that fails supersedes the drill and withdraws the licence. There is no override flag: an audited waiver is planned. Until then the ways through are a drill or the `lab` tag.
+**What it does not check.** Whether the clone is still *like* its source (size, age of the drill, drift) is **fidelity**, a measure for the report and not a gate. A drill does not expire as a license: what guards against a clone that has since been retired or its address reused is the live system identifier and the endpoint comparison above, and a re-verification that fails supersedes the drill and withdraws the license. There is no override flag: an audited waiver is planned. Until then the ways through are a drill or the `lab` tag.
 
 ### Storing the password outside the config file
 
@@ -689,7 +689,7 @@ Validates one or more customer catalog files before running them. Errors (exit 1
 | Severity | Condition |
 |----------|-----------|
 | **Error** | Missing `id`, `name`, `category` or `inject.type` |
-| **Error** | Missing `impact` or one that is not `runtime`, `config`, `data` or `host` ([4.1](#41-the-clone-licence-a-fault-that-changes-things-runs-only-on-a-verified-clone)). Left out at run time it is read as `data`, the strict value, so say what the fault does |
+| **Error** | Missing `impact` or one that is not `runtime`, `config`, `data` or `host` ([4.1](#41-the-clone-license-a-fault-that-changes-things-runs-only-on-a-verified-clone)). Left out at run time it is read as `data`, the strict value, so say what the fault does |
 | **Error** | `inject.type` is not a known type |
 | **Error** | Duplicate ID — conflicts with built-in catalog or another custom file |
 | **Error** | `script:` file referenced and `--testing-dir` set but file not found |
@@ -1517,7 +1517,7 @@ faulttest example --category host
 faulttest example --category compound
 ```
 
-Every field supported in the built-in catalog is supported in customer catalogs and every entry must declare its **`impact`**: what the injection does to the target. Everything but `runtime` runs only on a verified clone ([4.1](#41-the-clone-licence-a-fault-that-changes-things-runs-only-on-a-verified-clone)). The `version` field is optional in customer files (it is required in the built-in catalog). The `source` field is set automatically by `faulttest` — never write it in YAML. A fault whose remediation restores a value from history can ask for a reading to be recorded before injection: see [`pre_snapshots`](#recording-a-healthy-reading-first-pre_snapshots).
+Every field supported in the built-in catalog is supported in customer catalogs and every entry must declare its **`impact`**: what the injection does to the target. Everything but `runtime` runs only on a verified clone ([4.1](#41-the-clone-license-a-fault-that-changes-things-runs-only-on-a-verified-clone)). The `version` field is optional in customer files (it is required in the built-in catalog). The `source` field is set automatically by `faulttest` — never write it in YAML. A fault whose remediation restores a value from history can ask for a reading to be recorded before injection: see [`pre_snapshots`](#recording-a-healthy-reading-first-pre_snapshots).
 
 **Minimal example (SQL fault):**
 

@@ -18,11 +18,11 @@ import (
 // The injector the faulttest command builds is a fresh one for every inject and every teardown. What it remembers about a fault
 // it has licensed therefore has to live outside it, or the teardown of a licensed fault is checked again from nothing, and a
 // target that cannot be re-verified at that moment leaves the fault injected.
-func TestLicence_FreshInjectorsSharingMemoryTearDownALicensedFault(t *testing.T) {
-	mem := &LicenceMemory{}
+func TestLicense_FreshInjectorsSharingMemoryTearDownALicensedFault(t *testing.T) {
+	mem := &LicenseMemory{}
 	good := &fakeSources{sysID: liveSysID, drills: []audit.DrillRecord{goodDrill()}}
 	injector := licensedInjector(t, good, nil)
-	injector.UseLicenceMemory(mem)
+	injector.UseLicenseMemory(mem)
 	f := dataFault()
 	if err := injector.Inject(context.Background(), f); err != nil {
 		t.Fatal(err)
@@ -31,28 +31,28 @@ func TestLicence_FreshInjectorsSharingMemoryTearDownALicensedFault(t *testing.T)
 	// A different Injector, as the next call builds: the target cannot be read now.
 	broken := &fakeSources{sysErr: errors.New("the connection string is swapped right now")}
 	next := licensedInjector(t, broken, nil)
-	next.UseLicenceMemory(mem)
+	next.UseLicenseMemory(mem)
 	if err := next.Teardown(context.Background(), f); err != nil {
 		t.Errorf("the teardown of a fault licensed by an earlier injector was blocked: %v", err)
 	}
 
 	// Control: with no shared memory, the same teardown is refused. This is what the shared memory is for.
 	alone := licensedInjector(t, &fakeSources{sysErr: errors.New("unreadable")}, nil)
-	if err := alone.Teardown(context.Background(), f); !IsLicenceError(err) {
-		t.Errorf("a teardown with no memory of the injection = %v, want a licence refusal", err)
+	if err := alone.Teardown(context.Background(), f); !IsLicenseError(err) {
+		t.Errorf("a teardown with no memory of the injection = %v, want a license refusal", err)
 	}
 
 	// The memory is per fault: it licenses the teardown of that fault, not of another.
 	other := dataFault()
 	other.ID = "f-other"
-	if err := next.Teardown(context.Background(), other); !IsLicenceError(err) {
-		t.Errorf("the teardown of a fault that was never licensed = %v, want a licence refusal", err)
+	if err := next.Teardown(context.Background(), other); !IsLicenseError(err) {
+		t.Errorf("the teardown of a fault that was never licensed = %v, want a license refusal", err)
 	}
 }
 
 // The lab exemption is a statement about an address. A real server entered at the same address as a lab one makes the address
 // not safely a lab database, and which of the two a map happens to yield first must not decide it.
-func TestLicence_LabExemptionNeedsEveryDatabaseAtTheAddressToBeLab(t *testing.T) {
+func TestLicense_LabExemptionNeedsEveryDatabaseAtTheAddressToBeLab(t *testing.T) {
 	write := func(t *testing.T, infra string) string {
 		t.Helper()
 		p := filepath.Join(t.TempDir(), "infra.json")
@@ -72,11 +72,11 @@ func TestLicence_LabExemptionNeedsEveryDatabaseAtTheAddressToBeLab(t *testing.T)
 	  "real-db":{"name":"real","connection_string":"host=clone.test port=5433 dbname=orders","tags":["production"]}}}`)
 	// Many times, because the old code's answer depended on map order.
 	for i := 0; i < 40; i++ {
-		if err := run(mixed, cloneDSN); !IsLicenceError(err) {
-			t.Fatalf("attempt %d: a lab entry and a real one at one address = %v, want a licence refusal every time", i, err)
+		if err := run(mixed, cloneDSN); !IsLicenseError(err) {
+			t.Fatalf("attempt %d: a lab entry and a real one at one address = %v, want a license refusal every time", i, err)
 		}
-		if err := run(mixed, "lab-db"); !IsLicenceError(err) {
-			t.Fatalf("attempt %d: naming the lab entry by key, with a real one at its address = %v, want a licence refusal", i, err)
+		if err := run(mixed, "lab-db"); !IsLicenseError(err) {
+			t.Fatalf("attempt %d: naming the lab entry by key, with a real one at its address = %v, want a license refusal", i, err)
 		}
 	}
 
@@ -89,14 +89,14 @@ func TestLicence_LabExemptionNeedsEveryDatabaseAtTheAddressToBeLab(t *testing.T)
 
 	// A lab entry with no connection string at all must not match every address (an empty one reads as localhost:5432).
 	empty := write(t, `{"db_servers":{"lab-empty":{"name":"nothing","tags":["lab"]}}}`)
-	if err := run(empty, "host=localhost port=5432 dbname=prod"); !IsLicenceError(err) {
+	if err := run(empty, "host=localhost port=5432 dbname=prod"); !IsLicenseError(err) {
 		t.Errorf("a lab entry with no connection string exempted localhost:5432: %v", err)
 	}
 }
 
 // The refusal is printed, logged and written into the report: it must name the target by key or host:port, never by the
 // connection string, which can carry a password.
-func TestLicence_TheRefusalNeverPrintsAPassword(t *testing.T) {
+func TestLicense_TheRefusalNeverPrintsAPassword(t *testing.T) {
 	for _, conn := range []string{
 		"host=clone.test port=5433 dbname=orders user=app password=hunter2",
 		"postgres://app:hunter2@clone.test:5433/orders",
@@ -104,7 +104,7 @@ func TestLicence_TheRefusalNeverPrintsAPassword(t *testing.T) {
 		s := &fakeSources{sysID: liveSysID}
 		inj := licensedInjector(t, s, func(c *HarnessConfig) { c.ConnStr = conn })
 		err := inj.Inject(context.Background(), dataFault())
-		if !IsLicenceError(err) {
+		if !IsLicenseError(err) {
 			t.Fatalf("%q: err = %v", conn, err)
 		}
 		if strings.Contains(err.Error(), "hunter2") {
@@ -146,16 +146,16 @@ func TestFetchDrillsBySystem_EveryFailureIsAnError(t *testing.T) {
 }
 
 // The injector is used from several goroutines when faults run in parallel. Run with -race.
-func TestLicence_ConcurrentInjectionsAndTeardowns(t *testing.T) {
+func TestLicense_ConcurrentInjectionsAndTeardowns(t *testing.T) {
 	var reads atomic.Int32
-	src := LicenceSources{
+	src := LicenseSources{
 		SystemID: func(context.Context, string) (string, error) { reads.Add(1); return liveSysID, nil },
 		Drills: func(context.Context, string, string, string) ([]audit.DrillRecord, error) {
 			return []audit.DrillRecord{goodDrill()}, nil
 		},
 	}
 	inj := NewInjector(&HarnessConfig{ConnStr: cloneDSN, GatewayURL: "http://gateway.test"})
-	inj.UseLicenceSources(src)
+	inj.UseLicenseSources(src)
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 64)

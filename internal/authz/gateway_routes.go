@@ -29,6 +29,12 @@ var DefaultGatewayPermissions = map[string]Permission{
 	"GET /api/v1/drills":      {AdminBypass: true},
 	"GET /api/v1/drills/{id}": {AdminBypass: true},
 
+	// Exercises (v0.37): what a test run on a verified clone left behind. Open to any authenticated user, like drills: the audit
+	// service checks the license drill and the hops' runs against what is on record.
+	"POST /api/v1/exercises":     {AdminBypass: true},
+	"GET /api/v1/exercises":      {AdminBypass: true},
+	"GET /api/v1/exercises/{id}": {AdminBypass: true},
+
 	// Governance reads
 	"GET /api/v1/governance":                   {AdminBypass: true},
 	"GET /api/v1/governance/policies":          {AdminBypass: true},

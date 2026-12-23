@@ -31,7 +31,7 @@ func refusalDrill() audit.DrillRecord {
 // which faults it has licensed must survive that, or the teardown of a licensed fault is checked again from nothing: a target
 // that cannot be re-verified then (a config fault has just swapped its connection string) leaves the fault injected.
 func TestWrapperInjector_ATeardownFollowsItsOwnLicensedInjection(t *testing.T) {
-	good := faultlib.LicenceSources{
+	good := faultlib.LicenseSources{
 		SystemID: func(context.Context, string) (string, error) { return refusalSysID, nil },
 		Drills: func(context.Context, string, string, string) ([]audit.DrillRecord, error) {
 			return []audit.DrillRecord{refusalDrill()}, nil
@@ -47,7 +47,7 @@ func TestWrapperInjector_ATeardownFollowsItsOwnLicensedInjection(t *testing.T) {
 	}
 
 	// The target can no longer be read: the teardown of what was licensed must still run.
-	inj.sources = faultlib.LicenceSources{
+	inj.sources = faultlib.LicenseSources{
 		SystemID: func(context.Context, string) (string, error) { return "", errors.New("connection string swapped") },
 		Drills:   good.Drills,
 	}
@@ -56,9 +56,9 @@ func TestWrapperInjector_ATeardownFollowsItsOwnLicensedInjection(t *testing.T) {
 	}
 
 	// Control: forget what was licensed and the same teardown is refused. The shared memory is what lets it through.
-	inj.mem = &faultlib.LicenceMemory{}
-	if err := inj.Teardown(context.Background(), f); !faultlib.IsLicenceError(err) {
-		t.Errorf("a teardown with the memory cleared = %v, want a licence refusal", err)
+	inj.mem = &faultlib.LicenseMemory{}
+	if err := inj.Teardown(context.Background(), f); !faultlib.IsLicenseError(err) {
+		t.Errorf("a teardown with the memory cleared = %v, want a license refusal", err)
 	}
 }
 

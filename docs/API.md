@@ -500,6 +500,54 @@ curl -X POST http://localhost:8080/api/v1/drills -H 'Content-Type: application/j
 
 Newest first. `faulttest vault drills [--target KEY] [drl_…]` and `helpdesk-client --drill-list` print them.
 
+### Exercises
+
+An exercise is what a test run (`faulttest`) on a verified clone left behind: which fault ran on which target, under which
+[license](FAULTTEST.md#41-the-clone-license-a-fault-that-changes-things-runs-only-on-a-verified-clone), what came of it,
+and how long its timed hops took. It is **not proof of anything about the target**. The proof that a target is a clone is a
+restore drill, written only by a restore verification, and the license reads nothing but drills: an exercise *consumes*
+that proof and points at it, so nothing a test run writes can ever license a later run.
+
+#### `POST /api/v1/exercises`
+
+Records an exercise. Open to any authenticated user; the audit service holds the writer to what is on record.
+
+| Body field | Meaning |
+|---|---|
+| `kind` (required) | `faulttest`. A closed list: other kinds (a failover drill) will add their own. |
+| `fault_id` (required), `fault_impact`, `run_id` | The fault, its `impact` class, and the faulttest run. One run of one fault is one exercise (`409` otherwise). |
+| `target_key`, `target_endpoint`, `target_system_id` | What it ran on. The endpoint is host:port, never credentials. |
+| `license` (required) | `drill`: a verified drill showed the target is a clone, named in `license_drill_id`. `exempt`: the target is aiHelpDesk's own disposable database, with `license_exempt_why` of `lab-tag` or `auto-db`. |
+| `outcome` (required) | `completed`, `fault_failed`, `agent_failed` or `inconclusive`. A license refusal is not an outcome: nothing ran, so nothing is recorded. |
+| `started_at`, `finished_at` | RFC3339. |
+| `hops` | Timed steps, each `{series_id, run_id, duration_seconds, duration_source: "observed"}`: a remediation playbook run. |
+
+What the server checks, each a `400` that names the problem, with no record or audit event left behind:
+
+- **License `drill`:** the drill is on record, verified (or verified with warnings), **not superseded**, names *this* target
+  as its clone (endpoints compared as the license compares them: `127.0.0.1`, `[::1]` and `localhost` are one place), has
+  its source at a *different* endpoint, and carries the target's system identifier.
+- **Every hop:** the run is on record, is a run of `series_id`, has finished, and took `duration_seconds` by **its own
+  start and finish** (a second of rounding allowed). The stored duration is the run's, not the writer's, so a caller cannot
+  post a faster restore. A run can be a hop of **one** exercise (`409` otherwise): counted twice, one restore would be two
+  samples.
+
+`recorded_by` is the caller the gateway verified, whatever the body says. Answers `201` with the stored record, its
+`exercise_id` (`exr_…`) and the `audit_event_id` of its hash-covered `exercise` event. Editing an exercise afterwards
+breaks the audit chain.
+
+#### `GET /api/v1/exercises` and `GET /api/v1/exercises/{id}`
+
+| Query | Meaning |
+|---|---|
+| `fault_id`, `system_id` | The fault, or the target's system identifier. |
+| `kind`, `outcome`, `license` | Filter by kind, outcome or license. |
+| `drill` | The exercises licensed by this drill. |
+| `since` | RFC3339; exercises finished at or after it. |
+| `limit` | Default 100. |
+
+Newest first.
+
 ---
 
 ### Governance endpoints (gateway → auditd proxies)

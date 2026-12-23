@@ -17,32 +17,32 @@ import (
 // directly afterward (e.g. {{connection_string}} prompt substitution, the
 // origConn save/restore dance in main.go) see it.
 //
-// What cannot be rebuilt each time is the licence's memory (which faults it has already passed): the teardown that follows an
-// injection must not be refused because the target could not be re-verified a moment later, so one LicenceMemory is shared by
+// What cannot be rebuilt each time is the license's memory (which faults it has already passed): the teardown that follows an
+// injection must not be refused because the target could not be re-verified a moment later, so one LicenseMemory is shared by
 // every Injector built here.
 type Injector struct {
 	cfg        *HarnessConfig
 	lastOutput string // see InjectOutput
-	mem        *faultlib.LicenceMemory
-	// sources replaces what the licence reads, for tests; zero means the real ones.
-	sources faultlib.LicenceSources
+	mem        *faultlib.LicenseMemory
+	// sources replaces what the license reads, for tests; zero means the real ones.
+	sources faultlib.LicenseSources
 }
 
 // NewInjector creates an Injector backed by cfg.
 func NewInjector(cfg *HarnessConfig) *Injector {
-	return &Injector{cfg: cfg, mem: &faultlib.LicenceMemory{}}
+	return &Injector{cfg: cfg, mem: &faultlib.LicenseMemory{}}
 }
 
-// fresh builds the faultlib.Injector for one call, sharing this one's licence memory.
+// fresh builds the faultlib.Injector for one call, sharing this one's license memory.
 func (inj *Injector) fresh() (*faultlib.Injector, *faultlib.HarnessConfig) {
 	lfCfg := toLFConfig(inj.cfg)
 	fi := faultlib.NewInjector(lfCfg)
 	if inj.mem == nil {
-		inj.mem = &faultlib.LicenceMemory{}
+		inj.mem = &faultlib.LicenseMemory{}
 	}
-	fi.UseLicenceMemory(inj.mem)
+	fi.UseLicenseMemory(inj.mem)
 	if inj.sources.SystemID != nil && inj.sources.Drills != nil {
-		fi.UseLicenceSources(inj.sources)
+		fi.UseLicenseSources(inj.sources)
 	}
 	return fi, lfCfg
 }

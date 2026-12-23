@@ -107,6 +107,13 @@ var DefaultAuditdPermissions = map[string]Permission{
 	"GET /v1/drills":           {AdminBypass: true},
 	"GET /v1/drills/{drillID}": {AdminBypass: true},
 
+	// Exercises (v0.37): what a test run on a verified clone left behind. Recorded by the gateway's service account on behalf of
+	// the caller, who may be any authenticated user: the server checks the license drill and every hop's run against what is on
+	// record, so a record cannot claim what is not there. Reads are open to any authenticated user.
+	"POST /v1/exercises":             {ServiceOnly: true, AdminBypass: true},
+	"GET /v1/exercises":              {AdminBypass: true},
+	"GET /v1/exercises/{exerciseID}": {AdminBypass: true},
+
 	// Upload endpoints (operator file uploads, e.g. PostgreSQL log files)
 	"POST /v1/uploads":                   {AdminBypass: true},
 	"GET /v1/uploads/{uploadID}":         {AdminBypass: true},
