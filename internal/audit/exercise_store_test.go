@@ -3,8 +3,11 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -185,23 +188,143 @@ func TestExerciseStore_ListFiltersAndOrder(t *testing.T) {
 	}
 }
 
-// A run is one restore: the store can say which exercise already has it. The LIKE that finds candidates treats an underscore as
-// "any character", so the answer must be checked exactly.
-func TestExerciseStore_UsingRunIsExact(t *testing.T) {
-	es, _ := newExerciseTestStore(t)
-	e := goodExercise("f", time.Now())
-	e.Hops[0].RunID = "plr_ab12cd34"
-	saved, err := es.Save(e)
-	if err != nil {
+func TestExerciseRecord_ClaimsAreTheHopsRunsAndItsOwn(t *testing.T) {
+	e := goodExercise("db-x", time.Now())
+	e.RunID = "ftr_1"
+	e.Hops = append(e.Hops, ExerciseHop{SeriesID: "s", RunID: "plr_bbbb0002", DurationSeconds: 1, DurationSource: DrillDurationObserved})
+	got := strings.Join(e.Claims(), ",")
+	if want := "hop:plr_aaaa0001,hop:plr_bbbb0002,run:db-x:ftr_1"; got != want {
+		t.Errorf("claims = %s, want %s", got, want)
+	}
+	e.RunID = ""
+	if got := strings.Join(e.Claims(), ","); strings.Contains(got, "run:") {
+		t.Errorf("an exercise with no run id claims a run: %s", got)
+	}
+}
+
+// claimSuite is what the claims must do on any database: the primary key, not a check before the insert, says who got there first.
+func claimSuite(t *testing.T, es *ExerciseStore) {
+	t.Helper()
+	if c, err := es.Claim("exr_a", []string{HopClaim("plr_1"), RunClaim("f", "r1")}); err != nil || c != nil {
+		t.Fatalf("first claim: %v, %v", c, err)
+	}
+	// All or nothing: a second exercise that wants a free run and a taken one gets neither, and says who holds the taken one.
+	c, err := es.Claim("exr_b", []string{HopClaim("plr_2"), HopClaim("plr_1")})
+	if err != nil || c == nil || c.Claim != HopClaim("plr_1") || c.Owner != "exr_a" {
+		t.Fatalf("a taken run: %+v, %v, want hop:plr_1 held by exr_a", c, err)
+	}
+	if c, err := es.Claim("exr_c", []string{HopClaim("plr_2")}); err != nil || c != nil {
+		t.Errorf("the free run the refused exercise had asked for was left claimed: %+v, %v", c, err)
+	}
+	// One run of one fault is one exercise, but the same run id of another fault is another.
+	if c, _ := es.Claim("exr_d", []string{RunClaim("f", "r1")}); c == nil || c.Owner != "exr_a" {
+		t.Errorf("the same run of the same fault: %+v, want refused", c)
+	}
+	if c, err := es.Claim("exr_e", []string{RunClaim("g", "r1")}); err != nil || c != nil {
+		t.Errorf("the same run id of another fault: %+v, %v, want allowed", c, err)
+	}
+	// Giving the claims back frees the run, and only that exercise's.
+	if err := es.Release("exr_a"); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := es.UsingRun("plr_ab12cd34"); err != nil || got == nil || got.ExerciseID != saved.ExerciseID {
-		t.Errorf("UsingRun of a hop's run = %v, %v, want %s", got, err, saved.ExerciseID)
+	if c, err := es.Claim("exr_f", []string{HopClaim("plr_1")}); err != nil || c != nil {
+		t.Errorf("a released run: %+v, %v, want free", c, err)
 	}
-	for _, other := range []string{"plr_ab12cd35", "plrXab12cd34", "plr_ab12cd3", "", "%"} {
-		if got, err := es.UsingRun(other); err != nil || got != nil {
-			t.Errorf("UsingRun(%q) = %v, %v, want nil", other, got, err)
+	if c, _ := es.Claim("exr_g", []string{HopClaim("plr_2")}); c == nil || c.Owner != "exr_c" {
+		t.Errorf("another exercise's claim was released with exr_a's: %+v", c)
+	}
+
+	// Sixteen writers race for one restore: exactly one gets it.
+	var wg sync.WaitGroup
+	var won atomic.Int32
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			c, err := es.Claim(fmt.Sprintf("exr_race%02d", i), []string{HopClaim("plr_race")})
+			if err != nil {
+				t.Errorf("writer %d: %v", i, err)
+				return
+			}
+			if c == nil {
+				won.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if won.Load() != 1 {
+		t.Errorf("%d of 16 concurrent writers got the same restore, want exactly 1", won.Load())
+	}
+}
+
+func TestExerciseStore_ClaimsHoldUnderConcurrentWriters(t *testing.T) {
+	es, _ := newExerciseTestStore(t)
+	claimSuite(t, es)
+}
+
+// A request that died after claiming leaves its claim behind. After the grace period it is taken over, or that restore could never
+// be recorded; before it, or when the exercise was saved, it is not, or a restore could be counted twice.
+func TestExerciseStore_ADeadRequestsClaimIsTakenOverButALiveOneIsNot(t *testing.T) {
+	es, _ := newExerciseTestStore(t)
+	deadClaimSuite(t, es)
+}
+
+func deadClaimSuite(t *testing.T, es *ExerciseStore) {
+	t.Helper()
+	age := func(claim string, by time.Duration) {
+		t.Helper()
+		if _, err := es.db.Exec(`UPDATE exercise_claims SET claimed_at = ? WHERE claim = ?`,
+			time.Now().UTC().Add(-by).Format(time.RFC3339), claim); err != nil {
+			t.Fatal(err)
 		}
+	}
+
+	// Never saved, and old: a dead request's.
+	if c, err := es.Claim("exr_dead", []string{HopClaim("plr_dead")}); err != nil || c != nil {
+		t.Fatal(c, err)
+	}
+	age(HopClaim("plr_dead"), 10*time.Minute)
+	if c, err := es.Claim("exr_new", []string{HopClaim("plr_dead")}); err != nil || c != nil {
+		t.Errorf("a dead request's claim was not taken over: %+v, %v", c, err)
+	}
+
+	// Never saved, but young: a request still in flight.
+	if c, err := es.Claim("exr_flight", []string{HopClaim("plr_flight")}); err != nil || c != nil {
+		t.Fatal(c, err)
+	}
+	if c, _ := es.Claim("exr_thief", []string{HopClaim("plr_flight")}); c == nil || c.Owner != "exr_flight" {
+		t.Errorf("a claim inside the grace period was taken: %+v", c)
+	}
+
+	// Old, but the exercise was saved: it is the record of that restore.
+	saved := goodExercise("f", time.Now())
+	saved.ExerciseID = "exr_saved"
+	saved.Hops[0].RunID = "plr_saved"
+	if c, err := es.Claim(saved.ExerciseID, saved.Claims()); err != nil || c != nil {
+		t.Fatal(c, err)
+	}
+	if _, err := es.Save(saved); err != nil {
+		t.Fatal(err)
+	}
+	age(HopClaim("plr_saved"), 10*time.Minute)
+	if c, _ := es.Claim("exr_thief2", []string{HopClaim("plr_saved")}); c == nil || c.Owner != "exr_saved" {
+		t.Errorf("the claim of a saved exercise was taken over: %+v", c)
+	}
+}
+
+// How many hops a record may carry is bounded, so one request cannot make the server look up an unbounded number of runs.
+func TestExerciseRecord_AtMostMaxHops(t *testing.T) {
+	e := goodExercise("f", time.Now())
+	e.Hops = nil
+	for i := 0; i < MaxExerciseHops; i++ {
+		e.Hops = append(e.Hops, ExerciseHop{SeriesID: "s", RunID: fmt.Sprintf("plr_%08d", i), DurationSource: DrillDurationObserved})
+	}
+	if err := e.Validate(); err != nil {
+		t.Fatalf("%d hops: %v", MaxExerciseHops, err)
+	}
+	e.Hops = append(e.Hops, ExerciseHop{SeriesID: "s", RunID: "plr_extra000", DurationSource: DrillDurationObserved})
+	if err := e.Validate(); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Errorf("%d hops = %v, want a refusal", MaxExerciseHops+1, err)
 	}
 }
 

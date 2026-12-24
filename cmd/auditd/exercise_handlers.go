@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,8 @@ type exerciseServer struct {
 	drills     *audit.RestoreDrillStore
 	runs       *audit.PlaybookRunStore
 	auditStore *audit.Store
+	// recordEvent writes the exercise event; nil means auditStore.Record. A test replaces it to make that step fail.
+	recordEvent func(context.Context, *audit.Event) error
 }
 
 // hopTolerance is how far a hop's stated duration may be from its run's, in seconds: the two are read from the same record,
@@ -33,6 +36,7 @@ const hopTolerance = 1
 // POST /v1/exercises
 func (s *exerciseServer) handleRecordExercise(w http.ResponseWriter, r *http.Request) {
 	var e audit.ExerciseRecord
+	r.Body = http.MaxBytesReader(w, r.Body, maxExerciseBody)
 	if err := json.NewDecoder(r.Body).Decode(&e); err != nil {
 		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 		return
@@ -62,10 +66,21 @@ func (s *exerciseServer) handleRecordExercise(w http.ResponseWriter, r *http.Req
 		http.Error(w, msg, code)
 		return
 	}
-	if code, msg := s.checkDuplicate(e); code != 0 {
+	// Everything above only reads. From here the record takes what it claims (its hops' runs, and its own run), atomically, so
+	// that two writers racing for one restore cannot both get it; and gives the claims back if anything below fails, so that
+	// the restore can be recorded by a request that succeeds.
+	if code, msg := s.claim(e); code != 0 {
 		http.Error(w, msg, code)
 		return
 	}
+	saved := false
+	defer func() {
+		if !saved {
+			if err := s.store.Release(e.ExerciseID); err != nil {
+				slog.Error("failed to release an exercise's claims", "exercise", e.ExerciseID, "err", err)
+			}
+		}
+	}()
 
 	ev := &audit.Event{
 		EventType:   audit.EventTypeExercise,
@@ -74,24 +89,49 @@ func (s *exerciseServer) handleRecordExercise(w http.ResponseWriter, r *http.Req
 		ActionClass: audit.ActionRead,
 		Exercise:    &e,
 	}
-	if err := s.auditStore.Record(r.Context(), ev); err != nil {
+	record := s.recordEvent
+	if record == nil {
+		record = s.auditStore.Record
+	}
+	if err := record(r.Context(), ev); err != nil {
 		slog.Error("failed to record exercise event", "exercise", e.ExerciseID, "err", err)
 		http.Error(w, "failed to record the exercise event", http.StatusInternalServerError)
 		return
 	}
 	e.AuditEventID = ev.EventID
 
-	saved, err := s.store.Save(e)
+	rec, err := s.store.Save(e)
 	if err != nil {
 		slog.Error("failed to save exercise", "exercise", e.ExerciseID, "event", ev.EventID, "err", err)
 		http.Error(w, "failed to save the exercise: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	slog.Info("exercise recorded", "exercise", saved.ExerciseID, "fault", saved.FaultID, "license", saved.License,
-		"outcome", saved.Outcome, "hops", len(saved.Hops), "event", ev.EventID)
+	saved = true
+	slog.Info("exercise recorded", "exercise", rec.ExerciseID, "fault", rec.FaultID, "license", rec.License,
+		"outcome", rec.Outcome, "hops", len(rec.Hops), "event", ev.EventID)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(saved) //nolint:errcheck
+	json.NewEncoder(w).Encode(rec) //nolint:errcheck
+}
+
+// maxExerciseBody bounds what one record may weigh: it is a handful of short fields and at most audit.MaxExerciseHops hops.
+const maxExerciseBody = 1 << 20
+
+// claim takes the exercise's claims, or says who already has one.
+func (s *exerciseServer) claim(e audit.ExerciseRecord) (int, string) {
+	conflict, err := s.store.Claim(e.ExerciseID, e.Claims())
+	if err != nil {
+		return http.StatusInternalServerError, "failed to claim the exercise's runs: " + err.Error()
+	}
+	if conflict == nil {
+		return 0, ""
+	}
+	for i, h := range e.Hops {
+		if audit.HopClaim(h.RunID) == conflict.Claim {
+			return http.StatusConflict, fmt.Sprintf("hops[%d]: run %s is already a hop of exercise %s. A run is one restore: counted twice it would be two samples of it", i, h.RunID, conflict.Owner)
+		}
+	}
+	return http.StatusConflict, "run " + e.RunID + " of " + e.FaultID + " is already recorded as exercise " + conflict.Owner
 }
 
 // checkLicense holds a writer to what it says licensed the run. An exempt exercise says nothing that can be checked here (the
@@ -162,28 +202,6 @@ func (s *exerciseServer) checkHops(r *http.Request, e *audit.ExerciseRecord) (in
 		}
 		h.DurationSeconds = took
 		h.Outcome = run.Outcome
-		if used, err := s.store.UsingRun(h.RunID); err != nil {
-			return http.StatusInternalServerError, "failed to look up the run's exercises: " + err.Error()
-		} else if used != nil {
-			return http.StatusConflict, fmt.Sprintf("hops[%d]: run %s is already a hop of exercise %s. A run is one restore: counted twice it would be two samples of it", i, h.RunID, used.ExerciseID)
-		}
-	}
-	return 0, ""
-}
-
-// checkDuplicate: one run of one fault is one exercise.
-func (s *exerciseServer) checkDuplicate(e audit.ExerciseRecord) (int, string) {
-	if e.RunID == "" {
-		return 0, ""
-	}
-	same, err := s.store.List(audit.ExerciseQuery{FaultID: e.FaultID, Limit: 1000})
-	if err != nil {
-		return http.StatusInternalServerError, "failed to look up the fault's exercises: " + err.Error()
-	}
-	for _, c := range same {
-		if c.RunID == e.RunID {
-			return http.StatusConflict, "run " + e.RunID + " of " + e.FaultID + " is already recorded as exercise " + c.ExerciseID
-		}
 	}
 	return 0, ""
 }

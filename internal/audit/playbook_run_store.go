@@ -260,7 +260,7 @@ func (s *PlaybookRunStore) Record(ctx context.Context, r *PlaybookRun) error {
 		r.EscalatedTo, r.TransitionedTo, r.FindingsSummary, diagJSON,
 		r.ContextID, r.ConnectionString, r.Namespace, r.Purpose, r.TraceID, r.PriorRunID, r.EntryRunID, r.TriggerContext, r.RecoveryTarget,
 		r.Operator,
-		r.StartedAt.Format("2006-01-02 15:04:05"),
+		r.StartedAt.UTC().Format("2006-01-02 15:04:05"),
 		formatNullableTime(r.CompletedAt),
 	)
 	return err

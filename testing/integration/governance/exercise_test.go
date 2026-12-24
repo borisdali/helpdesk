@@ -3,13 +3,91 @@
 package governance
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 )
+
+// With identity ENFORCED, who recorded an exercise is the caller the real gateway verified, whatever the body says, and the audit
+// service takes a record only from a service. This needs no database of its own: an exempt exercise has no drill to look up.
+func TestIntegration_Exercise_UnderEnforcedIdentityTheRecorderIsTheVerifiedCaller(t *testing.T) {
+	stack := startIdentityStack(t)
+	suffix := randHex(t)
+	body := func(run string) map[string]any {
+		now := time.Now().UTC()
+		return map[string]any{
+			"kind": "faulttest", "run_id": run, "fault_id": "exercise-id-" + suffix,
+			"target_endpoint": "lab.test:5432", "license": "exempt", "license_exempt_why": "lab-tag", "outcome": "completed",
+			"started_at": now.Add(-time.Minute).Format(time.RFC3339), "finished_at": now.Format(time.RFC3339),
+			"recorded_by": "mallory@example.com", // not believed
+		}
+	}
+	record := func(run, user string) map[string]any {
+		t.Helper()
+		code, raw := stack.do(t, http.MethodPost, "/api/v1/exercises", user, body(run))
+		if code != http.StatusCreated {
+			t.Fatalf("record as %q = %d: %s", user, code, raw)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	// A person acting through the client's service account is named; a service acting for nobody is the service.
+	if got := record("ftr_a"+suffix, "alice@example.com")["recorded_by"]; got != "alice@example.com" {
+		t.Errorf("recorded by %v, want alice@example.com, the operator the gateway verified (not the name in the body)", got)
+	}
+	if got := record("ftr_b"+suffix, "")["recorded_by"]; got != "tester" {
+		t.Errorf("recorded by %v, want the service account tester", got)
+	}
+
+	// Read back through the gateway with the same credentials.
+	code, raw := stack.do(t, http.MethodGet, "/api/v1/exercises?fault_id=exercise-id-"+suffix, "alice@example.com", nil)
+	var listed []map[string]any
+	if code != http.StatusOK || json.Unmarshal(raw, &listed) != nil || len(listed) != 2 {
+		t.Fatalf("list = %d %s", code, raw)
+	}
+	for _, e := range listed {
+		if e["recorded_by"] == "mallory@example.com" {
+			t.Errorf("the name in the body was stored: %v", e)
+		}
+	}
+
+	// The audit service takes a record only from a service: a request that names a person and carries no service credential is
+	// refused, and nothing is stored.
+	b, _ := json.Marshal(body("ftr_c" + suffix))
+	for name, setup := range map[string]func(*http.Request){
+		"no credentials":          func(r *http.Request) {},
+		"only a person's name":    func(r *http.Request) { r.Header.Set("X-User", "alice@example.com") },
+		"a key that is not a key": func(r *http.Request) { r.Header.Set("Authorization", "Bearer not-a-key") },
+	} {
+		req, err := http.NewRequest(http.MethodPost, stack.auditd+"/v1/exercises", bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		setup(req)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+			t.Errorf("a direct POST to auditd with %s = %d, want 401 or 403", name, resp.StatusCode)
+		}
+	}
+	if code, raw := stack.do(t, http.MethodGet, "/api/v1/exercises?fault_id=exercise-id-"+suffix, "alice@example.com", nil); code != http.StatusOK ||
+		strings.Count(string(raw), `"exercise_id"`) != 2 {
+		t.Errorf("the refused requests left records behind: %d %s", code, raw)
+	}
+}
 
 // An exercise through the real gateway to the real auditd's tables, and the property the whole record exists for: nothing a
 // test run writes is ever read as proof that a target is a clone. Uses the same disposable Postgres as the license test.

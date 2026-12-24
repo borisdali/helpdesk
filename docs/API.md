@@ -530,7 +530,10 @@ What the server checks, each a `400` that names the problem, with no record or a
 - **Every hop:** the run is on record, is a run of `series_id`, has finished, and took `duration_seconds` by **its own
   start and finish** (a second of rounding allowed). The stored duration is the run's, not the writer's, so a caller cannot
   post a faster restore. A run can be a hop of **one** exercise (`409` otherwise): counted twice, one restore would be two
-  samples.
+  samples. This holds when writers race: each run is claimed with a database key, so of several records posted at once for
+  one restore, exactly one is stored. A record that fails after claiming gives its runs back; a claim left by a request that
+  died is taken over after two minutes.
+- **Size:** at most 20 hops, and a body of at most 1 MB.
 
 `recorded_by` is the caller the gateway verified, whatever the body says. Answers `201` with the stored record, its
 `exercise_id` (`exr_…`) and the `audit_event_id` of its hash-covered `exercise` event. Editing an exercise afterwards

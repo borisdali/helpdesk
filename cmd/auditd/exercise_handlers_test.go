@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -398,5 +401,136 @@ func TestExerciseHandlers_AnExerciseIsNeverADrill(t *testing.T) {
 	var drills []audit.DrillRecord
 	if err := json.NewDecoder(rec.Body).Decode(&drills); err != nil || len(drills) != 0 {
 		t.Errorf("the license reads %d drill(s) after an exercise was recorded: %v (%v)", len(drills), drills, err)
+	}
+}
+
+// Twelve writers post an exercise for the same restore at once, each as a different run of a different fault so that only the
+// restore is shared. One gets it. A check followed by an insert lets several through; the claim does not.
+func TestExerciseHandlers_ConcurrentWritersCountARestoreOnce(t *testing.T) {
+	g := newExerciseRig(t)
+	drill := g.drill(t, nil)
+	run := g.run(t, restoreSeries, 37*time.Second, true)
+
+	const writers = 12
+	codes := make([]int, writers)
+	var wg sync.WaitGroup
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			body := exerciseBody(drill, run)
+			body["run_id"], body["fault_id"] = fmt.Sprintf("ftr_race%02d", i), fmt.Sprintf("db-fault-%02d", i)
+			codes[i] = callPV(g.srv.handleRecordExercise, http.MethodPost, "/v1/exercises", body, nil).Code
+		}(i)
+	}
+	wg.Wait()
+
+	created, conflicts := 0, 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusCreated:
+			created++
+		case http.StatusConflict:
+			conflicts++
+		}
+	}
+	if created != 1 || conflicts != writers-1 {
+		t.Errorf("%d created, %d conflicts (codes %v), want exactly 1 and %d: the same restore was counted more than once", created, conflicts, codes, writers-1)
+	}
+	if n := len(g.events(t)); n != 1 {
+		t.Errorf("%d exercise events, want 1: a writer that lost left an event behind", n)
+	}
+	listed, err := g.srv.store.List(audit.ExerciseQuery{})
+	if err != nil || len(listed) != 1 {
+		t.Errorf("%d exercises stored (%v), want 1", len(listed), err)
+	}
+}
+
+// A request that takes its claims and then fails gives them back, or that restore could never be recorded by a request that works.
+func TestExerciseHandlers_AFailedRequestGivesItsRunsBack(t *testing.T) {
+	g := newExerciseRig(t)
+	drill := g.drill(t, nil)
+	run := g.run(t, restoreSeries, 37*time.Second, true)
+
+	g.srv.recordEvent = func(context.Context, *audit.Event) error { return errors.New("disk full") }
+	rec := callPV(g.srv.handleRecordExercise, http.MethodPost, "/v1/exercises", exerciseBody(drill, run), nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("an event that cannot be written: %d %s, want 500", rec.Code, rec.Body.String())
+	}
+	if listed, _ := g.srv.store.List(audit.ExerciseQuery{}); len(listed) != 0 {
+		t.Errorf("%d exercises stored by a request that failed", len(listed))
+	}
+
+	g.srv.recordEvent = nil
+	if rec := callPV(g.srv.handleRecordExercise, http.MethodPost, "/v1/exercises", exerciseBody(drill, run), nil); rec.Code != http.StatusCreated {
+		t.Errorf("the same restore after the failure: %d %s, want 201: the failed request kept its claims", rec.Code, rec.Body.String())
+	}
+}
+
+// The real path: the gateway records a run when it starts and the audit service stamps its finish. A hop of such a run is held to
+// the duration between the two, as the estimate reads it.
+func TestExerciseHandlers_AHopOfARunThatWasStartedAndThenFinished(t *testing.T) {
+	g := newExerciseRig(t)
+	drill := g.drill(t, nil)
+	start := time.Now().UTC().Add(-40 * time.Second).Truncate(time.Second)
+	run := &audit.PlaybookRun{SeriesID: restoreSeries, StartedAt: start}
+	if err := g.runs.Record(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.runs.Update(context.Background(), run.RunID, audit.OutcomeResolved, "", "", "", "", "", nil, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := g.runs.GetByRunID(context.Background(), run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	took := int64(got.CompletedAt.Sub(got.StartedAt).Seconds())
+	if took < 39 || took > 42 {
+		t.Fatalf("the run took %ds by its own record, want about 40", took)
+	}
+
+	body := exerciseBody(drill, "")
+	body["hops"] = []map[string]any{{"series_id": restoreSeries, "run_id": run.RunID, "duration_seconds": took, "duration_source": "observed"}}
+	rec := callPV(g.srv.handleRecordExercise, http.MethodPost, "/v1/exercises", body, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("a hop of a run that was started and finished: %d %s", rec.Code, rec.Body.String())
+	}
+	// Claiming a different duration for it is still refused.
+	body["run_id"] = "ftr_other"
+	body["hops"] = []map[string]any{{"series_id": restoreSeries, "run_id": run.RunID, "duration_seconds": 4, "duration_source": "observed"}}
+	if rec := callPV(g.srv.handleRecordExercise, http.MethodPost, "/v1/exercises", body, nil); rec.Code != http.StatusBadRequest {
+		t.Errorf("a faster restore than the run's own: %d, want 400", rec.Code)
+	}
+}
+
+// What one request may weigh is bounded, so a writer cannot make the audit service read an unbounded body.
+func TestExerciseHandlers_ABodyThatIsTooLargeIsRefused(t *testing.T) {
+	g := newExerciseRig(t)
+	body := exerciseBody("", "")
+	body["license"], body["license_exempt_why"] = "exempt", "lab-tag"
+	delete(body, "license_drill_id")
+	body["fault_id"] = strings.Repeat("x", 2<<20)
+	rec := callPV(g.srv.handleRecordExercise, http.MethodPost, "/v1/exercises", body, nil)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "too large") {
+		t.Errorf("a 2 MB record: %d %q, want 400 saying the body is too large", rec.Code, strings.TrimSpace(rec.Body.String()))
+	}
+	if n := len(g.events(t)); n != 0 {
+		t.Errorf("%d events left behind", n)
+	}
+}
+
+// More hops than the cap is refused before any run is looked up.
+func TestExerciseHandlers_TooManyHopsAreRefused(t *testing.T) {
+	g := newExerciseRig(t)
+	drill := g.drill(t, nil)
+	body := exerciseBody(drill, "")
+	var hops []map[string]any
+	for i := 0; i <= audit.MaxExerciseHops; i++ {
+		hops = append(hops, map[string]any{"series_id": restoreSeries, "run_id": fmt.Sprintf("plr_%08d", i), "duration_seconds": 1, "duration_source": "observed"})
+	}
+	body["hops"] = hops
+	rec := callPV(g.srv.handleRecordExercise, http.MethodPost, "/v1/exercises", body, nil)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "at most") {
+		t.Errorf("%d hops: %d %q, want 400 saying so", len(hops), rec.Code, strings.TrimSpace(rec.Body.String()))
 	}
 }

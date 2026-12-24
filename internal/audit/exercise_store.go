@@ -43,6 +43,10 @@ const (
 	ExerciseExemptAutoDB = "auto-db"
 )
 
+// MaxExerciseHops is how many hops one exercise may carry. A run goes through a handful of remediation hops; each hop costs the
+// server a lookup of its run, so the number is bounded rather than left to the writer.
+const MaxExerciseHops = 20
+
 // ExerciseHop is one timed step of the run: a remediation playbook run, by series.
 type ExerciseHop struct {
 	// SeriesID is the playbook series of the run (pbs_pgbackrest_pitr_remediate, ...). Whether a hop is a RESTORE, and so
@@ -138,6 +142,14 @@ func (s *ExerciseStore) createSchema() error {
 		`CREATE INDEX IF NOT EXISTS idx_exercises_fault ON exercises(fault_id, finished_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_exercises_system ON exercises(target_system_id, finished_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_exercises_drill ON exercises(license_drill_id)`,
+		// The claims are what make "counted once" hold under concurrent writers, on one auditd or several: the primary key
+		// refuses the second claim of a run, which a check followed by an insert cannot.
+		`CREATE TABLE IF NOT EXISTS exercise_claims (
+    claim        TEXT PRIMARY KEY,
+    exercise_id  TEXT NOT NULL,
+    claimed_at   TEXT NOT NULL
+)`,
+		`CREATE INDEX IF NOT EXISTS idx_exercise_claims_exercise ON exercise_claims(exercise_id)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -199,6 +211,9 @@ func (e ExerciseRecord) Validate() error {
 	}
 	if !e.StartedAt.IsZero() && !e.FinishedAt.IsZero() && e.FinishedAt.Before(e.StartedAt) {
 		return fmt.Errorf("finished_at is before started_at")
+	}
+	if len(e.Hops) > MaxExerciseHops {
+		return fmt.Errorf("%d hops: an exercise carries at most %d", len(e.Hops), MaxExerciseHops)
 	}
 	for i, h := range e.Hops {
 		switch {
@@ -283,31 +298,106 @@ func (s *ExerciseStore) Get(exerciseID string) (ExerciseRecord, error) {
 	return e, err
 }
 
-// UsingRun returns the exercise that already has the playbook run as one of its hops, or nil. A run is one restore: counted in
-// two exercises it would be two samples of the same restore, so the server refuses the second.
-func (s *ExerciseStore) UsingRun(runID string) (*ExerciseRecord, error) {
-	if strings.TrimSpace(runID) == "" {
-		return nil, nil
+// The claims an exercise makes. A hop's run is one restore: counted in two exercises it would be two samples of it. One run of
+// one fault is one exercise. Each is a row keyed by a string, so the database, not a check before the insert, says who got there
+// first.
+func HopClaim(runID string) string { return "hop:" + runID }
+
+// RunClaim is the claim that one run of one fault is one exercise.
+func RunClaim(faultID, runID string) string { return "run:" + faultID + ":" + runID }
+
+// Claims lists what an exercise claims: its hops' runs, and its own (fault, run).
+func (e ExerciseRecord) Claims() []string {
+	var out []string
+	for _, h := range e.Hops {
+		out = append(out, HopClaim(h.RunID))
 	}
-	// The LIKE only narrows the candidates (an underscore in it matches any character); the check is exact.
-	rows, err := s.db.Query(rebind(s.isPostgres, `SELECT `+exerciseCols+` FROM exercises WHERE hops_json LIKE ?`),
-		`%"run_id":"`+runID+`"%`)
-	if err != nil {
-		return nil, err
+	if e.RunID != "" {
+		out = append(out, RunClaim(e.FaultID, e.RunID))
 	}
-	defer rows.Close()
-	for rows.Next() {
-		e, err := scanExercise(rows)
+	return out
+}
+
+// ClaimConflict is a claim somebody else already holds.
+type ClaimConflict struct {
+	Claim string
+	Owner string // the exercise that holds it
+}
+
+// claimGrace is how long a claim whose exercise was never saved is believed to belong to a request still in flight. After it, the
+// claim is what a crashed request left behind, and is taken over; before it, taking it over could count a restore twice.
+const claimGrace = 2 * time.Minute
+
+// Claim takes every claim for the exercise, or none: when one is already held it returns who holds it and releases whatever it
+// had taken. Each claim is one INSERT against a primary key, so two writers racing for the same run cannot both get it, on one
+// auditd or several. A claim whose exercise was never saved and is older than claimGrace is a dead request's, and is taken over.
+func (s *ExerciseStore) Claim(exerciseID string, claims []string) (*ClaimConflict, error) {
+	now := time.Now().UTC()
+	for _, c := range claims {
+		taken, err := s.insertClaim(exerciseID, c, now)
 		if err != nil {
+			_ = s.Release(exerciseID)
 			return nil, err
 		}
-		for _, h := range e.Hops {
-			if h.RunID == runID {
-				return &e, nil
-			}
+		if taken {
+			continue
 		}
+		owner, claimedAt, err := s.claimOwner(c)
+		if err != nil {
+			_ = s.Release(exerciseID)
+			return nil, err
+		}
+		if owner != "" && !s.exerciseSaved(owner) && now.Sub(claimedAt) > claimGrace {
+			// A dead request's claim: remove exactly that one and try again, once.
+			if _, err := s.db.Exec(rebind(s.isPostgres, `DELETE FROM exercise_claims WHERE claim = ? AND exercise_id = ?`), c, owner); err != nil {
+				_ = s.Release(exerciseID)
+				return nil, err
+			}
+			if taken, err := s.insertClaim(exerciseID, c, now); err != nil {
+				_ = s.Release(exerciseID)
+				return nil, err
+			} else if taken {
+				continue
+			}
+			owner, _, _ = s.claimOwner(c)
+		}
+		_ = s.Release(exerciseID)
+		return &ClaimConflict{Claim: c, Owner: owner}, nil
 	}
-	return nil, rows.Err()
+	return nil, nil
+}
+
+func (s *ExerciseStore) insertClaim(exerciseID, claim string, at time.Time) (bool, error) {
+	res, err := s.db.Exec(rebind(s.isPostgres,
+		`INSERT INTO exercise_claims (claim, exercise_id, claimed_at) VALUES (?, ?, ?) ON CONFLICT (claim) DO NOTHING`),
+		claim, exerciseID, at.Format(time.RFC3339))
+	if err != nil {
+		return false, fmt.Errorf("claim %s: %w", claim, err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (s *ExerciseStore) claimOwner(claim string) (string, time.Time, error) {
+	var owner, at string
+	err := s.db.QueryRow(rebind(s.isPostgres, `SELECT exercise_id, claimed_at FROM exercise_claims WHERE claim = ?`), claim).Scan(&owner, &at)
+	if err == sql.ErrNoRows {
+		return "", time.Time{}, nil
+	}
+	t, _ := time.Parse(time.RFC3339, at)
+	return owner, t, err
+}
+
+func (s *ExerciseStore) exerciseSaved(exerciseID string) bool {
+	var one int
+	return s.db.QueryRow(rebind(s.isPostgres, `SELECT 1 FROM exercises WHERE exercise_id = ?`), exerciseID).Scan(&one) == nil
+}
+
+// Release gives back every claim the exercise holds. It is what a request that took claims and then failed does, so that the
+// restore can be recorded by a request that succeeds.
+func (s *ExerciseStore) Release(exerciseID string) error {
+	_, err := s.db.Exec(rebind(s.isPostgres, `DELETE FROM exercise_claims WHERE exercise_id = ?`), exerciseID)
+	return err
 }
 
 // List returns exercises matching the query, newest first (by finished_at, then recorded_at).
