@@ -525,6 +525,9 @@ func TestRDPlanVsActual(t *testing.T) {
 	for basis, want := range map[string]string{
 		"drill_longest": "planned 1m 41s (the longest restore drill, demonstrated on a copy (too few for a p90)); took 1m 29s (12s under)",
 		"drill_p90":     "planned 1m 41s (the p90 of restore drills, demonstrated on a copy); took 1m 29s (12s under)",
+		// A plan made from test exercises says the figure was a harness's measurement on a clone, a lower bound.
+		"exercise_longest": "planned 1m 41s (the longest test exercise, measured by a harness on a verified clone (a lower bound; too few for a p90)); took 1m 29s (12s under)",
+		"exercise_p90":     "planned 1m 41s (the p90 of test exercises, measured by a harness on a verified clone (a lower bound)); took 1m 29s (12s under)",
 	} {
 		fromDrills := stage(1, "plan", opt(false, 20, "live_instance", 0, false, 101, basis))
 		got := strings.Join(rdPlanVsActual([]narrativeRecoveryDecision{fromDrills, outcome(5, rdI(89))}), "\n")

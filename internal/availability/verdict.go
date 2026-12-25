@@ -98,6 +98,11 @@ const (
 	// DurationFromDrillLongest: the longest of this server's restore drills
 	// (three to nine that count).
 	DurationFromDrillLongest = "drill_longest"
+	// DurationFromExerciseP90 / DurationFromExerciseLongest: this server's test exercises (restore hops measured by a harness on
+	// a verified clone), used only where there are too few real restores and too few drills to plan from, and only when
+	// HELPDESK_ESTIMATE_USE_EXERCISES is on. A harness's hop is a lower bound, so the wording says what it is.
+	DurationFromExerciseP90     = "exercise_p90"
+	DurationFromExerciseLongest = "exercise_longest"
 	// DurationFromRTO: the declared rto, an upper bound.
 	DurationFromRTO = "declared_rto"
 )
@@ -269,16 +274,21 @@ func verdict(in BudgetInputs, v *BudgetVerdict, pending []Entry) (status, detail
 	// ten samples, the longest from three to nine, with the sample size said), and
 	// otherwise the declared rto, as an upper bound.
 	var dur time.Duration
-	haveDur, fromHistory, historyIsP90, fromDrills := false, false, false, false
+	haveDur, fromHistory, historyIsP90, fromDrills, fromExercises := false, false, false, false, false
 	if e := in.Estimate; e != nil && e.PlanningSeconds != nil {
 		dur, haveDur, fromHistory = secondsOf(*e.PlanningSeconds), true, true
 		fromDrills = e.PlanningSource == PlanningFromDrills
+		fromExercises = e.PlanningSource == PlanningFromExercises
 		d, basis := *e.PlanningSeconds, DurationFromHistoryLongest
 		switch {
 		case fromDrills && e.PlanningBasis == PlanningP90:
 			basis, historyIsP90 = DurationFromDrillP90, true
 		case fromDrills:
 			basis = DurationFromDrillLongest
+		case fromExercises && e.PlanningBasis == PlanningP90:
+			basis, historyIsP90 = DurationFromExerciseP90, true
+		case fromExercises:
+			basis = DurationFromExerciseLongest
 		case e.PlanningBasis == PlanningP90:
 			basis, historyIsP90 = DurationFromHistoryP90, true
 		}
@@ -306,6 +316,12 @@ func verdict(in BudgetInputs, v *BudgetVerdict, pending []Entry) (status, detail
 	case fromDrills:
 		return BudgetMayExceed, fmt.Sprintf("%s, only %s left, and this server's restore drills have taken up to %s: this one may use more than is left%s",
 			spent, span(rem), drillPhrase(infra.FormatSpan(dur), in.Estimate.Drills, historyIsP90), note)
+	case fromExercises && rem >= int64(dur.Seconds()):
+		return BudgetWithin, fmt.Sprintf("%s, %s left: enough for a restore as long as this server's test exercises took (%s)%s",
+			spent, span(rem), exercisePhrase(infra.FormatSpan(dur), in.Estimate.Exercises, historyIsP90), note)
+	case fromExercises:
+		return BudgetMayExceed, fmt.Sprintf("%s, only %s left, and this server's test exercises have taken up to %s: this one may use more than is left%s",
+			spent, span(rem), exercisePhrase(infra.FormatSpan(dur), in.Estimate.Exercises, historyIsP90), note)
 	case fromHistory && rem >= int64(dur.Seconds()):
 		return BudgetWithin, fmt.Sprintf("%s, %s left: enough for a restore as long as this server's have been (%s)%s",
 			spent, span(rem), historyPhrase(infra.FormatSpan(dur), in.Estimate.Samples, historyIsP90), note)
@@ -331,6 +347,19 @@ func drillPhrase(span string, d *DrillEstimate, p90 bool) string {
 		return fmt.Sprintf("%s at the p90 of %d drills, demonstrated on a copy, not on this server", span, n)
 	}
 	return fmt.Sprintf("%s, the longest of %d drills, demonstrated on a copy, not on this server", span, n)
+}
+
+// exercisePhrase says what a duration taken from test exercises rests on. An exercise is a restore a harness ran on a verified
+// clone, and what it timed is a lower bound: it says so, and that it is not this server's history.
+func exercisePhrase(span string, x *ExerciseEstimate, p90 bool) string {
+	n := 0
+	if x != nil {
+		n = x.Samples
+	}
+	if p90 {
+		return fmt.Sprintf("%s at the p90 of %d exercises, measured by a test harness on a clone, a lower bound and not this server's history", span, n)
+	}
+	return fmt.Sprintf("%s, the longest of %d exercises, measured by a test harness on a clone, a lower bound and not this server's history", span, n)
 }
 
 // historyPhrase says what a duration taken from history rests on, as a p90 when

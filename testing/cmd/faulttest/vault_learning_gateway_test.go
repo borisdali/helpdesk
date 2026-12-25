@@ -62,6 +62,9 @@ func TestLearningBasisLabel(t *testing.T) {
 		"history_longest": "longest past restore",
 		"drill_p90":       "p90 of drills",
 		"drill_longest":   "longest drill",
+		// Test exercises: restore hops a harness measured on a clone, named as what they are, never as drills or past restores.
+		"exercise_p90":     "p90 of test exercises",
+		"exercise_longest": "longest test exercise",
 	} {
 		if got := learningBasisLabel(basis); got != want {
 			t.Errorf("learningBasisLabel(%q) = %q, want %q", basis, got, want)

@@ -100,6 +100,10 @@ func pitrOption(est *DataLossEstimate, budget *availability.BudgetVerdict, chose
 				ds := e.Drills.Samples
 				o.DrillSamples, o.DrillIDs = &ds, e.Drills.DrillIDs
 			}
+			if e.PlanningSource == availability.PlanningFromExercises && e.Exercises != nil {
+				xs := e.Exercises.Samples
+				o.ExerciseSamples, o.ExerciseIDs = &xs, e.Exercises.ExerciseIDs
+			}
 		}
 	}
 	if est == nil {

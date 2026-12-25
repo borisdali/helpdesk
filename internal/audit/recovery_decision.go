@@ -199,7 +199,10 @@ type DecisionOption struct {
 	// "history_longest" (the longest of three to nine, too few for a p90) or
 	// "drill_p90" / "drill_longest" (the same, from this server's restore drills
 	// when it has too few real restores: restores demonstrated on a copy, not on
-	// this server), or "declared_rto" (an upper bound). Absent when it was not
+	// this server), "exercise_p90" / "exercise_longest" (the same, from test
+	// exercises: restore hops a harness measured on a verified clone, a lower bound,
+	// used only when there are too few real restores and too few drills and only
+	// with HELPDESK_ESTIMATE_USE_EXERCISES on), or "declared_rto" (an upper bound). Absent when it was not
 	// compared. Records from before this naming say "history", which meant the p90.
 	BudgetDurationSeconds *int64 `json:"budget_duration_seconds,omitempty"`
 	BudgetDurationBasis   string `json:"budget_duration_basis,omitempty"`
@@ -223,10 +226,14 @@ type DecisionOption struct {
 	// restores) or "drills" (restore drills, on a copy, because there were too few
 	// real restores). With "drills", DrillSamples is how many counted and DrillIDs
 	// are exactly which, so the figure can be traced to the records it rests on.
+	// "exercises" is the same for test exercises (v0.37): ExerciseSamples is how
+	// many restore hops counted and ExerciseIDs are exactly which exercises.
 	// Absent when nothing was planned from history (v0.36).
-	PlanningSource string   `json:"planning_source,omitempty"`
-	DrillSamples   *int     `json:"drill_samples,omitempty"`
-	DrillIDs       []string `json:"drill_ids,omitempty"`
+	PlanningSource  string   `json:"planning_source,omitempty"`
+	DrillSamples    *int     `json:"drill_samples,omitempty"`
+	DrillIDs        []string `json:"drill_ids,omitempty"`
+	ExerciseSamples *int     `json:"exercise_samples,omitempty"`
+	ExerciseIDs     []string `json:"exercise_ids,omitempty"`
 }
 
 // The objectives a restore can breach, as named in ApprovalFacts.Breaches.

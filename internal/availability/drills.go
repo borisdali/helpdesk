@@ -175,14 +175,8 @@ func AddDrills(e *RecoveryEstimate, drills []audit.DrillRecord, in DrillInputs, 
 
 	sizedBy := ""
 	if in.RestoreBytes <= 0 && in.SizeFromNewestDrill {
-		var newest time.Time
-		for _, r := range drills {
-			if r.Counted() && r.Method == audit.DrillMethodPgBackRest && r.RestoreBytes > 0 && !drillWhen(r).Before(from) &&
-				(target == "" || r.SourceSystemID == target) && !drillWhen(r).Before(newest) {
-				newest, in.RestoreBytes = drillWhen(r), r.RestoreBytes
-			}
-		}
-		if in.RestoreBytes > 0 {
+		if b := newestDrillSize(drills, target, from); b > 0 {
+			in.RestoreBytes = b
 			sizedBy = "; sized against the newest drill, as there is no restore in view"
 		}
 	}

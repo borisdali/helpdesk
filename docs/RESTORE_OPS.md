@@ -197,6 +197,8 @@ Two different questions, with different rules.
 
 Drills are **never mixed with real restores**. They are two sets with two counts: real restores plan the restore as soon as there are three; drills fill in below that (the longest of three to nine, a p90 from ten); and with too few of either the declared `rto` stands. A plan made from drills says so: *demonstrated on a copy, not on this server*. A drill that took longer than the `rto` raises `RTO CHECK (!)` even before any real restore has shown it.
 
+A verified drill is also what **licenses** a `faulttest` run on the clone and the run's timed restore can then stand as a third, weaker set of samples (*test exercises*, off by default, a lower bound): see [FAULTTEST.md §4.2](FAULTTEST.md#42-from-a-drill-to-a-planning-number-using-test-runs-to-say-how-long-a-restore-takes) for the whole path and its diagram.
+
 ### 2.7 The reminder
 
 `drill_interval` (in the objectives, `"90d"` by default) is how long a database may go without a verified drill. `"0d"` turns it off. An interval that cannot be read does not switch it off: the default applies and the config problem is reported.

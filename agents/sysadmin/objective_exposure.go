@@ -179,6 +179,11 @@ func rtoExposure(obj infra.ResolvedObjectives, est *availability.RecoveryEstimat
 	if est != nil && est.Drills != nil && est.Drills.Basis != "" {
 		check.Detail += "; restore drills: " + est.Drills.Basis
 	}
+	// Test exercises are shown but never used for this check: a harness's hop is a lower bound, which may say a restore took
+	// too long but cannot show that an rto was met.
+	if est != nil && est.Exercises != nil && est.Exercises.Basis != "" {
+		check.Detail += "; test exercises (a lower bound, not used for this check): " + est.Exercises.Basis
+	}
 	return check
 }
 

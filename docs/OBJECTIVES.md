@@ -413,7 +413,8 @@ The rules that keep it honest:
 In the budget check (§5.4) a restore is taken to last as long as the estimate plans for (its
 **p90** from ten samples, its **longest** from three to nine) when there is an estimate and as long as the declared
 `rto`, as an upper bound, when there is not. The verdict says which (`duration_basis`: `history_p90`,
-`history_longest` or `declared_rto`) and the decision record keeps it, with the longest (`estimate_max_seconds`)
+`history_longest`, `drill_p90` or `drill_longest` from restore drills, `exercise_p90` or `exercise_longest` from test
+exercises (opt-in, a lower bound: [FAULTTEST.md §4.2](FAULTTEST.md#42-from-a-drill-to-a-planning-number-using-test-runs-to-say-how-long-a-restore-takes)) or `declared_rto`) and the decision record keeps it, with the longest (`estimate_max_seconds`)
 and, from ten samples, the p90. Records from before this say `history`, which meant the p90. The estimate only moves a `within`
 to a `may_exceed` and back: it never refuses a restore, because a `may_exceed` asks and does not refuse and a spent
 budget is a breach whatever history says.

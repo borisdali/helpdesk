@@ -255,6 +255,10 @@ func learningBasisLabel(basis string) string {
 		return "p90 of drills"
 	case "drill_longest":
 		return "longest drill"
+	case "exercise_p90":
+		return "p90 of test exercises"
+	case "exercise_longest":
+		return "longest test exercise"
 	}
 	return "declared rto"
 }

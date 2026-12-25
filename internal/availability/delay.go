@@ -225,11 +225,14 @@ func ledgerOverspent(rem int64, grows, tail string, span func(int64) string) str
 
 // durationPhrase says what the restore's planned duration rests on.
 func durationPhrase(v *BudgetVerdict) string {
-	n, drills := 0, 0
+	n, drills, exercises := 0, 0, 0
 	if v.RecoveryEstimate != nil {
 		n = v.RecoveryEstimate.Samples
 		if v.RecoveryEstimate.Drills != nil {
 			drills = v.RecoveryEstimate.Drills.Samples
+		}
+		if v.RecoveryEstimate.Exercises != nil {
+			exercises = v.RecoveryEstimate.Exercises.Samples
 		}
 	}
 	switch v.DurationBasis {
@@ -241,6 +244,10 @@ func durationPhrase(v *BudgetVerdict) string {
 		return fmt.Sprintf("the p90 of %d drills on a copy", drills)
 	case DurationFromDrillLongest:
 		return fmt.Sprintf("the longest of %d drills on a copy", drills)
+	case DurationFromExerciseP90:
+		return fmt.Sprintf("the p90 of %d test exercises on a clone, a lower bound", exercises)
+	case DurationFromExerciseLongest:
+		return fmt.Sprintf("the longest of %d test exercises on a clone, a lower bound", exercises)
 	}
 	return "the declared rto, an upper bound"
 }

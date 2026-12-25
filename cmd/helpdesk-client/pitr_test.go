@@ -497,6 +497,40 @@ func TestFormatPITRPlan_ShowsRestoreDrillsBesideRealRestores(t *testing.T) {
 	}
 }
 
+// Test exercises are a third, weaker set: shown beside the real restores and the drills, and when they plan the restore the plan
+// says what that rests on. They never raise an rto warning of their own.
+func TestFormatPITRPlan_ShowsTestExercisesAndSaysWhenTheyPlan(t *testing.T) {
+	plan := func(estimate string) pitrPlan {
+		var p pitrPlan
+		raw := `{"status":"feasible","plan_digest":"3c7ae8cf0d79ffd9","availability_budget":{"status":"within","detail":"d","recovery_estimate":` + estimate + `}}`
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	real0 := `"status":"no_history","basis":"no resolved restore of this server in the last 90d among real incidents: nothing to estimate from"`
+	exercises := `"exercises":{"status":"estimated","samples":3,"basis":"3 restore hops measured by a test harness on a verified clone of this server count (last 90d): median 37s, longest 41s"}`
+
+	got := formatPITRPlan(plan(`{`+real0+`,"planning_source":"exercises",`+exercises+`}`), goodOpts())
+	for _, want := range []string{
+		"Test exercises     : 3 restore hops measured by a test harness on a verified clone of this server count",
+		"The planned duration comes from these: measured by a test harness on a clone, a lower bound and not this server's history",
+	} {
+		if !strings.Contains(strings.Join(strings.Fields(got), " "), strings.Join(strings.Fields(want), " ")) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	// Planned from something else: shown, and not claimed as the basis.
+	got = formatPITRPlan(plan(`{`+real0+`,"planning_source":"drills",`+exercises+`}`), goodOpts())
+	if !strings.Contains(got, "Test exercises     :") || strings.Contains(got, "comes from these: measured by a test harness") {
+		t.Errorf("exercises claimed as the basis:\n%s", got)
+	}
+	// No exercises in the estimate (the switch is off): nothing about them.
+	if got := formatPITRPlan(plan(`{`+real0+`}`), goodOpts()); strings.Contains(got, "Test exercises") {
+		t.Errorf("a plan with no exercises mentions them:\n%s", got)
+	}
+}
+
 func TestFormatPITRPlan_ShowsWhetherADrillIsDue(t *testing.T) {
 	plan := func(currency string) pitrPlan {
 		var p pitrPlan

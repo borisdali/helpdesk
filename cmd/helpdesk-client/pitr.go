@@ -232,6 +232,13 @@ type pitrPlan struct {
 				VsRTO       string `json:"vs_rto"`
 				VsRTODetail string `json:"vs_rto_detail"`
 			} `json:"drills"`
+			// Exercises are what test runs of faulttest on a verified clone measured (HELPDESK_ESTIMATE_USE_EXERCISES): a
+			// third, weaker set, which plans the restore ("exercises") only where neither the real restores nor the drills do.
+			Exercises *struct {
+				Status  string `json:"status"`
+				Samples int    `json:"samples"`
+				Basis   string `json:"basis"`
+			} `json:"exercises"`
 		} `json:"recovery_estimate"`
 	} `json:"availability_budget"`
 	// DataDelay is what putting the decision off does to the data the restore
@@ -363,6 +370,14 @@ func formatPITRPlan(p pitrPlan, o pitrOpts) string {
 			if d.VsRTO == "exceeds" && e.VsRTO != "exceeds" {
 				field(&b, "RTO CHECK (!)      ", "exceeds, by the drills: "+d.VsRTODetail)
 			}
+		}
+		// Test exercises: restore hops a harness measured on a verified clone. A lower bound, and said to be.
+		if x := e.Exercises; x != nil && x.Basis != "" {
+			text := x.Basis
+			if e.PlanningSource == "exercises" {
+				text += ". The planned duration comes from these: measured by a test harness on a clone, a lower bound and not this server's history"
+			}
+			field(&b, "Test exercises     ", text)
 		}
 	}
 	// Whether a restore drill is due. A reminder, apart from the checks above: it

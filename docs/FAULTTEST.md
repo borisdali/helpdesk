@@ -27,6 +27,7 @@ The tool was designed for two complementary use cases:
    - [Remediation mode](#34-remediation-mode)
 4. [Policy safety: the infra-config guard](#4-policy-safety-the-infra-config-guard)
    - [The clone license: a fault that changes things runs only on a verified clone](#41-the-clone-license-a-fault-that-changes-things-runs-only-on-a-verified-clone)
+   - [From a drill to a planning number: using test runs to say how long a restore takes](#42-from-a-drill-to-a-planning-number-using-test-runs-to-say-how-long-a-restore-takes)
 5. [CLI reference](#5-cli-reference)
    - [list](#51-list)
    - [run](#52-run)
@@ -533,7 +534,7 @@ A clone has the same system identifier as its source, so the identifier cannot t
 
 **It fails closed.** If the target's identifier cannot be read or the drill records cannot, the fault does not run. A refused injection is **not** followed by the fault's teardown, which could do harm to a server that may be real. A teardown is checked too, unless the same process injected the fault and licensed it, so cleaning up a licensed injection is never blocked. The refusal names the target by its `infrastructure.json` key or its host and port, never by its connection string, which can carry a password.
 
-**A refused fault is *not run*, which is not a failure.** `faulttest run` lists it as `[NOT RUN]` and counts it apart (`Not run: N`, and `summary.refused` in the JSON report). It is left out of the totals, the pass rate, the run history and the stability certificates, so a target with no drill never reads as a failing fault. A run in which nothing ran exits **2**.
+**A refused fault is *not run*, which is not a failure.** `faulttest run` lists it as `[NOT RUN]` and counts it apart (`Not run: N` and `summary.refused` in the JSON report). It is left out of the totals, the pass rate, the run history and the stability certificates, so a target with no drill never reads as a failing fault. A run in which nothing ran exits **2**.
 
 ```
 refusing to run db-pitr-dropped-table (impact data) on orders-clone: no restore drill is on record for the system at
@@ -545,14 +546,78 @@ clone.test:5433 (system identifier 7436120000000000001)
 
 **Two exemptions, each logged.** A database tagged `lab` in `infrastructure.json` (aiHelpDesk's own disposable test databases: the lab's file `testing/testing.infra.json` tags all of its) and the throwaway container `--auto-db` creates for itself. `lab` is your own statement, as `test` and `chaos` are; it is not a way to run on a server you care about and the production-environment check of [`vault certify`](VAULT.md#vault-certify) still applies beside it. The exemption is about an *address*: if any other entry in `infrastructure.json` sits at the same host and port as a `lab` one and is not tagged `lab` too, the address is not exempt, so a real server entered behind a lab one's address is never run on by mistake.
 
-**What it does not check.** Whether the clone is still *like* its source (size, age of the drill, drift) is **fidelity**, a measure for the report and not a gate. A drill does not expire as a license: what guards against a clone that has since been retired or its address reused is the live system identifier and the endpoint comparison above, and a re-verification that fails supersedes the drill and withdraws the license. There is no override flag: an audited waiver is planned. Until then the ways through are a drill or the `lab` tag.
+**What it does not check.** Whether the clone is still *like* its source (size, age of the drill, drift) is **fidelity**, a measure for the report and not a gate. A drill does not expire as a license: what guards against a clone that has since been retired or its address reused is the live system identifier and the endpoint comparison above and a re-verification that fails supersedes the drill and withdraws the license. There is no override flag: an audited waiver is planned. Until then the ways through are a drill or the `lab` tag.
 
-**Recording what a run leaves behind: `--record-exercise`.** A run that needed a clone can leave an *exercise* (the record is described in [API.md](API.md#exercises)): the fault, the target, the license it ran under (the drill, or the exemption and why), how it went, and the timed remediation hops that followed. It is off by default, so that running the lab all day does not fill the evidence set. Turn it on with `--record-exercise` or `HELPDESK_FAULTTEST_RECORD_EXERCISE=1`; it records through `--gateway`, and is an error without one rather than quietly recording nothing. The `make faulttest*` targets (including `faulttest-pitr`) run the `go test` harness, which has no flags: it takes the environment variable and the gateway from `FAULTTEST_GATEWAY_URL`, so `HELPDESK_FAULTTEST_RECORD_EXERCISE=1 make faulttest-pitr` records. There the outcome is `completed` unless the agent call failed or the remediation phase did.
+**Recording what a run leaves behind: `--record-exercise`.** A run that needed a clone can leave an *exercise* (the record is described in [API.md](API.md#exercises)): the fault, the target, the license it ran under (the drill or the exemption and why), how it went and the timed remediation hops that followed. It is off by default, so that running the lab all day does not fill the evidence set. Turn it on with `--record-exercise` or `HELPDESK_FAULTTEST_RECORD_EXERCISE=1`; it records through `--gateway` and is an error without one rather than quietly recording nothing. The `make faulttest*` targets (including `faulttest-pitr`) run the `go test` harness, which has no flags: it takes the environment variable and the gateway from `FAULTTEST_GATEWAY_URL`, so `HELPDESK_FAULTTEST_RECORD_EXERCISE=1 make faulttest-pitr` records. There the outcome is `completed` unless the agent call failed or the remediation phase did.
 
 - **What is recorded:** one exercise per run of a fault that needed a clone (a `runtime` fault ran under no license, so it has none), including a run whose injection failed. A fault that was *refused* for want of a clone is not recorded: nothing ran. The second and later repetitions of a fault in one `--repeat` run are their own exercises (`<run>#2`, `<run>#3`).
 - **The hops** are the remediation runs that followed the triage run, read from the audit trail (`--audit-url`, else the gateway) and timed by each run's *own* start and finish. They need `--remediate` (or a gated chain); without one the exercise has no hops. Which hop is a restore is decided later, by its playbook series.
-- **A record that is refused** (a drill that has since been superseded, a hop that does not match its run) is said on the terminal and does not fail the run: the result is already in the report, and carries the `exercise_id` when one was recorded.
+- **A record that is refused** (a drill that has since been superseded, a hop that does not match its run) is said on the terminal and does not fail the run: the result is already in the report and carries the `exercise_id` when one was recorded.
 - **It is not a license.** The license reads restore drills and nothing else, so nothing a run records can license a later one.
+
+### 4.2 From a drill to a planning number: using test runs to say how long a restore takes
+
+There are three kinds of evidence of how long a restore of a server takes and they are never pooled:
+
+| Evidence | Where it comes from | How much it counts for |
+|---|---|---|
+| **Real restores** | Incidents of this server that ended resolved | Strongest. Plans the restore as soon as there are **three**. |
+| **Restore drills** | A restore on a clone you brought, verified and [recorded](RESTORE_OPS.md#24-record-the-drill) | Plans the restore where there are fewer than three real ones. Said to be *demonstrated on a copy*. |
+| **Test exercises** | A `faulttest` run on a verified clone, with its remediation hops timed ([4.1](#41-the-clone-license-a-fault-that-changes-things-runs-only-on-a-verified-clone)) | Weakest and **off by default**. Plans the restore only where neither of the others does. |
+
+Some customers cannot run a destructive test on production and may not have drilled much. A test exercise on a verified clone is then better than the declared `rto` alone, which is only an upper bound. This is the whole path from a clone to a number the plan can use:
+
+```mermaid
+flowchart TB
+  A["Bring a clone of the real server<br/>restored from its backup"]
+  B["Record a drill<br/>helpdesk-client --drill-record"]
+  C{"Verified?<br/>same system identifier,<br/>different address"}
+  X["Refused or unverifiable<br/>not counted; fix the clone and record again"]
+  D["A verified drill is on record<br/>it is the license"]
+  E["Run the fault on the clone<br/>faulttest run --record-exercise<br/>(the clone is NOT tagged lab)"]
+  F{"License check"}
+  G["Refused: NOT RUN<br/>nothing ran, nothing recorded"]
+  H["The fault runs<br/>each remediation hop is timed from its own start to its own finish"]
+  I["Exercise recorded: license drill + the drill's id + the hops<br/>the audit service re-checks the drill and every hop"]
+  J{"HELPDESK_ESTIMATE_USE_EXERCISES=1<br/>on the sysadmin agent?"}
+  K["Recorded and not used in any estimate<br/>(the default)"]
+  L{"Does the hop count?<br/>a restore, resolved, within 90 days,<br/>size within 20%, its drill still current"}
+  M["Left out, with the reason<br/>in the estimate's not_counted"]
+  N["One sample of the exercise set"]
+  O{"Which set plans the restore?"}
+  P["3 or more real restores: those<br/>else 3 or more drills: the drills<br/>else 3 or more exercises: the exercises<br/>else: the declared rto"]
+  R["Re-verify the clone after destructive runs<br/>a failed re-verification supersedes the drill:<br/>the license is withdrawn and so are its exercises"]
+  A --> B --> C
+  C -->|no| X
+  C -->|yes| D --> E --> F
+  F -->|no drill for this address| G
+  F -->|a drill vouches for it| H --> I --> J
+  J -->|off| K
+  J -->|on| L
+  L -->|no| M
+  L -->|yes| N --> O --> P
+  D -.-> R
+  R -.-> L
+```
+
+**1. Bring a clone and record a drill.** See [RESTORE_OPS.md](RESTORE_OPS.md#2-running-a-restore-drill). The drill is what shows the target is a clone and not the real server, so it comes first.
+
+**2. Run the fault on the clone.** Point faulttest at the clone (`--conn`, with an infrastructure entry that is tagged `test` or `chaos` for the safety check) and leave `lab` off it: a `lab` target runs without a drill and its exercise says `exempt` instead of naming one. Add `--record-exercise` (or `HELPDESK_FAULTTEST_RECORD_EXERCISE=1`, which is how the `make faulttest*` targets are told). A restore fault needs `--remediate`, so that a restore actually runs and has a hop to time.
+
+**3. Read what was recorded.** `GET /api/v1/exercises?fault_id=…` ([API.md](API.md#exercises)) or the exercise id in the run's report. A restore hop is the one whose series is `pbs_pgbackrest_pitr_remediate` or `pbs_pgbackrest_restore_remediate`.
+
+**4. Turn it on in the estimate.** Set `HELPDESK_ESTIMATE_USE_EXERCISES=1` on the **sysadmin agent**, where the plan is made. The plan then shows a `Test exercises` line beside `Past restores` and `Restore drills` and when it is the exercises that plan the restore it says so. `HELPDESK_ESTIMATE_USE_DRILLS=0` turns the drills out of the estimate (on by default): the exercises still count while their drill stands.
+
+**What counts and what never does:**
+
+- A hop counts only if it is a **restore** (by series), ended **resolved**, is within the **90-day window** and its size, which is the licensing drill's, is within **20%** of the restore being planned.
+- An exercise counts only while the **drill that licensed it is still current and counted** for this server. A re-verification that fails supersedes that drill and the exercises it licensed stop counting with it.
+- An **`exempt` exercise is never counted.** The lab tag is your own statement and no drill vouches for it, so the run stays on record and out of the estimate. That is right for the lab; to get exercises that can feed an estimate, run on a drill-licensed clone as above.
+- It is **never used for the RTO check** of the exposure assessment. A drill that took longer than the `rto` raises `RTO CHECK (!)`; an exercise can be shown there but cannot be what says an `rto` was met.
+
+**It is a lower bound.** A harness runs on a quiet clone, with no load on the source and a gate that is approved the moment it appears. A VM run showed a drill about twelve times shorter than a real restore (3 s against 37 s). The plan says so each time it rests on exercises: *measured by a test harness on a clone, a lower bound and not this server's history*. The decision record keeps `planning_source: exercises`, `duration_basis: exercise_p90` or `exercise_longest` and the ids of the exercises it rested on.
+
+**Keep the clone honest.** A destructive run changes the clone and nothing resets it for you: restore it again and record the drill again before the next run. There is no override and a clone that no longer verifies is refused, not run on.
 
 ### Storing the password outside the config file
 

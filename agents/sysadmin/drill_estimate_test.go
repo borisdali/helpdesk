@@ -266,6 +266,83 @@ func TestPlan_ARestoreFromDrillsIsOnTheRecordWithTheDrillsItRestedOn(t *testing.
 	}
 }
 
+// exercisesThatTook is the estimate of a server with no real restore, one drill that licenses its exercises, and one drill-licensed
+// exercise with a restore hop per given duration (in minutes), against a declared rto of 30 minutes. The drill alone is too few
+// to plan from, so it is the exercises that plan.
+func exercisesThatTook(minutes ...int) *availability.RecoveryEstimate {
+	now := time.Now().UTC()
+	rto := 30 * time.Minute
+	e := availability.EstimateRecovery(nil, availability.RestoreSeries, now, availability.EstimateWindow, &rto)
+	drills := drillRecords(1)
+	drills[0].DrillID = "drl_lic"
+	var xs []audit.ExerciseRecord
+	for i, m := range minutes {
+		fin := now.Add(-time.Duration(i+1) * 24 * time.Hour)
+		xs = append(xs, audit.ExerciseRecord{
+			ExerciseID: "exr_" + string(rune('a'+i)), Kind: audit.ExerciseKindFaulttest, FaultID: "db-pitr-dropped-table",
+			Outcome: audit.ExerciseCompleted, License: audit.ExerciseLicenseDrill, LicenseDrillID: "drl_lic",
+			FinishedAt: fin, RecordedAt: fin,
+			Hops: []audit.ExerciseHop{{SeriesID: "pbs_pgbackrest_pitr_remediate", RunID: "plr_" + string(rune('a'+i)),
+				Outcome: audit.OutcomeResolved, DurationSeconds: int64(m) * 60, DurationSource: audit.DrillDurationObserved}},
+		})
+	}
+	availability.AddExercises(&e, drills, xs, availability.DrillInputs{RestoreBytes: 10 << 30}, now, &rto)
+	return &e
+}
+
+// A plan that rests on test exercises says so on the record, and says which: "the longest of 3 exercises" has to be traceable to
+// the three, and is never recorded as drills or as past restores.
+func TestPlan_ARestoreFromExercisesIsOnTheRecordWithTheExercisesItRestedOn(t *testing.T) {
+	withLedger(t, 10*time.Minute, nil) // 33m12s left; rto 30m
+	withEstimate(t, exercisesThatTook(40, 45, 50), nil)
+	budgetObjectives(t, "", "acknowledge")
+	_, _ = liveEnv(t)
+	store, cleanup := withRealToolAuditor(t)
+	defer cleanup()
+
+	plan, err := planPITRWithEstimate(context.Background(), PlanPITRArgs{Target: "pgbackrest_db", Stanza: "main",
+		RecoveryTargetType: TargetTime, RecoveryTargetVal: liveTarget})
+	if err != nil || plan.Status != PITRFeasible {
+		t.Fatalf("%+v, %v", plan, err)
+	}
+	b := plan.AvailabilityBudget
+	if b.DurationBasis != availability.DurationFromExerciseLongest || *b.DurationSeconds != 50*60 || b.Status != availability.BudgetMayExceed {
+		t.Fatalf("budget = %+v", b)
+	}
+	o := decisions(t, store)[audit.RecoveryStagePlan][0].Options[0]
+	if o.BudgetDurationBasis != "exercise_longest" || *o.BudgetDurationSeconds != 3000 || o.PlanningSource != "exercises" {
+		t.Errorf("recorded basis %q (%v s) from %q", o.BudgetDurationBasis, o.BudgetDurationSeconds, o.PlanningSource)
+	}
+	if o.ExerciseSamples == nil || *o.ExerciseSamples != 3 || len(o.ExerciseIDs) != 3 {
+		t.Errorf("the exercises it rested on are not recorded: samples %v ids %v", o.ExerciseSamples, o.ExerciseIDs)
+	}
+	if o.DrillSamples != nil || len(o.DrillIDs) != 0 {
+		t.Errorf("exercises recorded as drills: samples %v ids %v", o.DrillSamples, o.DrillIDs)
+	}
+	for _, want := range []string{"test exercises", "a lower bound"} {
+		if !strings.Contains(o.BudgetVerdictDetail, want) {
+			t.Errorf("verdict detail %q lacks %q", o.BudgetVerdictDetail, want)
+		}
+	}
+}
+
+// A harness's hop is a lower bound: it can say a restore took too long, never that the rto was met. So the exposure check does
+// not use exercises for it, however many there are, and says they were seen and not used.
+func TestExposureRTOCheck_ExercisesAreShownButNeverUsedToSayTheRTOWasMet(t *testing.T) {
+	est := exercisesThatTook(1, 2, 3) // all far under the 30m rto
+	if est.Exercises == nil || est.Exercises.Status != availability.EstimateEstimated || est.Exercises.VsRTO != "within" {
+		t.Fatalf("setup: %+v", est.Exercises)
+	}
+	check := rtoExposure(infra.ResolvedObjectives{RTO: dur(30*time.Minute, "d")}, est)
+	if check.Status == ExposureWithin {
+		t.Errorf("exercises were used to say the rto was met: %+v", check)
+	}
+	if check.Status != ExposureNotComparable || check.MeasuredSeconds != nil ||
+		!strings.Contains(check.Detail, "test exercises (a lower bound, not used for this check)") {
+		t.Errorf("the check: %+v", check)
+	}
+}
+
 // A plan from real restores records them and no drills, even when drills exist.
 func TestPlan_RealRestoresRecordNoDrillTrace(t *testing.T) {
 	withLedger(t, 10*time.Minute, nil)

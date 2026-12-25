@@ -505,7 +505,7 @@ Newest first. `faulttest vault drills [--target KEY] [drl_…]` and `helpdesk-cl
 An exercise is what a test run (`faulttest`) on a verified clone left behind: which fault ran on which target, under which
 [license](FAULTTEST.md#41-the-clone-license-a-fault-that-changes-things-runs-only-on-a-verified-clone), what came of it,
 and how long its timed hops took. It is **not proof of anything about the target**. The proof that a target is a clone is a
-restore drill, written only by a restore verification, and the license reads nothing but drills: an exercise *consumes*
+restore drill, written only by a restore verification and the license reads nothing but drills: an exercise *consumes*
 that proof and points at it, so nothing a test run writes can ever license a later run.
 
 #### `POST /api/v1/exercises`
@@ -515,7 +515,7 @@ Records an exercise. Open to any authenticated user; the audit service holds the
 | Body field | Meaning |
 |---|---|
 | `kind` (required) | `faulttest`. A closed list: other kinds (a failover drill) will add their own. |
-| `fault_id` (required), `fault_impact`, `run_id` | The fault, its `impact` class, and the faulttest run. One run of one fault is one exercise (`409` otherwise). |
+| `fault_id` (required), `fault_impact`, `run_id` | The fault, its `impact` class and the faulttest run. One run of one fault is one exercise (`409` otherwise). |
 | `target_key`, `target_endpoint`, `target_system_id` | What it ran on. The endpoint is host:port, never credentials. |
 | `license` (required) | `drill`: a verified drill showed the target is a clone, named in `license_drill_id`. `exempt`: the target is aiHelpDesk's own disposable database, with `license_exempt_why` of `lab-tag` or `auto-db`. |
 | `outcome` (required) | `completed`, `fault_failed`, `agent_failed` or `inconclusive`. A license refusal is not an outcome: nothing ran, so nothing is recorded. |
@@ -526,14 +526,14 @@ What the server checks, each a `400` that names the problem, with no record or a
 
 - **License `drill`:** the drill is on record, verified (or verified with warnings), **not superseded**, names *this* target
   as its clone (endpoints compared as the license compares them: `127.0.0.1`, `[::1]` and `localhost` are one place), has
-  its source at a *different* endpoint, and carries the target's system identifier.
-- **Every hop:** the run is on record, is a run of `series_id`, has finished, and took `duration_seconds` by **its own
+  its source at a *different* endpoint and carries the target's system identifier.
+- **Every hop:** the run is on record, is a run of `series_id`, has finished and took `duration_seconds` by **its own
   start and finish** (a second of rounding allowed). The stored duration is the run's, not the writer's, so a caller cannot
   post a faster restore. A run can be a hop of **one** exercise (`409` otherwise): counted twice, one restore would be two
   samples. This holds when writers race: each run is claimed with a database key, so of several records posted at once for
   one restore, exactly one is stored. A record that fails after claiming gives its runs back; a claim left by a request that
   died is taken over after two minutes.
-- **Size:** at most 20 hops, and a body of at most 1 MB.
+- **Size:** at most 20 hops and a body of at most 1 MB.
 
 `recorded_by` is the caller the gateway verified, whatever the body says. Answers `201` with the stored record, its
 `exercise_id` (`exr_…`) and the `audit_event_id` of its hash-covered `exercise` event. Editing an exercise afterwards
@@ -543,13 +543,18 @@ breaks the audit chain.
 
 | Query | Meaning |
 |---|---|
-| `fault_id`, `system_id` | The fault, or the target's system identifier. |
+| `fault_id`, `system_id` | The fault or the target's system identifier. |
 | `kind`, `outcome`, `license` | Filter by kind, outcome or license. |
 | `drill` | The exercises licensed by this drill. |
 | `since` | RFC3339; exercises finished at or after it. |
 | `limit` | Default 100. |
 
 Newest first.
+
+**How the estimate uses them.** Only when `HELPDESK_ESTIMATE_USE_EXERCISES=1` (off by default) and only a drill-licensed exercise's
+*restore hops* that ended resolved, within the window and the size tolerance, while their drill is still current; an `exempt`
+exercise is never counted. The result is a third set, `exercises`, beside the real restores and the drills and never pooled with
+either; see [FAULTTEST.md §4.2](FAULTTEST.md#42-from-a-drill-to-a-planning-number-using-test-runs-to-say-how-long-a-restore-takes).
 
 ---
 

@@ -109,6 +109,9 @@ type RecoveryEstimate struct {
 	// Drills is what the server's restore drills say, beside the real restores and
 	// never mixed with them. Nil when drills were not looked at.
 	Drills *DrillEstimate `json:"drills,omitempty"`
+	// Exercises is what the server's test exercises (faulttest runs on a verified clone) say, beside the real restores and the
+	// drills and never mixed with either. Nil unless HELPDESK_ESTIMATE_USE_EXERCISES is on.
+	Exercises *ExerciseEstimate `json:"exercises,omitempty"`
 	// WindowSeconds is how far back it looked.
 	WindowSeconds int64 `json:"window_seconds"`
 	// Excluded counts runs of these series in the window that are not counted:
@@ -249,11 +252,31 @@ func (c *Client) RecoveryEstimate(ctx context.Context, key string, series []stri
 		return nil, err
 	}
 	e := EstimateRecovery(l, series, now, EstimateWindow, rto)
-	drills, err := c.Drills(ctx, key, now.Add(-DrillWindow))
-	if err != nil {
-		e.Drills = UnavailableDrills(err)
+	useDrills, useExercises := DrillsEnabled(), ExercisesEnabled()
+	if !useDrills && !useExercises {
 		return &e, nil
 	}
-	AddDrills(&e, drills, drill, now, rto)
+	// The drills are read for both: an exercise counts only while the drill that licensed it does.
+	drills, err := c.Drills(ctx, key, now.Add(-DrillWindow))
+	if err != nil {
+		if useDrills {
+			e.Drills = UnavailableDrills(err)
+		}
+		if useExercises {
+			e.Exercises = UnavailableExercises(err)
+		}
+		return &e, nil
+	}
+	if useDrills {
+		AddDrills(&e, drills, drill, now, rto)
+	}
+	if useExercises {
+		exercises, err := c.exercisesOf(ctx, drills, now.Add(-DrillWindow))
+		if err != nil {
+			e.Exercises = UnavailableExercises(err)
+			return &e, nil
+		}
+		AddExercises(&e, drills, exercises, drill, now, rto)
+	}
 	return &e, nil
 }

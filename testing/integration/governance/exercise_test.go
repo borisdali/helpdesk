@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"helpdesk/internal/audit"
+	"helpdesk/internal/availability"
 	"helpdesk/testing/faultlib"
 )
 
@@ -97,6 +98,95 @@ func TestIntegration_Exercise_AFaulttestRunsChainIsReadFromTheAuditTrailAndRecor
 	other.RunID, other.FaultID = "ftr_other"+suffix, faultID+"-b"
 	if _, err := client.Record(ctx, other); err == nil || !strings.Contains(err.Error(), "already a hop of exercise "+saved.ExerciseID) {
 		t.Errorf("the same restore in a second exercise = %v, want a 409 naming the first", err)
+	}
+}
+
+// Slice 3 against the real services: exercises recorded through the real gateway are read back by the estimator through the real
+// auditd, only with the switch on, only while their drill licenses them, and an exempt exercise is never counted.
+func TestIntegration_Exercise_TheEstimateCountsDrillLicensedExercisesOnlyWhileTheirDrillStands(t *testing.T) {
+	suffix := randHex(t)
+	key, sys := "prod-est-"+suffix, "7"+suffix
+	cloneEP := "clone-est-" + suffix + ".test:5433"
+	ctx := context.Background()
+	now := time.Now().UTC()
+	const size = int64(10) << 30
+
+	drill := post(t, auditdAddr, "/v1/drills", map[string]any{
+		"source_key": key, "clone_key": "clone-est-" + suffix, "source_system_id": sys, "clone_system_id": sys,
+		"source_endpoint": "prod-est-" + suffix + ".test:5432", "clone_endpoint": cloneEP,
+		"method": "pgbackrest", "status": "verified", "duration_source": "observed", "duration_seconds": 90, "restore_bytes": size,
+		"started_at": now.Add(-2 * time.Hour).Format(time.RFC3339), "finished_at": now.Add(-2*time.Hour + 90*time.Second).Format(time.RFC3339),
+		"recorded_by": "integration-test",
+	})
+	drillID, _ := drill["drill_id"].(string)
+	if drillID == "" {
+		t.Fatalf("no drill id in %v", drill)
+	}
+
+	// Three restore hops of 30, 37 and 41 seconds, each its own recorded run, each in an exercise licensed by the drill.
+	for i, took := range []int{30, 37, 41} {
+		start := now.Add(-time.Duration(60-i) * time.Minute).Truncate(time.Second)
+		run := recordRun(t, "pbs_pgbackrest_pitr_remediate", map[string]any{"outcome": "resolved",
+			"started_at": start.Format(time.RFC3339), "completed_at": start.Add(time.Duration(took) * time.Second).Format(time.RFC3339)})
+		post(t, gatewayAddr, "/api/v1/exercises", map[string]any{
+			"kind": "faulttest", "run_id": fmt.Sprintf("ftr_est%d_%s", i, suffix), "fault_id": "est-fault-" + suffix,
+			"target_endpoint": cloneEP, "target_system_id": sys, "license": "drill", "license_drill_id": drillID, "outcome": "completed",
+			"started_at": start.Format(time.RFC3339), "finished_at": start.Add(time.Minute).Format(time.RFC3339),
+			"hops": []map[string]any{{"series_id": "pbs_pgbackrest_pitr_remediate", "run_id": run, "duration_seconds": took, "duration_source": "observed"}},
+		})
+	}
+	// And one run under an exemption, with a quick restore: it must change nothing.
+	start := now.Add(-30 * time.Minute).Truncate(time.Second)
+	quick := recordRun(t, "pbs_pgbackrest_pitr_remediate", map[string]any{"outcome": "resolved",
+		"started_at": start.Format(time.RFC3339), "completed_at": start.Add(2 * time.Second).Format(time.RFC3339)})
+	post(t, gatewayAddr, "/api/v1/exercises", map[string]any{
+		"kind": "faulttest", "run_id": "ftr_estexempt_" + suffix, "fault_id": "est-fault-" + suffix, "target_endpoint": "lab.test:5432",
+		"license": "exempt", "license_exempt_why": "lab-tag", "outcome": "completed",
+		"hops": []map[string]any{{"series_id": "pbs_pgbackrest_pitr_remediate", "run_id": quick, "duration_seconds": 2, "duration_source": "observed"}},
+	})
+
+	c := &availability.Client{URL: auditdAddr}
+	in := availability.DrillInputs{SystemID: sys, RestoreBytes: size}
+	estimate := func() *availability.RecoveryEstimate {
+		t.Helper()
+		e, err := c.RecoveryEstimate(ctx, key, availability.RestoreSeries, nil, time.Now().UTC(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+
+	// Off by default: the exercises are on record and not in the estimate.
+	t.Setenv(availability.UseExercisesEnv, "")
+	if e := estimate(); e.Exercises != nil || e.PlanningSource == availability.PlanningFromExercises {
+		t.Errorf("exercises are in the estimate with the switch off: %+v (planning from %q)", e.Exercises, e.PlanningSource)
+	}
+
+	// On: the three under the drill count, the exempt one does not, and the plan says where it comes from.
+	t.Setenv(availability.UseExercisesEnv, "1")
+	e := estimate()
+	if e.Exercises == nil || e.Exercises.Status != availability.EstimateEstimated || e.Exercises.Samples != 3 || *e.Exercises.MaxSeconds != 41 {
+		t.Fatalf("exercises: %+v", e.Exercises)
+	}
+	if e.PlanningSource != availability.PlanningFromExercises || *e.PlanningSeconds != 41 {
+		t.Errorf("the plan is %v from %q, want 41s from exercises (one drill is too few to plan from)", e.PlanningSeconds, e.PlanningSource)
+	}
+	if e.Samples != 0 || e.Status == availability.EstimateEstimated {
+		t.Errorf("exercises leaked into the real restores: %d samples, %q", e.Samples, e.Status)
+	}
+	if got := len(e.Exercises.ExerciseIDs); got != 3 {
+		t.Errorf("%d exercise ids, want the three that count", got)
+	}
+
+	// A failed re-verification supersedes the drill, and the exercises it licensed stop counting with it.
+	post(t, auditdAddr, "/v1/drills", map[string]any{
+		"source_key": key, "clone_key": "clone-est-" + suffix, "supersedes": drillID, "source_system_id": sys,
+		"method": "pgbackrest", "status": "refused", "duration_source": "observed",
+		"started_at": now.Add(-time.Hour).Format(time.RFC3339), "finished_at": now.Add(-time.Hour + time.Minute).Format(time.RFC3339),
+	})
+	e = estimate()
+	if e.Exercises == nil || e.Exercises.Samples != 0 || e.PlanningSource == availability.PlanningFromExercises {
+		t.Errorf("after the license was withdrawn: %+v (planning from %q)", e.Exercises, e.PlanningSource)
 	}
 }
 
