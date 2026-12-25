@@ -241,6 +241,8 @@ func (i *Injector) LicenseUsed(faultID string) (License, bool) { return i.memory
 // record and true, or false when there was nothing to record (the fault ran under no license, because it needs no clone), or an
 // error when the audit service refused the record or could not be reached.
 func (c ExerciseClient) RecordRun(ctx context.Context, lic func(faultID string) (License, bool), f Failure, runID string, started time.Time, outcome, entryRunID string) (audit.ExerciseRecord, bool, error) {
+	// The run ended when it was handed over, not when its hops had been read: collecting them can wait for a finish to be stamped.
+	finished := time.Now()
 	l, licensed := lic(f.ID)
 	if !licensed || !f.NeedsClone() {
 		return audit.ExerciseRecord{}, false, nil
@@ -248,8 +250,12 @@ func (c ExerciseClient) RecordRun(ctx context.Context, lic func(faultID string) 
 	var hops []audit.ExerciseHop
 	if entryRunID != "" {
 		hops = c.ChainHops(ctx, entryRunID)
+		if len(hops) == 0 {
+			// Not an error (a run with no remediation has none), but a timing that is missing should never be missing silently.
+			slog.Info("exercise: no remediation hop follows the triage run, so the exercise carries no timing", "run", entryRunID, "fault", f.ID)
+		}
 	}
-	rec, ok := BuildExercise(f, l, licensed, runID, outcome, started, time.Now(), hops)
+	rec, ok := BuildExercise(f, l, licensed, runID, outcome, started, finished, hops)
 	if !ok {
 		return audit.ExerciseRecord{}, false, nil
 	}
@@ -258,6 +264,17 @@ func (c ExerciseClient) RecordRun(ctx context.Context, lic func(faultID string) 
 		return audit.ExerciseRecord{}, false, err
 	}
 	return saved, true, nil
+}
+
+// HarnessExerciseOutcome is how the `go test` harness of the make targets says a run went. It sees a test's pass or fail, not the
+// result of an evaluation, so it is coarser than the command's: an evaluation that scored low is still a completed run (the test
+// failing for it says nothing about the agent), and the run is an agent failure only when the agent call itself failed or the
+// remediation phase made the test fail, which is when the test was not failing before that phase began.
+func HarnessExerciseOutcome(agentCallFailed, remediationRan, failedBeforeRemediation, failedNow bool) string {
+	if agentCallFailed || (remediationRan && failedNow && !failedBeforeRemediation) {
+		return audit.ExerciseAgentFailed
+	}
+	return audit.ExerciseCompleted
 }
 
 // DescribeExercise is the one line that says what was recorded.

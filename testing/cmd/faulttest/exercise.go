@@ -17,9 +17,6 @@ import (
 // the lab all day should not fill the evidence set. The `go test` harness of the make targets has the same switch through
 // HELPDESK_FAULTTEST_RECORD_EXERCISE; both record through faultlib.ExerciseClient.RecordRun.
 
-// envOn reads a switch from the environment: "1" or "true".
-func envOn(name string) bool { return faultlib.EnvOn(name) }
-
 // validateRecordExercise refuses --record-exercise without a gateway, rather than quietly recording nothing.
 func validateRecordExercise(cfg *HarnessConfig) error {
 	if cfg.RecordExercise && strings.TrimSpace(cfg.GatewayURL) == "" {

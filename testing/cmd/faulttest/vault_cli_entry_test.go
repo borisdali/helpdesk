@@ -61,7 +61,7 @@ func runEntry(t *testing.T, gateway string, args ...string) entryResult {
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
-	res := entryResult{stdout: out.String(), stderr: errb.String()}
+	res := entryResult{stdout: withoutTestTrailer(out.String()), stderr: withoutTestTrailer(errb.String())}
 	if ee, ok := err.(*exec.ExitError); ok {
 		res.code = ee.ExitCode()
 	} else if err != nil {
@@ -71,6 +71,36 @@ func runEntry(t *testing.T, gateway string, args ...string) entryResult {
 		t.Fatalf("%v did not finish in 30s:\n%s%s", args, res.stdout, res.stderr)
 	}
 	return res
+}
+
+// coverageLine is what a test binary built with coverage prints when it exits.
+var coverageLine = regexp.MustCompile(`(?m)^coverage: [0-9.]+% of statements.*\n?`)
+
+// withoutTestTrailer removes what the test binary itself prints when the child exits normally: the PASS line, and under `go test
+// -cover` (CI runs it so) a "coverage: N% of statements" line whose number differs from one run to the next. Neither is output of
+// the command under test, and a test that compares two runs' output must not see them.
+func withoutTestTrailer(s string) string {
+	s = coverageLine.ReplaceAllString(s, "")
+	s = strings.TrimSuffix(s, "PASS\n")
+	return s
+}
+
+// CI runs the tests with coverage, which makes every re-executed child print a coverage figure that varies between runs; a test that
+// compared two children's output failed on it alone (the playbook group against its older names), and passed locally.
+func TestWithoutTestTrailer(t *testing.T) {
+	for name, c := range map[string]struct{ in, want string }{
+		"nothing to remove":                  {"Gateway: x\nrows\n", "Gateway: x\nrows\n"},
+		"the PASS line":                      {"rows\nPASS\n", "rows\n"},
+		"PASS and a coverage line":           {"rows\nPASS\ncoverage: 1.2% of statements\n", "rows\n"},
+		"a different coverage figure":        {"rows\nPASS\ncoverage: 11.1% of statements\n", "rows\n"},
+		"coverage with a package list":       {"rows\nPASS\ncoverage: 1.1% of statements in ./...\n", "rows\n"},
+		"a PASS that is part of a row":       {"PASSED 3\n", "PASSED 3\n"},
+		"a PASS line that is not at the end": {"PASS\nrows\n", "PASS\nrows\n"},
+	} {
+		if got := withoutTestTrailer(c.in); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
 }
 
 func (r entryResult) panicked() bool {

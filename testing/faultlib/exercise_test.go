@@ -357,6 +357,62 @@ func TestRecordRun_ReadsTheChainAndRecordsUnderTheLicenseTheFaultRanUnder(t *tes
 	}
 }
 
+// A run ended when it was handed over. Reading its hops can wait for a finish the gateway has not stamped yet, and that wait is not
+// part of the run.
+func TestRecordRun_TheRunEndedBeforeItsHopsWereRead(t *testing.T) {
+	runs := newFakeRuns()
+	runs.add("", "plr_entry", "pbs_triage", 5*time.Second, "gate_pending")
+	runs.add("plr_entry", "plr_slow", "pbs_pgbackrest_pitr_remediate", 37*time.Second, "resolved")
+	runs.finishAfter["plr_slow"] = 6 // unfinished for six reads: at least 60 ms of waiting at 10 ms a read
+	var posted audit.ExerciseRecord
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			json.NewDecoder(r.Body).Decode(&posted) //nolint:errcheck
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(posted) //nolint:errcheck
+			return
+		}
+		runs.handler()(w, r)
+	}))
+	defer srv.Close()
+	c := ExerciseClient{GatewayURL: srv.URL, FinishWait: time.Second, PollEvery: 10 * time.Millisecond}
+	lic := func(string) (License, bool) { return License{Exempt: true, Why: audit.ExerciseExemptLabTag}, true }
+
+	before := time.Now()
+	if _, recorded, err := c.RecordRun(context.Background(), lic, dataFault(), "ftr_1", before.Add(-time.Minute), audit.ExerciseCompleted, "plr_entry"); err != nil || !recorded {
+		t.Fatalf("recorded=%v err=%v", recorded, err)
+	}
+	took := time.Since(before)
+	if took < 50*time.Millisecond {
+		t.Fatalf("the hops were read in %s: the test did not make the read wait", took)
+	}
+	if len(posted.Hops) != 1 {
+		t.Fatalf("hops = %+v, want the one that was waited for", posted.Hops)
+	}
+	if late := posted.FinishedAt.Sub(before); late > 25*time.Millisecond {
+		t.Errorf("the run is recorded as finished %s after the hand-over: the wait for its hops (%s) was counted as part of it", late, took)
+	}
+}
+
+func TestHarnessExerciseOutcome(t *testing.T) {
+	for name, c := range map[string]struct {
+		agentFailed, remediationRan, failedBefore, failedNow bool
+		want                                                 string
+	}{
+		"a run that passed": {false, true, false, false, audit.ExerciseCompleted},
+		"an evaluation that scored low is still a completed run": {false, false, false, true, audit.ExerciseCompleted},
+		"a low score, then a remediation that did work":          {false, true, true, true, audit.ExerciseCompleted},
+		"the agent call failed":                                  {true, false, false, true, audit.ExerciseAgentFailed},
+		"a remediation phase that made the test fail":            {false, true, false, true, audit.ExerciseAgentFailed},
+		"a test that failed without a remediation phase":         {false, false, false, true, audit.ExerciseCompleted},
+		"the agent failed, whatever else":                        {true, true, true, true, audit.ExerciseAgentFailed},
+	} {
+		if got := HarnessExerciseOutcome(c.agentFailed, c.remediationRan, c.failedBefore, c.failedNow); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}
+
 func TestEnvOn_AndTheClientAHarnessConfigDescribes(t *testing.T) {
 	for v, want := range map[string]bool{"1": true, "true": true, " TRUE ": true, "": false, "0": false, "yes": false} {
 		t.Setenv("HELPDESK_X_SWITCH", v)

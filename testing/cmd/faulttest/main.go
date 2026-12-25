@@ -191,7 +191,7 @@ func loadConfig(fs *flag.FlagSet, args []string) *HarnessConfig {
 	fs.BoolVar(&cfg.ReportPerFault, "report-per-fault", false, "Write a separate JSON report per fault (faulttest-{runID}-{faultID}.json) in addition to the combined report")
 
 	// Diagnosis model annotation — recorded in stability certs, not used to call any LLM.
-	fs.BoolVar(&cfg.RecordExercise, "record-exercise", envOn("HELPDESK_FAULTTEST_RECORD_EXERCISE"),
+	fs.BoolVar(&cfg.RecordExercise, "record-exercise", faultlib.EnvOn(faultlib.RecordExerciseEnv),
 		"Record an exercise (what the run left behind: license, outcome, timed hops) for each fault that needed a verified clone, through --gateway (or HELPDESK_FAULTTEST_RECORD_EXERCISE=1). Off by default.")
 	fs.StringVar(&cfg.DiagnosisModel, "agent-model", os.Getenv("HELPDESK_MODEL_NAME"), "Model used by the triage agent (annotation in stability cert; default: HELPDESK_MODEL_NAME)")
 

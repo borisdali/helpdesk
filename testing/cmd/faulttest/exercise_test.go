@@ -16,15 +16,6 @@ import (
 	"helpdesk/testing/faultlib"
 )
 
-func TestEnvOn(t *testing.T) {
-	for v, want := range map[string]bool{"1": true, "true": true, "TRUE": true, " 1 ": true, "": false, "0": false, "false": false, "yes": false, "on": false} {
-		t.Setenv("HELPDESK_X_SWITCH", v)
-		if got := envOn("HELPDESK_X_SWITCH"); got != want {
-			t.Errorf("envOn(%q) = %v, want %v", v, got, want)
-		}
-	}
-}
-
 // Off by default: a developer running the lab all day must not fill the evidence set.
 func TestRecordExerciseFlag_OffByDefaultOnByFlagOrEnvironment(t *testing.T) {
 	t.Setenv("HELPDESK_FAULTTEST_RECORD_EXERCISE", "")
@@ -41,6 +32,18 @@ func TestRecordExerciseFlag_OffByDefaultOnByFlagOrEnvironment(t *testing.T) {
 	// The flag can still say no when the environment says yes.
 	if cfg := loadConfig(flag.NewFlagSet("t", flag.ContinueOnError), []string{"--record-exercise=false"}); cfg.RecordExercise {
 		t.Error("--record-exercise=false did not override the environment")
+	}
+}
+
+// The report is what a person or a script reads to find the exercise of a result.
+func TestEvalResult_ExerciseIDIsInTheReportOnlyWhenThereIsOne(t *testing.T) {
+	with, _ := json.Marshal(EvalResult{FailureID: "f", ExerciseID: "exr_abcd1234"})
+	if !strings.Contains(string(with), `"exercise_id":"exr_abcd1234"`) {
+		t.Errorf("a recorded exercise is not in the report: %s", with)
+	}
+	without, _ := json.Marshal(EvalResult{FailureID: "f"})
+	if strings.Contains(string(without), "exercise_id") {
+		t.Errorf("a result with no exercise names one: %s", without)
 	}
 }
 

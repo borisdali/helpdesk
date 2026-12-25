@@ -48,7 +48,6 @@ import (
 	"testing"
 	"time"
 
-	"helpdesk/internal/audit"
 	"helpdesk/testing/faultlib"
 	"helpdesk/testing/testutil"
 )
@@ -319,10 +318,7 @@ func TestFaultInjection(t *testing.T) {
 				if exercises == nil {
 					return
 				}
-				outcome := audit.ExerciseCompleted
-				if agentFailed || (remediationRan && t.Failed() && !failedBeforeRemediation) {
-					outcome = audit.ExerciseAgentFailed
-				}
+				outcome := faultlib.HarnessExerciseOutcome(agentFailed, remediationRan, failedBeforeRemediation, t.Failed())
 				saved, recorded, err := exercises.RecordRun(ctx, injector.LicenseUsed, f, runID, faultStart, outcome, entryRunID)
 				switch {
 				case err != nil:
