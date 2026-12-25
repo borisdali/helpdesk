@@ -76,6 +76,9 @@ type HarnessConfig struct {
 	// Reuses the same judge LLM config (JudgeModel/JudgeVendor/JudgeAPIKey).
 	// Only meaningful when --remediate is also set.
 	RemediationJudgeEnabled bool
+	// RecordExercise records an exercise (what a run on a verified clone left behind) for each fault that needed a clone, through
+	// the gateway. Off by default (HELPDESK_FAULTTEST_RECORD_EXERCISE=1 or --record-exercise).
+	RecordExercise bool
 }
 
 // LoadCatalog, LoadBuiltinCatalog, LoadCatalogFromBytes, LoadAndMergeCatalogs,

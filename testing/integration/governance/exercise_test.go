@@ -4,6 +4,7 @@ package governance
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,7 +12,120 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"helpdesk/internal/audit"
+	"helpdesk/testing/faultlib"
 )
+
+// What slice 2 adds, against the real services: the remediation chain of a run is read from the real audit trail, timed by each
+// run's own start and finish, and the exercise is recorded through the real gateway, under a real verified drill, and read back.
+func TestIntegration_Exercise_AFaulttestRunsChainIsReadFromTheAuditTrailAndRecorded(t *testing.T) {
+	dsn := pgTarget(t)
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := psqlValue(t, dsn, "SELECT system_identifier FROM pg_control_system()")
+	suffix := randHex(t)
+	faultID := "exercise-chain-" + suffix
+	ctx := context.Background()
+
+	// The runs a faulttest run of a restore fault leaves in the audit trail: the triage that reached the gate, then the restore.
+	start := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
+	entry := recordRun(t, "pbs_entry_"+suffix, map[string]any{"outcome": "gate_pending",
+		"started_at": start.Format(time.RFC3339), "completed_at": start.Add(5 * time.Second).Format(time.RFC3339)})
+	restore := recordRun(t, "pbs_pgbackrest_pitr_remediate", map[string]any{"outcome": "resolved", "prior_run_id": entry,
+		"started_at": start.Add(10 * time.Second).Format(time.RFC3339), "completed_at": start.Add(47 * time.Second).Format(time.RFC3339)})
+
+	client := faultlib.ExerciseClient{GatewayURL: gatewayAddr, AuditURL: auditdAddr, FinishWait: 2 * time.Second, PollEvery: 100 * time.Millisecond}
+	hops := client.ChainHops(ctx, entry)
+	if len(hops) != 1 || hops[0].RunID != restore || hops[0].SeriesID != "pbs_pgbackrest_pitr_remediate" || hops[0].DurationSeconds != 37 {
+		t.Fatalf("hops read from the audit trail = %+v, want the restore run, 37s", hops)
+	}
+	// The same chain through the gateway's proxy, which is what a run with no --audit-url reads.
+	viaGateway := faultlib.ExerciseClient{GatewayURL: gatewayAddr, FinishWait: 2 * time.Second, PollEvery: 100 * time.Millisecond}.ChainHops(ctx, entry)
+	if len(viaGateway) != 1 || viaGateway[0].RunID != restore {
+		t.Errorf("hops read through the gateway = %+v", viaGateway)
+	}
+
+	// A verified drill of this clone, recorded the way the gateway's service account does, is the license.
+	drill := post(t, auditdAddr, "/v1/drills", map[string]any{
+		"source_key": "prod-" + suffix, "clone_key": "clone-" + suffix,
+		"source_system_id": live, "clone_system_id": live,
+		"source_endpoint": "prod-" + suffix + ".test:5432", "clone_endpoint": u.Host,
+		"method": "pgbackrest", "status": "verified", "duration_source": "observed", "duration_seconds": 60,
+		"started_at": start.Format(time.RFC3339), "finished_at": start.Add(time.Minute).Format(time.RFC3339), "recorded_by": "integration-test",
+	})
+	drillID, _ := drill["drill_id"].(string)
+	if drillID == "" {
+		t.Fatalf("no drill id in %v", drill)
+	}
+	t.Cleanup(func() { // leave no current drill of this server for the tests that follow
+		redo := map[string]any{
+			"source_key": "prod-" + suffix, "clone_key": "clone-" + suffix, "supersedes": drillID,
+			"source_system_id": live, "method": "pgbackrest", "status": "refused", "duration_source": "observed",
+			"started_at": start.Add(time.Hour).Format(time.RFC3339), "finished_at": start.Add(time.Hour + time.Minute).Format(time.RFC3339),
+		}
+		_, _ = postStatus(t, auditdAddr, "/v1/drills", redo)
+	})
+
+	fault := faultlib.Failure{ID: faultID, Category: "database", Impact: faultlib.ImpactData}
+	rec, ok := faultlib.BuildExercise(fault,
+		faultlib.License{DrillID: drillID, SystemID: live, TargetKey: "clone-" + suffix, TargetEndpoint: u.Host},
+		true, "ftr_"+suffix, audit.ExerciseCompleted, start, start.Add(2*time.Minute), hops)
+	if !ok {
+		t.Fatal("nothing to record for a data fault that ran under a drill")
+	}
+	saved, err := client.Record(ctx, rec)
+	if err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	got := get(t, gatewayAddr, "/api/v1/exercises/"+saved.ExerciseID)
+	raw, _ := json.Marshal(got)
+	for _, want := range []string{`"license":"drill"`, `"license_drill_id":"` + drillID + `"`, `"run_id":"` + restore + `"`,
+		`"duration_seconds":37`, `"series_id":"pbs_pgbackrest_pitr_remediate"`, `"outcome":"completed"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("the stored exercise lacks %s:\n%s", want, raw)
+		}
+	}
+
+	// The same run is not recorded twice, and the same restore is not a hop of a second exercise.
+	if _, err := client.Record(ctx, rec); err == nil || !strings.Contains(err.Error(), "409") {
+		t.Errorf("recording the same run again = %v, want a 409", err)
+	}
+	other := rec
+	other.RunID, other.FaultID = "ftr_other"+suffix, faultID+"-b"
+	if _, err := client.Record(ctx, other); err == nil || !strings.Contains(err.Error(), "already a hop of exercise "+saved.ExerciseID) {
+		t.Errorf("the same restore in a second exercise = %v, want a 409 naming the first", err)
+	}
+}
+
+// The command line: --record-exercise without a gateway is an error, and a fault that was refused for want of a clone leaves no
+// exercise (nothing ran).
+func TestIntegration_Exercise_TheFlagNeedsAGatewayAndARefusalRecordsNothing(t *testing.T) {
+	dsn := pgTarget(t)
+	suffix := randHex(t)
+	table := "exercise_flag_" + suffix
+	t.Cleanup(func() { psqlValue(t, dsn, fmt.Sprintf("DROP TABLE IF EXISTS %s; SELECT 1", table)) })
+	catalog := licenseCatalog(t, table)
+
+	code, out := faulttestCLI(t, "run", "--catalog", catalog, "--ids", "license-data", "--conn", dsn, "--record-exercise")
+	if code != 1 || !strings.Contains(out, "--record-exercise needs a gateway") {
+		t.Errorf("--record-exercise with no gateway: exit %d\n%s", code, out)
+	}
+
+	code, out = faulttestCLI(t, "run", "--catalog", catalog, "--ids", "license-data", "--conn", dsn, "--gateway", gatewayAddr,
+		"--record-exercise", "--report-dir", t.TempDir())
+	if code != 2 || !strings.Contains(out, "[NOT RUN]") {
+		t.Fatalf("a refused run with --record-exercise: exit %d\n%s", code, out)
+	}
+	if strings.Contains(out, "Exercise recorded") {
+		t.Errorf("an exercise was recorded for a fault that did not run:\n%s", out)
+	}
+	if n := len(getList(t, gatewayAddr, "/api/v1/exercises?fault_id=license-data")); n != 0 {
+		t.Errorf("%d exercises of a fault that was refused", n)
+	}
+}
 
 // With identity ENFORCED, who recorded an exercise is the caller the real gateway verified, whatever the body says, and the audit
 // service takes a record only from a service. This needs no database of its own: an exempt exercise has no drill to look up.

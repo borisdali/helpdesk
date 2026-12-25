@@ -71,13 +71,17 @@ func IsLicenseError(err error) bool {
 // License is the proof that a target is a verified clone, or the fact that it is exempt.
 type License struct {
 	Exempt        bool
-	Why           string // for an exemption
+	Why           string // for an exemption: audit.ExerciseExemptLabTag or audit.ExerciseExemptAutoDB
 	DrillID       string
 	CloneKey      string
 	CloneEndpoint string
 	SourceKey     string
 	SystemID      string
 	VerifiedAt    time.Time
+	// TargetKey and TargetEndpoint say what the fault ran on: its infrastructure key when it has one, and its host:port. They are
+	// set whichever way the target was licensed, and are what an exercise records.
+	TargetKey      string
+	TargetEndpoint string
 }
 
 // LicenseSources are what the check reads, replaceable so a test needs no database or gateway.
@@ -129,24 +133,36 @@ func fetchDrillsBySystem(ctx context.Context, gatewayURL, apiKey, systemID strin
 // LicenseMemory remembers which faults an injection has been licensed for, so that the teardown that follows is not refused
 // because the target could not be re-verified a moment later. It is shared by every Injector one run builds: the faulttest
 // command builds a fresh Injector for each inject and teardown, and without a shared memory each would forget the last.
+//
+// It also keeps which license each fault ran under (a drill, or an exemption and why) and on what, because an exercise records it.
 type LicenseMemory struct {
-	mu  sync.Mutex
-	ids map[string]bool
+	mu   sync.Mutex
+	used map[string]License
 }
 
-func (m *LicenseMemory) mark(id string) {
+func (m *LicenseMemory) mark(id string, lic License) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.ids == nil {
-		m.ids = map[string]bool{}
+	if m.used == nil {
+		m.used = map[string]License{}
 	}
-	m.ids[id] = true
+	m.used[id] = lic
 }
 
 func (m *LicenseMemory) has(id string) bool {
+	_, ok := m.Used(id)
+	return ok
+}
+
+// Used is the license the fault last ran under, if it ran under one. A fault that needs no clone never has one.
+func (m *LicenseMemory) Used(id string) (License, bool) {
+	if m == nil {
+		return License{}, false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.ids[id]
+	lic, ok := m.used[id]
+	return lic, ok
 }
 
 // UseLicenseMemory makes the Injector remember, and read, licensed faults in m.
@@ -192,7 +208,7 @@ func (i *Injector) checkLicense(ctx context.Context, f Failure, phase string) er
 
 	if i.cfg.AutoDB {
 		slog.Info("license not required: the target is the throwaway container --auto-db created", "fault", f.ID)
-		i.markLicensed(f.ID)
+		i.markLicensed(f.ID, License{Exempt: true, Why: audit.ExerciseExemptAutoDB, TargetEndpoint: targetEndpoint(i.cfg.ConnStr, nil, nil)})
 		return nil
 	}
 
@@ -215,7 +231,7 @@ func (i *Injector) checkLicense(ctx context.Context, f Failure, phase string) er
 	}
 	if allLab(cfg, keys) {
 		slog.Warn("license waived: the target is tagged lab in infrastructure.json", "fault", f.ID, "target", target)
-		i.markLicensed(f.ID)
+		i.markLicensed(f.ID, License{Exempt: true, Why: audit.ExerciseExemptLabTag, TargetKey: target, TargetEndpoint: targetEndpoint(i.cfg.ConnStr, cfg, keys)})
 		return nil
 	}
 
@@ -248,8 +264,23 @@ func (i *Injector) checkLicense(ctx context.Context, f Failure, phase string) er
 		return fail(target, why)
 	}
 	slog.Info("licensed: the target is a verified clone", "fault", f.ID, "target", target, "drill", lic.DrillID, "verified", lic.VerifiedAt.Format(time.RFC3339))
-	i.markLicensed(f.ID)
+	lic.TargetKey, lic.TargetEndpoint = target, EndpointOf(connStr)
+	i.markLicensed(f.ID, *lic)
 	return nil
+}
+
+// targetEndpoint is the host:port a target is at: that of the infrastructure entry it names when it has one (a key has no address
+// of its own), else its own. "" when there is nothing to read an address from.
+func targetEndpoint(connStr string, cfg *infra.Config, keys []string) string {
+	if cfg != nil && len(keys) > 0 {
+		if r := cfg.DBServers[keys[0]].ResolvedConnectionString(); strings.TrimSpace(r) != "" {
+			return EndpointOf(r)
+		}
+	}
+	if strings.TrimSpace(connStr) == "" {
+		return ""
+	}
+	return EndpointOf(connStr)
 }
 
 // oneLine is an error's text on one line, so a multi-line tool error (psql's) does not break up the refusal around it.
@@ -264,7 +295,7 @@ func oneLine(err error) string {
 	return s
 }
 
-func (i *Injector) markLicensed(faultID string) { i.memory().mark(faultID) }
+func (i *Injector) markLicensed(faultID string, lic License) { i.memory().mark(faultID, lic) }
 
 // serversAt lists, sorted, the keys of every database in infrastructure.json that connStr names: by key, name or connection
 // string, or by sitting at the same host:port. More than one is possible (the same server entered twice, or a lab copy and a

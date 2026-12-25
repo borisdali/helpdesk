@@ -34,6 +34,8 @@
 //   - FAULTTEST_OPERATOR: User identity sent as X-User on gateway requests
 //   - FAULTTEST_GATE_ESCALATION: Set to "true" to send gate_escalation=true on playbook run requests
 //   - FAULTTEST_EMIT_AND_WAIT: Set to "true" to poll for approvals instead of reading from /dev/tty
+//   - HELPDESK_FAULTTEST_RECORD_EXERCISE: Set to "1" to record an exercise (license, outcome, timed remediation hops) for each
+//     fault that needed a verified clone, through FAULTTEST_GATEWAY_URL. Off by default.
 package faulttest
 
 import (
@@ -46,6 +48,7 @@ import (
 	"testing"
 	"time"
 
+	"helpdesk/internal/audit"
 	"helpdesk/testing/faultlib"
 	"helpdesk/testing/testutil"
 )
@@ -187,6 +190,17 @@ func TestFaultInjection(t *testing.T) {
 	runner := faultlib.NewRunner(cfg)
 	runID := fmt.Sprintf("%d", time.Now().UnixNano())
 
+	// HELPDESK_FAULTTEST_RECORD_EXERCISE=1: leave an exercise (what the run left behind: license, outcome, timed hops) for each
+	// fault that needed a verified clone, through the gateway. Off by default, like `faulttest run --record-exercise`.
+	var exercises *faultlib.ExerciseClient
+	if faultlib.EnvOn(faultlib.RecordExerciseEnv) {
+		if cfg.GatewayURL == "" {
+			t.Fatalf("%s needs a gateway (FAULTTEST_GATEWAY_URL): an exercise is recorded through it", faultlib.RecordExerciseEnv)
+		}
+		c := faultlib.ExerciseClientFor(cfg)
+		exercises = &c
+	}
+
 	passed, failed, skipped := 0, 0, 0
 	for _, f := range failures {
 		f := f // capture for subtest
@@ -296,9 +310,33 @@ func TestFaultInjection(t *testing.T) {
 			// for Run — WithFaultTraceID is a cheap context.WithValue wrap.
 			faultCtx := faultlib.WithFaultTraceID(ctx, faultTraceID)
 
+			// What this run leaves behind, when recording is on. Registered after the teardown above, so it runs first: the
+			// hops are read from the audit trail, which does not depend on the fault still being injected. An evaluation that
+			// scored low is still a completed run; the agent erroring, or the remediation phase failing, is not.
+			var entryRunID string
+			agentFailed, remediationRan, failedBeforeRemediation := false, false, false
+			defer func() {
+				if exercises == nil {
+					return
+				}
+				outcome := audit.ExerciseCompleted
+				if agentFailed || (remediationRan && t.Failed() && !failedBeforeRemediation) {
+					outcome = audit.ExerciseAgentFailed
+				}
+				saved, recorded, err := exercises.RecordRun(ctx, injector.LicenseUsed, f, runID, faultStart, outcome, entryRunID)
+				switch {
+				case err != nil:
+					t.Logf("Exercise not recorded: %v", err)
+				case recorded:
+					t.Log(faultlib.DescribeExercise(saved))
+				}
+			}()
+
 			// Send prompt to agent (or gateway playbook when ViaGateway is set).
 			resp := cycle.Response
+			entryRunID = resp.RunID
 			if resp.Error != nil {
+				agentFailed = true
 				t.Fatalf("Agent call failed: %v", resp.Error)
 			}
 			for _, w := range resp.Warnings {
@@ -355,7 +393,9 @@ func TestFaultInjection(t *testing.T) {
 			}
 
 			// 5. Remediation phase (opt-in via FAULTTEST_REMEDIATE=true).
+			failedBeforeRemediation = t.Failed()
 			if cfg.RemediateEnabled {
+				remediationRan = true
 				remediator := faultlib.NewRemediator(cfg)
 				remediator.SetFaultStart(faultStart)
 				// Gate approvals name the connection string this fault's own

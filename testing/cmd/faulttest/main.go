@@ -191,6 +191,8 @@ func loadConfig(fs *flag.FlagSet, args []string) *HarnessConfig {
 	fs.BoolVar(&cfg.ReportPerFault, "report-per-fault", false, "Write a separate JSON report per fault (faulttest-{runID}-{faultID}.json) in addition to the combined report")
 
 	// Diagnosis model annotation — recorded in stability certs, not used to call any LLM.
+	fs.BoolVar(&cfg.RecordExercise, "record-exercise", envOn("HELPDESK_FAULTTEST_RECORD_EXERCISE"),
+		"Record an exercise (what the run left behind: license, outcome, timed hops) for each fault that needed a verified clone, through --gateway (or HELPDESK_FAULTTEST_RECORD_EXERCISE=1). Off by default.")
 	fs.StringVar(&cfg.DiagnosisModel, "agent-model", os.Getenv("HELPDESK_MODEL_NAME"), "Model used by the triage agent (annotation in stability cert; default: HELPDESK_MODEL_NAME)")
 
 	// LLM judge options.
@@ -404,10 +406,16 @@ func runFaults(cfg *HarnessConfig) {
 		os.Exit(1)
 	}
 
+	if err := validateRecordExercise(cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
 	ctx := context.Background()
 	injector := NewInjector(cfg)
 	runner := NewRunner(cfg)
 	remediator := NewRemediator(cfg)
+	exercises := newExerciseRecorder(cfg, injector)
 
 	// Initialize LLM judge completer if either judge mode is enabled.
 	var judgeCompleter faultlib.TextCompleter
@@ -531,12 +539,14 @@ func runFaults(cfg *HarnessConfig) {
 					break
 				}
 				slog.Error("injection failed", "id", f.ID, "rep", rep+1, "err", cycle.InjectErr)
-				repResults = append(repResults, EvalResult{
+				failed := EvalResult{
 					FailureID:   f.ID,
 					FailureName: f.Name,
 					Category:    f.Category,
 					Error:       fmt.Sprintf("injection failed: %v", cycle.InjectErr),
-				})
+				}
+				failed.ExerciseID = exercises.Record(ctx, f, runID, rep, nReps, callStart, exerciseOutcome(failed, true), "")
+				repResults = append(repResults, failed)
 				break // abort remaining reps for this fault
 			}
 			// Injection succeeded — teardown is deferred until step 5 below
@@ -552,12 +562,14 @@ func runFaults(cfg *HarnessConfig) {
 				if terr := faultlib.TeardownFault(injector, f); terr != nil {
 					slog.Error("teardown failed", "id", f.ID, "rep", rep+1, "err", terr)
 				}
-				repResults = append(repResults, EvalResult{
+				pitrFailed := EvalResult{
 					FailureID:   f.ID,
 					FailureName: f.Name,
 					Category:    f.Category,
 					Error:       fmt.Sprintf("point-in-time target: %v", perr),
-				})
+				}
+				pitrFailed.ExerciseID = exercises.Record(ctx, f, runID, rep, nReps, callStart, exerciseOutcome(pitrFailed, true), "")
+				repResults = append(repResults, pitrFailed)
 				break
 			}
 			resp := cycle.Response
@@ -836,6 +848,10 @@ func runFaults(cfg *HarnessConfig) {
 				correct := evalResult.Score >= 0.8
 				remediator.postFeedback(faultCtx, resp.RunID, "triage", "post_incident", &correct, evalResult.JudgeReasoning, "auto_judge")
 			}
+
+			// What this run left behind, when --record-exercise is on: under which license it ran, how it went, and the timed
+			// remediation hops that followed the triage run (the chain's restore, if there was one, is found by series).
+			evalResult.ExerciseID = exercises.Record(faultCtx, f, runID, rep, nReps, callStart, exerciseOutcome(evalResult, false), resp.RunID)
 
 			repResults = append(repResults, evalResult)
 

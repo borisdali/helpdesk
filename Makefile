@@ -564,6 +564,10 @@ pitr-objectives-infra:
 #                                decision (plan, gate, execution, outcome) in the
 #                                audit trail and that the chain verifies
 #   PITR_FAULT_IDS               default db-pitr-dropped-table
+#   HELPDESK_FAULTTEST_RECORD_EXERCISE=1
+#                                leave an exercise (license, outcome, timed
+#                                remediation hops) in the audit trail; needs
+#                                the clone license (see docs/FAULTTEST.md 4.1)
 faulttest-pitr:
 	@if [ -z "$(FAULTTEST_GATEWAY_URL)" ] || [ -z "$(FAULTTEST_API_KEY)" ] || [ -z "$(FAULTTEST_SYSADMIN_AGENT_URL)" ] || [ -z "$(FAULTTEST_AUDIT_URL)" ]; then \
 		echo "Error: FAULTTEST_GATEWAY_URL, FAULTTEST_API_KEY, FAULTTEST_SYSADMIN_AGENT_URL and FAULTTEST_AUDIT_URL must be set"; \

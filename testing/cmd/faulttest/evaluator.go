@@ -44,6 +44,8 @@ type EvalResult struct {
 	// the result is neither a pass nor a failure: it is left out of the totals, the pass rate, the history and the stability
 	// certificates, and the report lists it as not run.
 	Refused bool `json:"refused,omitempty"`
+	// ExerciseID is the exercise recorded for this run (--record-exercise), when one was.
+	ExerciseID string `json:"exercise_id,omitempty"`
 
 	// Component scores — always populated, allow operators to see exactly why
 	// the composite score came out as it did without reverse-engineering.

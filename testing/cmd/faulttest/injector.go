@@ -58,6 +58,12 @@ func (inj *Injector) Inject(ctx context.Context, f Failure) error {
 	return err
 }
 
+// LicenseUsed is the license the fault last ran under (a drill, or an exemption and why) and on what, if it ran under one. A fault
+// that needs no clone has none.
+func (inj *Injector) LicenseUsed(faultID string) (faultlib.License, bool) {
+	return inj.mem.Used(faultID)
+}
+
 // InjectOutput is the output of the last Inject (faultlib.InjectOutputter):
 // the wrapper builds a fresh faultlib.Injector per call, so it keeps the
 // output itself.
