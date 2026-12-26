@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"helpdesk/internal/audit"
 	"helpdesk/testing/testutil"
 )
 
@@ -37,6 +38,7 @@ func chainTestNarrative() *incidentNarrative {
 	n.Remediation = &struct {
 		RunID                        string          `json:"run_id"`
 		Playbook                     string          `json:"playbook"`
+		Usage                        *audit.RunUsage `json:"usage,omitempty"`
 		Outcome                      string          `json:"outcome"`
 		Findings                     string          `json:"findings,omitempty"`
 		Transcript                   string          `json:"transcript,omitempty"`

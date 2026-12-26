@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"helpdesk/internal/audit"
 )
 
 // narrativeWith builds an incident narrative with a triage journey, and optionally a remediation run.
@@ -23,6 +25,7 @@ func narrativeWithRemediation(triageTrace, remediationRunID, remediationTrace st
 		n.Remediation = &struct {
 			RunID                        string          `json:"run_id"`
 			Playbook                     string          `json:"playbook"`
+			Usage                        *audit.RunUsage `json:"usage,omitempty"`
 			Outcome                      string          `json:"outcome"`
 			Findings                     string          `json:"findings,omitempty"`
 			Transcript                   string          `json:"transcript,omitempty"`

@@ -52,6 +52,9 @@ type mockIncidentAuditd struct {
 	// key ⇒ 404 (fetchPlaybookBySeriesID errors, fails open to "not
 	// remediation" — a diagnosis hop).
 	playbookTypeBySeriesID map[string]string
+	// usageByRunID maps a run_id to what GET /v1/fleet/playbook-runs/<run>/usage returns. Absent key ⇒ 404, the
+	// ordinary answer for a run nothing was reported for.
+	usageByRunID map[string]*audit.RunUsage
 }
 
 func (m *mockIncidentAuditd) server(t *testing.T) *httptest.Server {
@@ -61,6 +64,15 @@ func (m *mockIncidentAuditd) server(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 
 		switch {
+		case strings.HasSuffix(path, "/usage") && strings.Contains(path, "/playbook-runs/"):
+			runID := strings.TrimSuffix(strings.TrimPrefix(path[strings.Index(path, "/playbook-runs/"):], "/playbook-runs/"), "/usage")
+			u, ok := m.usageByRunID[runID]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			json.NewEncoder(w).Encode(u) //nolint:errcheck
+
 		// Triage run lookup: exact path, no trailing segments.
 		case strings.HasSuffix(path, "/playbook-runs/"+m.triageRunID()) &&
 			r.URL.Query().Get("prior_run_id") == "" &&
@@ -496,6 +508,60 @@ func TestHandleGetIncident_UnverifiedEvidence_SurfaceOnEscalationAndRemediation(
 	}
 	if len(n.Remediation.UnverifiedEvidenceSecondary) != 1 || n.Remediation.UnverifiedEvidenceSecondary[0] != "rejected theory — another invented detail" {
 		t.Errorf("Remediation.UnverifiedEvidenceSecondary = %v, want [\"rejected theory — another invented detail\"]", n.Remediation.UnverifiedEvidenceSecondary)
+	}
+}
+
+// Each chapter of the narrative carries the usage of its OWN run: the model, the agent's build and the tokens. A hop nothing was
+// reported for has none, which reads as unknown and is never filled in from a neighbour.
+func TestHandleGetIncident_EachChapterCarriesTheUsageOfItsOwnRun(t *testing.T) {
+	triage := &audit.PlaybookRun{RunID: "plr_us_t1", SeriesID: "pbs_db_restart_triage", Outcome: audit.OutcomeEscalated,
+		EscalatedTo: "pbs_sysadmin_host_triage", StartedAt: time.Now().Add(-3 * time.Minute).UTC()}
+	escalation := &audit.PlaybookRun{RunID: "plr_us_e1", SeriesID: "pbs_sysadmin_host_triage", Outcome: audit.OutcomeTransitioned,
+		TransitionedTo: "pbs_db_restart_action", PriorRunID: "plr_us_t1", StartedAt: time.Now().Add(-2 * time.Minute).UTC()}
+	remediation := &audit.PlaybookRun{RunID: "plr_us_r1", SeriesID: "pbs_db_restart_action", Outcome: audit.OutcomeResolved,
+		PriorRunID: "plr_us_e1", StartedAt: time.Now().Add(-1 * time.Minute).UTC()}
+	mock := &mockIncidentAuditd{
+		triageRun:              triage,
+		nextRunByPriorID:       map[string]*audit.PlaybookRun{"plr_us_t1": escalation, "plr_us_e1": remediation},
+		playbookTypeBySeriesID: map[string]string{"pbs_db_restart_action": "remediation"},
+		usageByRunID: map[string]*audit.RunUsage{
+			"plr_us_t1": {ModelVendor: "anthropic", ModelName: "claude-haiku-4-5", AgentBuild: "v0.37.0-a", LLMCalls: 3, InputTokens: 1200, OutputTokens: 340, UsageReported: true},
+			"plr_us_r1": {ModelVendor: "anthropic", ModelName: "claude-sonnet-5-5", AgentBuild: "v0.37.0-b", LLMCalls: 1, InputTokens: 800, OutputTokens: 100, UsageReported: true},
+			// plr_us_e1 reported nothing.
+		},
+	}
+	gw := &Gateway{auditURL: mock.server(t).URL}
+
+	rec := getIncident(t, gw, "plr_us_t1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var n IncidentNarrative
+	if err := json.NewDecoder(rec.Body).Decode(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n.Triage.Usage == nil || n.Triage.Usage.ModelName != "claude-haiku-4-5" || n.Triage.Usage.InputTokens != 1200 {
+		t.Errorf("triage usage = %+v, want the haiku run's own", n.Triage.Usage)
+	}
+	if len(n.Escalations) != 1 || n.Escalations[0].Usage != nil {
+		t.Errorf("an escalation hop nothing was reported for must have no usage, got %+v", n.Escalations)
+	}
+	if n.Remediation == nil || n.Remediation.Usage == nil || n.Remediation.Usage.ModelName != "claude-sonnet-5-5" || n.Remediation.Usage.AgentBuild != "v0.37.0-b" {
+		t.Errorf("remediation usage = %+v, want the sonnet run's own", n.Remediation)
+	}
+}
+
+// An audit service that cannot be asked for usage does not fail the narrative: the chapters simply have none.
+func TestHandleGetIncident_UsageThatCannotBeReadDoesNotFailTheNarrative(t *testing.T) {
+	run := &audit.PlaybookRun{RunID: "plr_us_x", SeriesID: "pbs_db_lock", Outcome: audit.OutcomeResolved, StartedAt: time.Now().UTC()}
+	mock := &mockIncidentAuditd{triageRun: run}
+	gw := &Gateway{auditURL: mock.server(t).URL}
+	rec := getIncident(t, gw, "plr_us_x")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"usage"`) {
+		t.Errorf("a run with no usage on record must not carry a usage field: %s", rec.Body.String())
 	}
 }
 

@@ -35,7 +35,7 @@ Agent endpoints (`/api/v1/query`, `/api/v1/db/{tool}`, etc.) return:
 
 `context_id` is present on all agent responses. Pass it back in `POST /api/v1/query` to continue the conversation in the same agent session (see [`POST /api/v1/query`](#post-apiv1query)).
 
-`tool_calls` (the tools the agent called) and `run_usage` are present when the agent reports them. `run_usage` is what the call used: `{ "model_vendor", "model_name", "agent_build", "llm_calls", "input_tokens", "output_tokens", "usage_reported" }` (see [`GET /api/v1/fleet/playbook-runs/{runID}/usage`](#get-apiv1fleetplaybook-runsrunidusage)). An agent built before v0.37 does not report it, and the field is then absent, which is not the same as zero.
+`tool_calls` (the tools the agent called) and `run_usage` are present when the agent reports them. `run_usage` is what the call used: `{ "model_vendor", "model_name", "agent_build", "llm_calls", "input_tokens", "output_tokens", "usage_reported" }` (see [`GET /api/v1/fleet/playbook-runs/{runID}/usage`](#get-apiv1fleetplaybook-runsrunidusage)). An agent built before v0.37 does not report it and the field is then absent, which is not the same as zero.
 
 Error responses: `{ "error": "<reason>" }`
 
@@ -263,6 +263,8 @@ remediated yet. `escalations[]` is not limited to one hop — a chain can cross 
 domains before it reaches remediation. See [JOURNEYS.md §7.2](JOURNEYS.md#72-incident--journey-cross-links)
 for the full walkthrough, including how this differs from the *live* `chain[]` array returned by
 `POST /api/v1/fleet/playbooks/{id}/run`.
+
+Each chapter (`triage`, every `escalations[]` entry, `remediation`) carries a `usage` object when its own run has one: the model, the agent's build and the tokens (see [`GET /api/v1/fleet/playbook-runs/{runID}/usage`](#get-apiv1fleetplaybook-runsrunidusage)). A chapter whose run has none (an older run, an agent built before v0.37 or one that did not report) has **no** `usage` field, which is not the same as a hop that used nothing. `vault incidents <run>` prints it as a `Ran on:` line on each chapter and a `Total:` line (`--summary` prints `ran on` per hop and a `Used:` line) and `vault postmortem` names the model and build on each timeline line. A total covers only the hops that reported tokens and says how many.
 
 **Multi-hop example** — a DB-shaped symptom (connection refused) that turns out to be a
 Kubernetes-managed pod crash, crossing three agents (database → sysadmin → k8s) before
@@ -917,7 +919,7 @@ Returns `404` if the run ID is not found.
 
 #### `GET /api/v1/fleet/playbook-runs/{runID}/usage`
 
-What a run used and what ran it: the **model** the agent that ran the hop is configured with, the **build** of that agent, and the **tokens** of its LLM calls. A comparison of two playbook versions that cannot name the model both ran under is not a comparison, so each hop records them.
+What a run used and what ran it: the **model** the agent that ran the hop is configured with, the **build** of that agent and the **tokens** of its LLM calls. A comparison of two playbook versions that cannot name the model both ran under is not a comparison, so each hop records them.
 
 ```bash
 curl -s http://localhost:8080/api/v1/fleet/playbook-runs/plr_3f7a2b1c/usage \
@@ -926,16 +928,16 @@ curl -s http://localhost:8080/api/v1/fleet/playbook-runs/plr_3f7a2b1c/usage \
 
 | Field | Meaning |
 |---|---|
-| `model_vendor`, `model_name` | What the agent was configured with (`HELPDESK_MODEL_VENDOR`, `HELPDESK_MODEL_NAME`): the agent that ran the hop, not the gateway's own configuration, and the two can differ. |
+| `model_vendor`, `model_name` | What the agent was configured with (`HELPDESK_MODEL_VENDOR`, `HELPDESK_MODEL_NAME`): the agent that ran the hop, not the gateway's own configuration and the two can differ. |
 | `agent_build` | The agent binary's build: the version and the git SHA (`dev` for a build from source with no version set). |
 | `llm_calls` | How many complete model responses the hop used. Streamed chunks are not counted. |
 | `input_tokens`, `output_tokens` | What those calls were billed for, summed from the responses that reported it. |
 | `usage_reported` | `true` once any response carried token counts. When it is `false` the counts are **unknown, not zero**: a provider that reports no usage must not read as a free run. |
 | `mixed_models` | `true` when more than one model, vendor or build reported for this run. The first one's name is kept. A fair comparison refuses a mixed run. |
 
-Reports **add up** (a run can involve several calls to an agent), and are made by the gateway's service account when an agent answers, never by a person. Returns `404` when nothing was reported: an older run, or one whose agent did not say, has no usage on record, and that is not a run that used nothing. The usage of the hops of a chain is read hop by hop, from each hop's own run.
+Reports **add up** (a run can involve several calls to an agent) and are made by the gateway's service account when an agent answers, never by a person. Returns `404` when nothing was reported: an older run or one whose agent did not say, has no usage on record and that is not a run that used nothing. The usage of the hops of a chain is read hop by hop, from each hop's own run.
 
-The gateway records it **before it answers** the call that ran the hop, within a short bound (about five seconds), so a reader that comes straight after finds it. A slow audit service costs the bound and never the run: the answer is returned and the usage is lost, with a warning in the gateway log. A hop whose agent call **failed** records nothing: what it cost cannot be known, and nothing is claimed.
+The gateway records it **before it answers** the call that ran the hop, within a short bound (about five seconds), so a reader that comes straight after finds it. A slow audit service costs the bound and never the run: the answer is returned and the usage is lost, with a warning in the gateway log. A hop whose agent call **failed** records nothing: what it cost cannot be known and nothing is claimed.
 
 #### `GET /api/v1/fleet/playbooks/{playbookID}/stats`
 

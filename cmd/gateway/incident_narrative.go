@@ -114,8 +114,11 @@ func (g *Gateway) fetchRecoveryDecisions(runID string, journeys []audit.Incident
 
 // TriageChapter holds the investigative phase of the incident.
 type TriageChapter struct {
-	RunID            string                  `json:"run_id"`
-	Playbook         string                  `json:"playbook"` // series_id
+	RunID    string `json:"run_id"`
+	Playbook string `json:"playbook"` // series_id
+	// Usage is what this hop used and what ran it: the model, the agent's build and the tokens (audit.RunUsage). Nil when nothing
+	// was reported for the run: an older run, or an agent that did not say. That is not a hop that used nothing.
+	Usage            *audit.RunUsage         `json:"usage,omitempty"`
 	Findings         string                  `json:"findings,omitempty"`
 	DiagnosticReport *audit.DiagnosticReport `json:"diagnostic_report,omitempty"`
 	Transcript       string                  `json:"transcript,omitempty"`
@@ -195,7 +198,8 @@ type GateChapter struct {
 // RemediationChapter holds the remediation playbook run.
 type RemediationChapter struct {
 	RunID      string                   `json:"run_id"`
-	Playbook   string                   `json:"playbook"` // series_id
+	Playbook   string                   `json:"playbook"`        // series_id
+	Usage      *audit.RunUsage          `json:"usage,omitempty"` // see TriageChapter.Usage
 	Outcome    string                   `json:"outcome"`
 	Steps      []*audit.PlaybookRunStep `json:"steps,omitempty"`
 	Findings   string                   `json:"findings,omitempty"`
@@ -222,10 +226,11 @@ type RemediationChapter struct {
 // appear when an agent can't reach a diagnosis and hands off to another
 // agent (e.g. a database agent escalating to a sysadmin agent).
 type EscalationHop struct {
-	RunID       string `json:"run_id"`
-	Playbook    string `json:"playbook"` // series_id
-	Outcome     string `json:"outcome"`
-	EscalatedTo string `json:"escalated_to,omitempty"`
+	RunID       string          `json:"run_id"`
+	Playbook    string          `json:"playbook"`        // series_id
+	Usage       *audit.RunUsage `json:"usage,omitempty"` // see TriageChapter.Usage
+	Outcome     string          `json:"outcome"`
+	EscalatedTo string          `json:"escalated_to,omitempty"`
 	// TransitionedTo mirrors EscalatedTo for the other half of "what did this
 	// hop's own response point to next" — non-empty when this hop emitted a
 	// same-domain TRANSITION_TO rather than a cross-domain ESCALATE_TO (never
@@ -599,6 +604,9 @@ func (g *Gateway) handleGetIncident(w http.ResponseWriter, r *http.Request) {
 	} else {
 		narrative.IncidentRecord = inc
 	}
+
+	// What each hop used and what ran it, from the hop's own run.
+	g.attachRunUsage(r.Context(), &narrative)
 
 	writeJSON(w, http.StatusOK, narrative)
 }

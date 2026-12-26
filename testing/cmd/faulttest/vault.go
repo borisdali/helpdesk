@@ -5141,10 +5141,11 @@ type narrativeJourneyRef = audit.IncidentJourneyRef
 
 // narrativeEscalationHop mirrors gateway.EscalationHop for JSON decoding.
 type narrativeEscalationHop struct {
-	RunID       string `json:"run_id"`
-	Playbook    string `json:"playbook"`
-	Outcome     string `json:"outcome"`
-	EscalatedTo string `json:"escalated_to,omitempty"`
+	RunID       string          `json:"run_id"`
+	Playbook    string          `json:"playbook"`
+	Usage       *audit.RunUsage `json:"usage,omitempty"`
+	Outcome     string          `json:"outcome"`
+	EscalatedTo string          `json:"escalated_to,omitempty"`
 	// TransitionedTo is non-empty when this hop's own response was a
 	// same-domain TRANSITION_TO rather than a cross-domain ESCALATE_TO —
 	// e.g. pbs_sysadmin_host_triage transitioning to the still-triage-type
@@ -5178,6 +5179,7 @@ type incidentNarrative struct {
 	Triage         struct {
 		RunID                        string               `json:"run_id"`
 		Playbook                     string               `json:"playbook"`
+		Usage                        *audit.RunUsage      `json:"usage,omitempty"`
 		Findings                     string               `json:"findings,omitempty"`
 		DiagnosticReport             *narrativeDiagReport `json:"diagnostic_report,omitempty"`
 		TraceID                      string               `json:"trace_id,omitempty"`
@@ -5204,6 +5206,7 @@ type incidentNarrative struct {
 	Remediation *struct {
 		RunID                        string          `json:"run_id"`
 		Playbook                     string          `json:"playbook"`
+		Usage                        *audit.RunUsage `json:"usage,omitempty"`
 		Outcome                      string          `json:"outcome"`
 		Findings                     string          `json:"findings,omitempty"`
 		Transcript                   string          `json:"transcript,omitempty"`
@@ -5335,6 +5338,7 @@ func printIncidentHopSummary(n *incidentNarrative) {
 		playbook string
 		outcome  string
 		findings string
+		usage    *audit.RunUsage
 	}
 	var chapters []chapter
 	chapters = append(chapters, chapter{
@@ -5342,6 +5346,7 @@ func printIncidentHopSummary(n *incidentNarrative) {
 		runID:    n.Triage.RunID,
 		playbook: n.Triage.Playbook,
 		findings: n.Triage.Findings,
+		usage:    n.Triage.Usage,
 	})
 	for i, e := range n.Escalations {
 		chapters = append(chapters, chapter{
@@ -5350,6 +5355,7 @@ func printIncidentHopSummary(n *incidentNarrative) {
 			playbook: e.Playbook,
 			outcome:  e.Outcome,
 			findings: e.Findings,
+			usage:    e.Usage,
 		})
 	}
 	if n.Remediation != nil {
@@ -5359,6 +5365,7 @@ func printIncidentHopSummary(n *incidentNarrative) {
 			playbook: n.Remediation.Playbook,
 			outcome:  n.Remediation.Outcome,
 			findings: n.Remediation.Findings,
+			usage:    n.Remediation.Usage,
 		})
 	}
 
@@ -5402,7 +5409,12 @@ func printIncidentHopSummary(n *incidentNarrative) {
 		if c.findings != "" {
 			fmt.Printf("   %s\n", truncate(c.findings, 110))
 		}
+		if s := usageShort(c.usage); s != "" {
+			fmt.Printf("   ran on %s\n", s)
+		}
 	}
+	fmt.Println()
+	fmt.Printf("Used: %s\n", usageTotals(narrativeUsages(n)))
 
 	// The incident's root-cause class (the gateway classifies it from the
 	// chain's diagnostic hops, not only the entry hop). UNKNOWN is printed as
@@ -5534,8 +5546,12 @@ func printIncidentJourney(gatewayURL, apiKey, runID string, summary bool) {
 	// ── TRIAGE ───────────────────────────────────────────────
 	section("TRIAGE")
 	fmt.Printf("Playbook:  %s\n", n.Triage.Playbook)
+	fmt.Printf("Ran on:    %s\n", wordWrap(usageText(n.Triage.Usage), 70, "           "))
 	if n.Triage.Findings != "" {
 		fmt.Printf("Findings:  %s\n", wordWrap(n.Triage.Findings, 70, "           "))
+	}
+	if len(n.Escalations) > 0 || n.Remediation != nil {
+		fmt.Printf("Total:     %s\n", wordWrap(usageTotals(narrativeUsages(n)), 70, "           "))
 	}
 	printFlags(n.Triage.HasMismatch, n.Triage.HasTargetDrift, n.Triage.HasProtocolViolation)
 	printUnverifiedEvidence(n.Triage.UnverifiedEvidence, n.Triage.UnverifiedEvidenceSecondary)
@@ -5603,6 +5619,7 @@ func printIncidentJourney(gatewayURL, apiKey, runID string, summary bool) {
 	for i, hop := range n.Escalations {
 		section(fmt.Sprintf("ESCALATION %d/%d", i+1, len(n.Escalations)))
 		fmt.Printf("Playbook:  %s   Outcome: %s\n", hop.Playbook, hop.Outcome)
+		fmt.Printf("Ran on:    %s\n", wordWrap(usageText(hop.Usage), 70, "           "))
 		if hop.EscalatedTo != "" {
 			fmt.Printf("Escalated to: %s\n", hop.EscalatedTo)
 		}
@@ -5642,6 +5659,7 @@ func printIncidentJourney(gatewayURL, apiKey, runID string, summary bool) {
 	if n.Remediation != nil {
 		section("REMEDIATION")
 		fmt.Printf("Playbook:  %s   Outcome: %s\n", n.Remediation.Playbook, n.Remediation.Outcome)
+		fmt.Printf("Ran on:    %s\n", wordWrap(usageText(n.Remediation.Usage), 70, "           "))
 		if n.Remediation.Findings != "" {
 			fmt.Printf("Plan:      %s\n", wordWrap(n.Remediation.Findings, 70, "           "))
 		}

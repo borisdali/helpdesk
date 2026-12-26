@@ -154,6 +154,7 @@ func (v verification) lines() []string {
 // pmHop is one diagnosing or repairing run, for the chapters and the diagnosis.
 type pmHop struct {
 	Label, Playbook, RunID, Outcome string
+	Usage                           *audit.RunUsage
 	Report                          *narrativeDiagReport
 	Steps                           int
 	V                               verification
@@ -161,7 +162,7 @@ type pmHop struct {
 
 func pmHops(n *incidentNarrative) []pmHop {
 	hops := []pmHop{{
-		Label: "Triage", Playbook: n.Triage.Playbook, RunID: n.Triage.RunID, Report: n.Triage.DiagnosticReport,
+		Label: "Triage", Playbook: n.Triage.Playbook, RunID: n.Triage.RunID, Report: n.Triage.DiagnosticReport, Usage: n.Triage.Usage,
 		V: verification{n.Triage.HasMismatch, n.Triage.HasTargetDrift, n.Triage.HasProtocolViolation,
 			n.Triage.UnverifiedEvidence, n.Triage.UnverifiedEvidenceSecondary, n.Triage.ObjectiveEvidenceConfirmed, n.Triage.ObjectiveEvidenceUnconfirmed},
 	}}
@@ -173,12 +174,12 @@ func pmHops(n *incidentNarrative) []pmHop {
 		case e.TransitionedTo != "":
 			label += " (transitioned to " + e.TransitionedTo + ")"
 		}
-		hops = append(hops, pmHop{Label: label, Playbook: e.Playbook, RunID: e.RunID, Outcome: e.Outcome, Report: e.DiagnosticReport, Steps: len(e.Steps),
+		hops = append(hops, pmHop{Label: label, Playbook: e.Playbook, RunID: e.RunID, Outcome: e.Outcome, Report: e.DiagnosticReport, Steps: len(e.Steps), Usage: e.Usage,
 			V: verification{e.HasMismatch, e.HasTargetDrift, e.HasProtocolViolation,
 				e.UnverifiedEvidence, e.UnverifiedEvidenceSecondary, e.ObjectiveEvidenceConfirmed, e.ObjectiveEvidenceUnconfirmed}})
 	}
 	if r := n.Remediation; r != nil {
-		hops = append(hops, pmHop{Label: "Remediation", Playbook: r.Playbook, RunID: r.RunID, Outcome: r.Outcome, Steps: len(r.Steps),
+		hops = append(hops, pmHop{Label: "Remediation", Playbook: r.Playbook, RunID: r.RunID, Outcome: r.Outcome, Steps: len(r.Steps), Usage: r.Usage,
 			V: verification{r.HasMismatch, r.HasTargetDrift, r.HasProtocolViolation,
 				r.UnverifiedEvidence, r.UnverifiedEvidenceSecondary, r.ObjectiveEvidenceConfirmed, r.ObjectiveEvidenceUnconfirmed}})
 	}
@@ -237,6 +238,9 @@ func postmortemHead(in postmortemInput) string {
 		}
 		if h.Steps > 0 {
 			line += fmt.Sprintf(", %d step(s)", h.Steps)
+		}
+		if s := usageShort(h.Usage); s != "" {
+			line += ", ran on " + s
 		}
 		b.WriteString(line + "\n")
 	}

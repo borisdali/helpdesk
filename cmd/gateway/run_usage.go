@@ -71,6 +71,48 @@ func usageFromBody(body []byte) *audit.RunUsage {
 	return parsed.RunUsage
 }
 
+// fetchRunUsage reads the usage the audit service has for a run. nil when none was reported, or it cannot be read: a hop with no
+// usage on record is shown as such, never as one that used nothing, and a failure to read does not fail what is being assembled.
+func (g *Gateway) fetchRunUsage(ctx context.Context, runID string) *audit.RunUsage {
+	if g.auditURL == "" || runID == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(g.auditURL, "/")+"/v1/fleet/playbook-runs/"+runID+"/usage", nil)
+	if err != nil {
+		return nil
+	}
+	if g.auditAPIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+g.auditAPIKey)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		slog.Warn("run usage not read", "run_id", runID, "err", err)
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil // 404 is the ordinary answer for a run nothing was reported for
+	}
+	var u audit.RunUsage
+	if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&u) != nil {
+		return nil
+	}
+	return &u
+}
+
+// attachRunUsage puts each hop's own usage on its chapter of the incident narrative.
+func (g *Gateway) attachRunUsage(ctx context.Context, n *IncidentNarrative) {
+	n.Triage.Usage = g.fetchRunUsage(ctx, n.Triage.RunID)
+	for i := range n.Escalations {
+		n.Escalations[i].Usage = g.fetchRunUsage(ctx, n.Escalations[i].RunID)
+	}
+	if n.Remediation != nil {
+		n.Remediation.Usage = g.fetchRunUsage(ctx, n.Remediation.RunID)
+	}
+}
+
 // recordRunUsage reports what a hop used to the audit service, which adds it to the run's usage. Best effort: a run whose usage
 // could not be recorded has none on record, which reads as unknown and not as zero, and says so in the log.
 func (g *Gateway) recordRunUsage(ctx context.Context, runID string, u audit.RunUsage) {
