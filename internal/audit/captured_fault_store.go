@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -118,6 +119,10 @@ var ErrCaptureNotFound = errors.New("captured fault not found")
 // to be captured again; a live one is what a second capture would duplicate.
 var ErrCaptureExists = errors.New("this incident already has a capture that was not rejected")
 
+// ErrCaptureIDTaken is returned when a capture is saved under an id that is already used, for any incident. It is not
+// ErrCaptureExists: that says the INCIDENT is already captured, and a caller told so would look in the wrong place.
+var ErrCaptureIDTaken = errors.New("a capture with this id already exists")
+
 // ErrCaptureNotReviewable is returned when a review is asked of a capture that is not proposed: only a proposal is decided.
 var ErrCaptureNotReviewable = errors.New("only a proposed capture can be reviewed")
 
@@ -195,29 +200,69 @@ func (c CapturedFault) Validate() error {
 		if len([]rune(v)) > 200 {
 			return fmt.Errorf("parameter %q is longer than 200 characters: a parameter is a value, not a document", k)
 		}
-		// A capture never carries a way into the customer's database.
-		if looksLikeConnectionString(v) {
-			return fmt.Errorf("parameter %q looks like a connection string: a capture holds no credentials or connection strings", k)
+		if err := noSecrets(fmt.Sprintf("parameter %q", k), v); err != nil {
+			return err
+		}
+	}
+	for i, e := range c.Evidence {
+		if err := noSecrets(fmt.Sprintf("evidence[%d]", i), e); err != nil {
+			return err
+		}
+	}
+	if !validCaptureOrigin(c.Origin) {
+		return fmt.Errorf("origin %q is not real or faulttest", c.Origin)
+	}
+	for name, v := range map[string]string{"capture_id": c.CaptureID, "incident_id": c.IncidentID, "entry_run_id": c.EntryRunID,
+		"series_id": c.SeriesID, "target_key": c.TargetKey, "attribution": c.Attribution, "based_on": c.BasedOn,
+		"proposed_by": c.ProposedBy, "reviewed_by": c.ReviewedBy} {
+		if len([]rune(v)) > maxCaptureIDLen {
+			return fmt.Errorf("%s is %d characters, the limit is %d", name, len([]rune(v)), maxCaptureIDLen)
 		}
 	}
 	for name, v := range map[string]string{"reason": c.Reason, "fidelity": c.Fidelity, "review_note": c.ReviewNote} {
 		if len([]rune(v)) > MaxCaptureTextLen {
 			return fmt.Errorf("%s is %d characters, the limit is %d", name, len([]rune(v)), MaxCaptureTextLen)
 		}
+		if err := noSecrets(name, v); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// looksLikeConnectionString reports whether a value is, or carries, a database connection string or a credential-bearing URL.
+var (
+	// A URL of a database driver, or any URL that carries credentials (scheme://user:pass@host).
+	dsnURLRe = regexp.MustCompile(`(?i)\b(postgres(ql)?|mysql|mariadb|mongodb(\+srv)?|redis|jdbc:[a-z]+)://|\b[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@`)
+	// user:pass@host with no scheme.
+	dsnUserPassRe = regexp.MustCompile(`(?:^|[\s'"=])[^\s:@/'"]+:[^\s@/'"]+@[A-Za-z0-9._-]+(?:[:/]|\b)`)
+	// A password in a libpq-style keyword string, or in a key=value list.
+	dsnPasswordRe = regexp.MustCompile(`(?i)(?:^|[\s;,&?'"])(password|passwd|pwd|sslpassword)\s*=\s*\S`)
+	// Two or more libpq connection keys in one string: host=h on its own is a fact a log line may quote; host=h user=u is a DSN.
+	dsnKeyRe = regexp.MustCompile(`(?i)(?:^|[\s;,&?'"])(host|hostaddr|port|dbname|user|sslmode|sslrootcert|service)\s*=\s*\S`)
+)
+
+// looksLikeConnectionString reports whether a value is, or carries, a database connection string or a credential. It is a
+// guard against a leak, not a parser: it prefers refusing a doubtful string to storing a DSN.
 func looksLikeConnectionString(v string) bool {
-	l := strings.ToLower(v)
-	for _, p := range []string{"postgres://", "postgresql://", "mysql://", "host=", "password=", "passwd=", "sslmode="} {
-		if strings.Contains(l, p) {
-			return true
-		}
+	if dsnURLRe.MatchString(v) || dsnUserPassRe.MatchString(v) || dsnPasswordRe.MatchString(v) {
+		return true
 	}
-	return false
+	return len(dsnKeyRe.FindAllStringIndex(v, -1)) >= 2
 }
+
+// noSecrets refuses a free-text field that looks like it carries a connection string or a credential: a capture is a pointer and
+// quoted facts, never a way into the customer's database.
+func noSecrets(field, v string) error {
+	if looksLikeConnectionString(v) {
+		return fmt.Errorf("%s looks like it carries a connection string or a credential: a capture holds none (quote the fact without it)", field)
+	}
+	return nil
+}
+
+// maxCaptureIDLen bounds the identifier-like fields: they are keys and names, never prose.
+const maxCaptureIDLen = 200
+
+func validCaptureOrigin(o string) bool { return o == "" || o == "real" || o == "faulttest" }
 
 // CaptureStore persists CapturedFaults. It shares the audit Store's connection.
 type CaptureStore struct {
@@ -301,6 +346,10 @@ func (s *CaptureStore) Save(c CapturedFault) (CapturedFault, error) {
 	)
 	if err != nil {
 		if isUniqueViolation(err) {
+			// The primary key and the one-live-capture-per-incident index both raise it: ask which.
+			if _, gerr := s.Get(c.CaptureID); gerr == nil {
+				return CapturedFault{}, ErrCaptureIDTaken
+			}
 			return CapturedFault{}, ErrCaptureExists
 		}
 		return CapturedFault{}, fmt.Errorf("save captured fault: %w", err)
@@ -401,6 +450,12 @@ func (s *CaptureStore) Review(captureID, decision, by, note string) (CapturedFau
 	}
 	if n := len([]rune(note)); n > MaxCaptureTextLen {
 		return CapturedFault{}, fmt.Errorf("review note is %d characters, the limit is %d", n, MaxCaptureTextLen)
+	}
+	if err := noSecrets("review note", note); err != nil {
+		return CapturedFault{}, err
+	}
+	if n := len([]rune(by)); n > maxCaptureIDLen {
+		return CapturedFault{}, fmt.Errorf("reviewer name is %d characters, the limit is %d", n, maxCaptureIDLen)
 	}
 	res, err := s.db.Exec(rebind(s.isPostgres, `UPDATE captured_faults SET status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ?
 		WHERE capture_id = ? AND status = ?`), decision, by, time.Now().UTC().Format(time.RFC3339), note, captureID, CaptureProposed)

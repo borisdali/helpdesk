@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 )
 
 // What a run used and what ran it, against the real auditd and the real gateway: reports add up on a real recorded run, are read
@@ -59,6 +60,51 @@ func TestIntegration_RunUsage_ReportsAddUpOnARealRunAndAreReadThroughTheGateway(
 	}
 	if after := get(t, gatewayAddr, "/api/v1/fleet/playbook-runs/"+run+"/usage"); after["input_tokens"] != float64(2010) {
 		t.Errorf("a refused report changed the record: %v", after)
+	}
+}
+
+// The incident narrative the vault reads carries each hop's OWN usage under `usage`, with the keys the vault decodes
+// (testing/cmd/faulttest vault_usage_test.go builds its fixtures from the same names). A hop nothing was reported for has no
+// `usage` key at all: the vault says "not recorded" for it, and that must not turn into a hop that used nothing.
+func TestIntegration_RunUsage_TheIncidentNarrativeCarriesEachHopsOwnUsage(t *testing.T) {
+	suffix := randHex(t)
+	now := time.Now().UTC().Format(time.RFC3339)
+	triage := recordRun(t, "pbs_db_restart_triage", map[string]any{"outcome": "escalated", "escalated_to": "pbs_sysadmin_host_triage",
+		"trace_id": "trace-usage-" + suffix + "-t", "completed_at": now})
+	middle := recordRun(t, "pbs_sysadmin_host_triage", map[string]any{"prior_run_id": triage, "outcome": "transitioned",
+		"transitioned_to": "pbs_db_restart_action", "trace_id": "trace-usage-" + suffix + "-e", "completed_at": now})
+	remediation := recordRun(t, "pbs_db_restart_action", map[string]any{"prior_run_id": middle, "outcome": "resolved",
+		"trace_id": "trace-usage-" + suffix + "-r", "completed_at": now})
+
+	report := func(run, model, build string, calls, in, out int) {
+		post(t, auditdAddr, "/v1/fleet/playbook-runs/"+run+"/usage", map[string]any{"model_vendor": "anthropic", "model_name": model,
+			"agent_build": build, "llm_calls": calls, "input_tokens": in, "output_tokens": out, "usage_reported": true})
+	}
+	report(triage, "claude-haiku-4-5", "v0.37.0-a", 3, 1200, 340)
+	report(remediation, "claude-sonnet-5-5", "v0.37.0-b", 1, 800, 100)
+	// The middle hop reported nothing.
+
+	n := getIncidentFromGateway(t, triage)
+	usageOf := func(chapter map[string]any) map[string]any {
+		u, _ := chapter["usage"].(map[string]any)
+		return u
+	}
+	tri, _ := n["triage"].(map[string]any)
+	if u := usageOf(tri); u == nil || u["model_name"] != "claude-haiku-4-5" || u["agent_build"] != "v0.37.0-a" ||
+		u["llm_calls"] != float64(3) || u["input_tokens"] != float64(1200) || u["output_tokens"] != float64(340) || u["usage_reported"] != true {
+		t.Errorf("triage usage = %v", u)
+	}
+	escs, _ := n["escalations"].([]any)
+	if len(escs) != 1 {
+		t.Fatalf("escalations = %v", escs)
+	}
+	esc, _ := escs[0].(map[string]any)
+	if _, has := esc["usage"]; has {
+		t.Errorf("a hop nothing was reported for must have no usage key, got %v", esc["usage"])
+	}
+	rem, _ := n["remediation"].(map[string]any)
+	if u := usageOf(rem); u == nil || u["model_name"] != "claude-sonnet-5-5" || u["agent_build"] != "v0.37.0-b" || u["input_tokens"] != float64(800) {
+		t.Errorf("remediation usage = %v, want the sonnet run's own", u)
 	}
 }
 

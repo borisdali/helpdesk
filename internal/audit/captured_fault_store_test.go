@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func newCaptureTestStore(t *testing.T) *CaptureStore {
@@ -147,6 +148,16 @@ func captureSuite(t *testing.T, cs *CaptureStore) {
 	if won != 1 || lost != 7 {
 		t.Errorf("concurrent reviews: %d won, %d lost, want 1 and 7", won, lost)
 	}
+
+	// A reused id is not a duplicate incident, and a duplicate incident is not a reused id (the two violations read alike).
+	reused := proposal("plr_c6")
+	reused.CaptureID = r5.CaptureID
+	if _, err := cs.Save(reused); !errors.Is(err, ErrCaptureIDTaken) {
+		t.Errorf("a reused id: %v, want ErrCaptureIDTaken", err)
+	}
+	if _, err := cs.Save(proposal("plr_c5")); !errors.Is(err, ErrCaptureExists) {
+		t.Errorf("an incident already captured: %v, want ErrCaptureExists", err)
+	}
 }
 
 func TestCaptureStore_SQLiteSuite(t *testing.T) { captureSuite(t, newCaptureTestStore(t)) }
@@ -181,6 +192,152 @@ func TestCapturedFault_ValidateRefusesWhatACaptureMustNotBe(t *testing.T) {
 		if err := c.Validate(); err == nil {
 			t.Errorf("%s: want a refusal, got none", name)
 		}
+	}
+}
+
+// The guard against a leaked DSN: what it refuses, and what a log line may quote without being refused.
+func TestLooksLikeConnectionString_RefusesCredentialsAndLetsFactsThrough(t *testing.T) {
+	refused := []string{
+		"postgres://u:p@h:5432/db", "postgresql://h/db", "POSTGRES://h/db", "mysql://u@h/db", "mongodb+srv://c.example.net/x",
+		"jdbc:postgresql://h/db", "https://admin:s3cret@internal.example.com/x",
+		"admin:s3cret@db1.internal:5432/orders", "connect as app:hunter2@10.0.0.5",
+		"host=h user=u dbname=d", "host=h port=5432", "dbname=d sslmode=disable", "password=hunter2", "x PASSWORD=hunter2", "user=u;passwd=p",
+		"?sslmode=require&password=p",
+		// Doubtful on purpose: it cannot be told from user:pass@host, and the guard prefers refusing to storing a DSN.
+		"ratio 3:4@noon",
+	}
+	for _, v := range refused {
+		if !looksLikeConnectionString(v) {
+			t.Errorf("%q must be refused", v)
+		}
+	}
+	allowed := []string{
+		"", "relation \"orders\" does not exist", "FATAL: password authentication failed for user \"app\"",
+		"could not connect to server: host=db1", "ghost=1", "port=5432", "the recovery target was 2026-12-01 02:57:00+00",
+		"restored to pg_wal 000000010000000000000042", "see https://example.com/runbook", "user@example.com approved it",
+		"http://example.com:8080/path", "sslmode is a setting", "password was rotated yesterday",
+	}
+	for _, v := range allowed {
+		if looksLikeConnectionString(v) {
+			t.Errorf("%q must not be refused: it is a fact, not a way in", v)
+		}
+	}
+}
+
+// A capture is a pointer and quoted facts: every field a person or a log can put text in is checked, not only the parameters.
+func TestCapturedFault_NoFieldMayCarryAConnectionString(t *testing.T) {
+	const dsn = "postgres://app:s3cret@db1.internal:5432/orders"
+	fields := map[string]func(c *CapturedFault){
+		"parameter": func(c *CapturedFault) { c.Parameters["target"] = dsn },
+		"evidence":  func(c *CapturedFault) { c.Evidence = []string{"the app logged: " + dsn} },
+		"reason": func(c *CapturedFault) {
+			c.Status, c.BasedOn, c.MatchBasis, c.Reason = CaptureNoMatch, "", "", "tried "+dsn
+		},
+		"fidelity": func(c *CapturedFault) { c.Fidelity = "against " + dsn },
+	}
+	for name, set := range fields {
+		c := proposal("plr_s")
+		set(&c)
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "connection string") {
+			t.Errorf("%s: a DSN was accepted (err = %v)", name, err)
+		}
+	}
+	cs := newCaptureTestStore(t)
+	saved, err := cs.Save(proposal("plr_s2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.Review(saved.CaptureID, CaptureApproved, "lead", "checked on "+dsn); err == nil {
+		t.Error("a review note that carries a DSN was accepted")
+	}
+	if got, _ := cs.Get(saved.CaptureID); got.Status != CaptureProposed {
+		t.Errorf("a refused review changed the capture: %+v", got)
+	}
+}
+
+func TestCapturedFault_OriginAndLengthsAreChecked(t *testing.T) {
+	for _, origin := range []string{"", "real", "faulttest"} {
+		c := proposal("plr_o")
+		c.Origin = origin
+		if err := c.Validate(); err != nil {
+			t.Errorf("origin %q: %v", origin, err)
+		}
+	}
+	c := proposal("plr_o")
+	c.Origin = "imaginary"
+	if err := c.Validate(); err == nil {
+		t.Error("an origin that is neither real nor faulttest was accepted")
+	}
+	long := strings.Repeat("x", maxCaptureIDLen+1)
+	for name, set := range map[string]func(c *CapturedFault){
+		"incident_id": func(c *CapturedFault) { c.IncidentID = long }, "series_id": func(c *CapturedFault) { c.SeriesID = long },
+		"target_key": func(c *CapturedFault) { c.TargetKey = long }, "attribution": func(c *CapturedFault) { c.Attribution = long },
+		"based_on": func(c *CapturedFault) { c.BasedOn = long }, "proposed_by": func(c *CapturedFault) { c.ProposedBy = long },
+		"entry_run_id": func(c *CapturedFault) { c.EntryRunID = long },
+	} {
+		c := proposal("plr_o")
+		set(&c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s of %d characters was accepted", name, len(long))
+		}
+	}
+}
+
+// An id that is already used is not "this incident is already captured": a caller told that would look in the wrong place.
+func TestCaptureStore_AReusedIDIsNotReportedAsADuplicateIncident(t *testing.T) {
+	cs := newCaptureTestStore(t)
+	first := proposal("plr_i1")
+	first.CaptureID = "cf_fixed01"
+	if _, err := cs.Save(first); err != nil {
+		t.Fatal(err)
+	}
+	other := proposal("plr_i2") // a different incident, the same id
+	other.CaptureID = "cf_fixed01"
+	if _, err := cs.Save(other); !errors.Is(err, ErrCaptureIDTaken) {
+		t.Errorf("a reused id: %v, want ErrCaptureIDTaken", err)
+	}
+	again := proposal("plr_i1") // the same incident, a fresh id
+	if _, err := cs.Save(again); !errors.Is(err, ErrCaptureExists) {
+		t.Errorf("the same incident again: %v, want ErrCaptureExists", err)
+	}
+}
+
+func TestCaptureStore_ListFiltersOrdersAndBounds(t *testing.T) {
+	cs := newCaptureTestStore(t)
+	for i, run := range []string{"plr_l1", "plr_l2", "plr_l3", "plr_l4"} {
+		c := proposal(run)
+		c.ProposedAt = time.Date(2026, 12, 1+i, 3, 0, 0, 0, time.UTC)
+		if run == "plr_l4" {
+			c.SeriesID, c.BasedOn = "pbs_other", "db-other"
+		}
+		if _, err := cs.Save(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := cs.List(CaptureQuery{})
+	if err != nil || len(all) != 4 {
+		t.Fatalf("all: %d, %v", len(all), err)
+	}
+	if all[0].EntryRunID != "plr_l4" || all[3].EntryRunID != "plr_l1" {
+		t.Errorf("not newest first: %s ... %s", all[0].EntryRunID, all[3].EntryRunID)
+	}
+	if l, _ := cs.List(CaptureQuery{Limit: 2}); len(l) != 2 || l[0].EntryRunID != "plr_l4" {
+		t.Errorf("limit 2: %+v", l)
+	}
+	if l, _ := cs.List(CaptureQuery{Limit: 100000}); len(l) != 4 {
+		t.Errorf("an oversized limit must be clamped, not refused: %d", len(l))
+	}
+	if l, _ := cs.List(CaptureQuery{SeriesID: "pbs_other"}); len(l) != 1 || l[0].EntryRunID != "plr_l4" {
+		t.Errorf("series filter: %+v", l)
+	}
+	if l, _ := cs.List(CaptureQuery{SeriesID: "pbs_pgbackrest_pitr_triage", BasedOn: "db-pitr-dropped-table"}); len(l) != 3 {
+		t.Errorf("combined filters: %d, want 3", len(l))
+	}
+	if l, _ := cs.List(CaptureQuery{IncidentID: "inc_plr_l2"}); len(l) != 1 || l[0].EntryRunID != "plr_l2" {
+		t.Errorf("incident filter: %+v", l)
+	}
+	if l, err := cs.List(CaptureQuery{Status: CaptureApproved}); err != nil || len(l) != 0 {
+		t.Errorf("a filter nothing matches: %d, %v", len(l), err)
 	}
 }
 
