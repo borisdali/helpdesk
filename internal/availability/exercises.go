@@ -12,8 +12,9 @@ package availability
 //     fill in below that, and exercises only where neither plans;
 //   - only an exercise licensed by a DRILL. An exempt exercise (the lab tag, --auto-db) names no drill and cannot be checked
 //     against one: it stays on record and is never counted;
-//   - only while its licensing drill is still current and counted for this server. A re-verification that fails supersedes the
-//     drill, and the exercises it licensed stop counting with it;
+//   - only while its licensing drill is still current and counted for this server, of any age: a drill vouches that the target is
+//     a clone and does not expire (the license has no age limit either), so only the hop is held to the window. A re-verification
+//     that fails supersedes the drill, and the exercises it licensed stop counting with it;
 //   - only restore hops (by series, availability.RestoreSeries) that ended resolved, in the window, within the size tolerance of
 //     the restore being planned (the size is the licensing drill's);
 //   - never the RTO check of the exposure assessment: a drill may say the rto is not met, a harness's lower bound may not say it is.
@@ -95,6 +96,9 @@ type ExerciseEstimate struct {
 	LastMeasuredAt *time.Time `json:"last_measured_at,omitempty"`
 	// ExerciseIDs are the exercises that count, so a plan made from them can be traced to the records it rests on.
 	ExerciseIDs []string `json:"exercise_ids,omitempty"`
+	// Truncated says the exercises were read up to a limit (a drill's list came back full, or there are more drills than are
+	// asked about), so older ones may be missing.
+	Truncated bool `json:"truncated,omitempty"`
 
 	// Against the declared rto. Reported; it does not change the RTO check of the exposure assessment (see the package comment).
 	RTOSeconds  *int64 `json:"rto_seconds,omitempty"`
@@ -344,24 +348,35 @@ func (c *Client) Exercises(ctx context.Context, drillID string, since time.Time)
 
 // exercisesOf reads the exercises licensed by a server's current, counted drills: the newest maxExerciseDrills of them. An
 // exercise is asked for by the drill that licenses it, so no other server's are read and no list is cut off at a fleet-wide limit.
-func (c *Client) exercisesOf(ctx context.Context, drills []audit.DrillRecord, since time.Time) ([]audit.ExerciseRecord, error) {
-	var out []audit.ExerciseRecord
+// It says when what it read may be incomplete: a drill's list that came back at its limit, or more drills than it asks about.
+func (c *Client) exercisesOf(ctx context.Context, drills []audit.DrillRecord, since time.Time) (out []audit.ExerciseRecord, truncated bool, err error) {
 	asked := 0
 	for _, d := range audit.Current(drills) {
 		if !d.Counted() {
 			continue
 		}
 		if asked == maxExerciseDrills {
+			truncated = true
 			break
 		}
 		asked++
 		xs, err := c.Exercises(ctx, d.DrillID, since)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if len(xs) >= exerciseListLimit {
+			truncated = true
 		}
 		out = append(out, xs...)
 	}
-	return out, nil
+	return out, truncated, nil
+}
+
+// markTruncated says the exercises were read up to a limit, so older ones may be missing: the same honesty the estimate from real
+// restores has about a listing that was cut off.
+func (x *ExerciseEstimate) markTruncated() {
+	x.Truncated = true
+	x.Basis += "; the exercises were read up to a limit and older ones may be missing"
 }
 
 // newestDrillSize is the restore size of the newest counted pgBackRest drill of the system in the window: what a caller with no

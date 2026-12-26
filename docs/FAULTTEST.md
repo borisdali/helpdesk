@@ -611,7 +611,9 @@ flowchart TB
 **What counts and what never does:**
 
 - A hop counts only if it is a **restore** (by series), ended **resolved**, is within the **90-day window** and its size, which is the licensing drill's, is within **20%** of the restore being planned.
-- An exercise counts only while the **drill that licensed it is still current and counted** for this server. A re-verification that fails supersedes that drill and the exercises it licensed stop counting with it.
+- An exercise counts only while the **drill that licensed it is still current and counted** for this server. The drill can be of any age: it vouches that the target is a clone, and like the license itself it does not expire, so only the hop is held to the 90 days. A re-verification that fails supersedes that drill and the exercises it licensed stop counting with it.
+- The exercises are read **per licensing drill** (up to 200 each, for the newest 50 drills). If a read reaches that limit the estimate says so (`truncated`, and a note in its basis): older exercises may be missing.
+- An exercise can carry several restore hops: each is a sample, and the exercise is named once in the plan's `exercise_ids`.
 - An **`exempt` exercise is never counted.** The lab tag is your own statement and no drill vouches for it, so the run stays on record and out of the estimate. That is right for the lab; to get exercises that can feed an estimate, run on a drill-licensed clone as above.
 - It is **never used for the RTO check** of the exposure assessment. A drill that took longer than the `rto` raises `RTO CHECK (!)`; an exercise can be shown there but cannot be what says an `rto` was met.
 

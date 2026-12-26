@@ -256,27 +256,31 @@ func (c *Client) RecoveryEstimate(ctx context.Context, key string, series []stri
 	if !useDrills && !useExercises {
 		return &e, nil
 	}
-	// The drills are read for both: an exercise counts only while the drill that licensed it does.
-	drills, err := c.Drills(ctx, key, now.Add(-DrillWindow))
-	if err != nil {
-		if useDrills {
-			e.Drills = UnavailableDrills(err)
-		}
-		if useExercises {
-			e.Exercises = UnavailableExercises(err)
-		}
-		return &e, nil
-	}
 	if useDrills {
-		AddDrills(&e, drills, drill, now, rto)
+		drills, err := c.Drills(ctx, key, now.Add(-DrillWindow))
+		if err != nil {
+			e.Drills = UnavailableDrills(err)
+		} else {
+			AddDrills(&e, drills, drill, now, rto)
+		}
 	}
 	if useExercises {
-		exercises, err := c.exercisesOf(ctx, drills, now.Add(-DrillWindow))
+		// An exercise counts only while the drill that licensed it does, and that drill is read of ANY age: a drill vouches that
+		// the target is a clone, and it does not expire (the license has no age limit either). The 90 days apply to the hop.
+		licensing, err := c.Drills(ctx, key, time.Time{})
 		if err != nil {
 			e.Exercises = UnavailableExercises(err)
 			return &e, nil
 		}
-		AddExercises(&e, drills, exercises, drill, now, rto)
+		exercises, truncated, err := c.exercisesOf(ctx, licensing, now.Add(-DrillWindow))
+		if err != nil {
+			e.Exercises = UnavailableExercises(err)
+			return &e, nil
+		}
+		AddExercises(&e, licensing, exercises, drill, now, rto)
+		if truncated {
+			e.Exercises.markTruncated()
+		}
 	}
 	return &e, nil
 }

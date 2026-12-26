@@ -307,12 +307,13 @@ func TestCompareToBudget_TooFewExercisesLeaveTheDeclaredRTO(t *testing.T) {
 // ── the client, with the switches ─────────────────────────────────────────────
 
 type exerciseAuditd struct {
-	mu        sync.Mutex
-	drills    []audit.DrillRecord
-	byDrill   map[string][]audit.ExerciseRecord
-	exStatus  int
-	paths     []string
-	exQueries []url.Values
+	mu           sync.Mutex
+	drills       []audit.DrillRecord
+	byDrill      map[string][]audit.ExerciseRecord
+	exStatus     int
+	paths        []string
+	exQueries    []url.Values
+	drillQueries []url.Values
 }
 
 func (a *exerciseAuditd) serve(t *testing.T) *httptest.Server {
@@ -325,7 +326,26 @@ func (a *exerciseAuditd) serve(t *testing.T) *httptest.Server {
 		case "/v1/incidents":
 			w.Write([]byte(`{"count":0,"incidents":[]}`)) //nolint:errcheck
 		case "/v1/drills":
-			json.NewEncoder(w).Encode(a.drills) //nolint:errcheck
+			// As auditd does: drills finished at or after `since`, all of them when there is none.
+			a.drillQueries = append(a.drillQueries, r.URL.Query())
+			out := a.drills
+			if s := r.URL.Query().Get("since"); s != "" {
+				since, err := time.Parse(time.RFC3339, s)
+				if err != nil {
+					http.Error(w, "bad since", http.StatusBadRequest)
+					return
+				}
+				out = nil
+				for _, d := range a.drills {
+					if !drillWhen(d).Before(since) {
+						out = append(out, d)
+					}
+				}
+			}
+			if out == nil {
+				out = []audit.DrillRecord{}
+			}
+			json.NewEncoder(w).Encode(out) //nolint:errcheck
 		case "/v1/exercises":
 			a.exQueries = append(a.exQueries, r.URL.Query())
 			if a.exStatus != 0 {
@@ -459,6 +479,120 @@ func TestClient_RecoveryEstimate_DrillsCanBeSwitchedOffWithoutLosingTheirLicense
 	e, err = (&Client{URL: srv2.URL}).RecoveryEstimate(context.Background(), "prod-orders", []string{restoreSeries}, nil, now, DrillInputs{})
 	if err != nil || e.Drills != nil || e.Exercises != nil || a2.read("/v1/drills") != 0 || a2.read("/v1/exercises") != 0 {
 		t.Errorf("drills off and exercises off: err %v, drills %+v, exercises %+v, %d drill reads", err, e.Drills, e.Exercises, a2.read("/v1/drills"))
+	}
+}
+
+// A drill vouches that the target is a clone, and the license has no age limit: an exercise run last week under a drill verified
+// four months ago counts, and is not silently dropped because the drill is older than the window. Only the hop is held to it.
+func TestClient_RecoveryEstimate_AnExerciseUnderAnOldDrillStillCounts(t *testing.T) {
+	old := drill("drl_lic", 60, 120, 10*gib) // verified 120 days ago: outside the 90-day window
+	a := &exerciseAuditd{drills: []audit.DrillRecord{old}, byDrill: map[string][]audit.ExerciseRecord{"drl_lic": {
+		exercise("exr_a", "drl_lic", 30, 2), exercise("exr_b", "drl_lic", 37, 3), exercise("exr_c", "drl_lic", 41, 4),
+		exercise("exr_old", "drl_lic", 5, 100), // the HOP is outside the window, and that is held
+	}}}
+	srv := a.serve(t)
+	t.Setenv(UseExercisesEnv, "1")
+	in := DrillInputs{RestoreBytes: 10 * gib, SystemID: "7001"}
+
+	e, err := (&Client{URL: srv.URL}).RecoveryEstimate(context.Background(), "prod-orders", []string{restoreSeries}, nil, now, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Exercises == nil || e.Exercises.Samples != 3 || e.Exercises.NotCounted["older"] != 1 || e.PlanningSource != PlanningFromExercises {
+		t.Fatalf("exercises under an old drill: %+v (planning from %q)", e.Exercises, e.PlanningSource)
+	}
+	// The drill set is unchanged by it: that drill is outside ITS window, as it always was.
+	if e.Drills == nil || e.Drills.Recorded != 0 || e.Drills.Samples != 0 {
+		t.Errorf("the old drill leaked into the drill set: %+v", e.Drills)
+	}
+
+	// With the drills switched off the exercises are still licensed by it.
+	t.Setenv(UseDrillsEnv, "0")
+	e, err = (&Client{URL: srv.URL}).RecoveryEstimate(context.Background(), "prod-orders", []string{restoreSeries}, nil, now, in)
+	if err != nil || e.Drills != nil || e.Exercises == nil || e.Exercises.Samples != 3 {
+		t.Errorf("drills off: err %v, drills %+v, exercises %+v", err, e.Drills, e.Exercises)
+	}
+
+	// A drill that a failed re-verification superseded still withdraws the license, however old: the listing is current-only.
+	redo := drill("drl_redo", 60, 1, 10*gib)
+	redo.Supersedes, redo.Status, redo.CloneSystemID = "drl_lic", audit.DrillRefused, ""
+	a.drills = append(a.drills, redo)
+	a.byDrill["drl_redo"] = nil
+	e, err = (&Client{URL: srv.URL}).RecoveryEstimate(context.Background(), "prod-orders", []string{restoreSeries}, nil, now, in)
+	if err != nil || e.Exercises == nil || e.Exercises.Samples != 0 {
+		t.Errorf("the license was withdrawn but the exercises still count: %+v (%v)", e.Exercises, err)
+	}
+}
+
+// The reads are limited, and a limit that was reached says so: the estimate must not look complete when it may not be.
+func TestClient_RecoveryEstimate_SaysWhenTheExercisesWereReadUpToALimit(t *testing.T) {
+	t.Setenv(UseExercisesEnv, "1")
+	in := DrillInputs{RestoreBytes: 10 * gib, SystemID: "7001"}
+	many := func(n int) []audit.ExerciseRecord {
+		var xs []audit.ExerciseRecord
+		for i := 0; i < n; i++ {
+			xs = append(xs, exercise("exr_"+string(rune('a'+i%26))+string(rune('a'+i/26)), "drl_lic", 30+int64(i%10), 1+i%80))
+		}
+		return xs
+	}
+	estimate := func(a *exerciseAuditd) *ExerciseEstimate {
+		t.Helper()
+		e, err := (&Client{URL: a.serve(t).URL}).RecoveryEstimate(context.Background(), "prod-orders", []string{restoreSeries}, nil, now, in)
+		if err != nil || e.Exercises == nil {
+			t.Fatalf("estimate: %v %+v", err, e)
+		}
+		return e.Exercises
+	}
+
+	// A drill's list that came back full may have more behind it.
+	full := &exerciseAuditd{drills: licenseDrill(), byDrill: map[string][]audit.ExerciseRecord{"drl_lic": many(exerciseListLimit)}}
+	if x := estimate(full); !x.Truncated || !strings.Contains(x.Basis, "read up to a limit") {
+		t.Errorf("a full list: truncated=%v basis %q", x.Truncated, x.Basis)
+	}
+	// One short of it is the whole list.
+	short := &exerciseAuditd{drills: licenseDrill(), byDrill: map[string][]audit.ExerciseRecord{"drl_lic": many(exerciseListLimit - 1)}}
+	if x := estimate(short); x.Truncated || strings.Contains(x.Basis, "read up to a limit") {
+		t.Errorf("a list that was not full: truncated=%v basis %q", x.Truncated, x.Basis)
+	}
+
+	// More drills than are asked about: the newest are, and it says the rest were not.
+	var drills []audit.DrillRecord
+	for i := 0; i < maxExerciseDrills+3; i++ {
+		d := drill("drl_"+string(rune('A'+i/26))+string(rune('a'+i%26)), 60, 1+i%60, 10*gib)
+		drills = append(drills, d)
+	}
+	crowded := &exerciseAuditd{drills: drills, byDrill: map[string][]audit.ExerciseRecord{}}
+	x := estimate(crowded)
+	if !x.Truncated || len(crowded.exQueries) != maxExerciseDrills {
+		t.Errorf("%d drills: truncated=%v, exercises read for %d of them, want %d", len(drills), x.Truncated, len(crowded.exQueries), maxExerciseDrills)
+	}
+	exactly := &exerciseAuditd{drills: drills[:maxExerciseDrills], byDrill: map[string][]audit.ExerciseRecord{}}
+	if x := estimate(exactly); x.Truncated {
+		t.Errorf("exactly %d drills, all asked about, reported as cut off", maxExerciseDrills)
+	}
+}
+
+// An exercise can carry several restore hops (a chain that restored twice): each is a sample of its own, and the exercise is named
+// once. A hop that is not a restore is not one.
+func TestAddExercises_AnExerciseWithSeveralRestoreHopsCountsEachOnceAndIsNamedOnce(t *testing.T) {
+	x := exercise("exr_two", "drl_lic", 30, 3)
+	x.Hops = []audit.ExerciseHop{
+		{SeriesID: restoreSeries, RunID: "plr_1", Outcome: audit.OutcomeResolved, DurationSeconds: 30, DurationSource: audit.DrillDurationObserved},
+		{SeriesID: "pbs_pgbackrest_restore_remediate", RunID: "plr_2", Outcome: audit.OutcomeResolved, DurationSeconds: 50, DurationSource: audit.DrillDurationObserved},
+		{SeriesID: "pbs_pgbackrest_health_triage", RunID: "plr_3", Outcome: audit.OutcomeResolved, DurationSeconds: 9, DurationSource: audit.DrillDurationObserved},
+		{SeriesID: restoreSeries, RunID: "plr_4", Outcome: "abandoned", DurationSeconds: 70, DurationSource: audit.DrillDurationObserved},
+	}
+	e := noRealRestores()
+	AddExercises(&e, licenseDrill(), []audit.ExerciseRecord{x, exercise("exr_one", "drl_lic", 40, 4)}, DrillInputs{RestoreBytes: 10 * gib}, now, nil)
+	got := e.Exercises
+	if got.Samples != 3 || got.Recorded != 4 || got.NotCounted["hop_outcome"] != 1 {
+		t.Errorf("samples %d, recorded %d, not counted %v: want 3 counted of 4 restore hops, the abandoned one left out", got.Samples, got.Recorded, got.NotCounted)
+	}
+	if strings.Join(got.ExerciseIDs, ",") != "exr_two,exr_one" {
+		t.Errorf("exercise ids = %v, want each exercise once", got.ExerciseIDs)
+	}
+	if *got.MaxSeconds != 50 {
+		t.Errorf("longest %d, want 50: the hop that is not a restore (9s) and the abandoned one (70s) must not count", *got.MaxSeconds)
 	}
 }
 

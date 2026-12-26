@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -275,6 +278,13 @@ func exercisesThatTook(minutes ...int) *availability.RecoveryEstimate {
 	e := availability.EstimateRecovery(nil, availability.RestoreSeries, now, availability.EstimateWindow, &rto)
 	drills := drillRecords(1)
 	drills[0].DrillID = "drl_lic"
+	availability.AddExercises(&e, drills, exerciseRecords(minutes...), availability.DrillInputs{RestoreBytes: 10 << 30}, now, &rto)
+	return &e
+}
+
+// exerciseRecords are drill-licensed exercises (licensed by "drl_lic"), one restore hop per given duration in minutes, a day apart.
+func exerciseRecords(minutes ...int) []audit.ExerciseRecord {
+	now := time.Now().UTC()
 	var xs []audit.ExerciseRecord
 	for i, m := range minutes {
 		fin := now.Add(-time.Duration(i+1) * 24 * time.Hour)
@@ -286,8 +296,67 @@ func exercisesThatTook(minutes ...int) *availability.RecoveryEstimate {
 				Outcome: audit.OutcomeResolved, DurationSeconds: int64(m) * 60, DurationSource: audit.DrillDurationObserved}},
 		})
 	}
-	availability.AddExercises(&e, drills, xs, availability.DrillInputs{RestoreBytes: 10 << 30}, now, &rto)
-	return &e
+	return xs
+}
+
+// The agent reads the estimate through its own client, and the switch is read from ITS environment. Only auditd is faked here:
+// the path from the switch, through the client, the drills and the exercises, to the budget verdict is the agent's real one.
+func TestBudgetCheckForRestore_TheAgentUsesExercisesThroughItsOwnClientOnlyWhenSwitchedOn(t *testing.T) {
+	withLedger(t, 10*time.Minute, nil) // 33m12s left; rto 30m
+	budgetObjectives(t, "", "acknowledge")
+	drills := drillRecords(1) // one drill: too few to plan from, but enough to license the exercises
+	drills[0].DrillID = "drl_lic"
+	exercises := exerciseRecords(40, 45, 50)
+	var reads []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads = append(reads, r.URL.Path)
+		switch r.URL.Path {
+		case "/v1/incidents":
+			_, _ = w.Write([]byte(`{"count":0,"incidents":[]}`))
+		case "/v1/drills":
+			_ = json.NewEncoder(w).Encode(drills)
+		case "/v1/exercises":
+			if r.URL.Query().Get("drill") == "drl_lic" {
+				_ = json.NewEncoder(w).Encode(exercises)
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	oldClient, oldEstimate, oldID := ledgerClient, recoveryEstimateFn, sourceSystemIDFn
+	t.Cleanup(func() { ledgerClient, recoveryEstimateFn, sourceSystemIDFn = oldClient, oldEstimate, oldID })
+	ledgerClient = &availability.Client{URL: srv.URL}
+	recoveryEstimateFn = readEstimate // the agent's own, not a test's
+	sourceSystemIDFn = func(context.Context, string) string { return "7001" }
+
+	// Off (the default): the exercises are on record and not in the plan, and not even asked for.
+	t.Setenv(availability.UseExercisesEnv, "")
+	v := budgetCheckForRestore(context.Background(), "pgbackrest_db", true, 10<<30)
+	if v.RecoveryEstimate == nil || v.RecoveryEstimate.Exercises != nil || v.DurationBasis != availability.DurationFromRTO {
+		t.Fatalf("switch off: exercises %+v, basis %q", v.RecoveryEstimate.Exercises, v.DurationBasis)
+	}
+	for _, p := range reads {
+		if p == "/v1/exercises" {
+			t.Error("the exercises were read with the switch off")
+		}
+	}
+
+	// On: the agent's budget verdict is made from them, and says what they are.
+	t.Setenv(availability.UseExercisesEnv, "1")
+	v = budgetCheckForRestore(context.Background(), "pgbackrest_db", true, 10<<30)
+	if v.RecoveryEstimate == nil || v.RecoveryEstimate.Exercises == nil || v.RecoveryEstimate.Exercises.Samples != 3 {
+		t.Fatalf("switch on: %+v", v.RecoveryEstimate)
+	}
+	if v.DurationBasis != availability.DurationFromExerciseLongest || *v.DurationSeconds != 50*60 || v.Status != availability.BudgetMayExceed {
+		t.Errorf("the verdict: %q %v s, %s", v.DurationBasis, v.DurationSeconds, v.Status)
+	}
+	if !strings.Contains(v.Detail, "test exercises") || !strings.Contains(v.Detail, "a lower bound") {
+		t.Errorf("the verdict does not say what it rests on: %q", v.Detail)
+	}
 }
 
 // A plan that rests on test exercises says so on the record, and says which: "the longest of 3 exercises" has to be traceable to

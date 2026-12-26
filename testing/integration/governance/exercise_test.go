@@ -190,6 +190,82 @@ func TestIntegration_Exercise_TheEstimateCountsDrillLicensedExercisesOnlyWhileTh
 	}
 }
 
+// seedHarnessExercises records n exercises the way the harness does, from real run chains in the real audit trail: for each, a
+// triage run and the restore run that followed it (read back with ChainHops), built with BuildExercise and recorded through the
+// gateway under the given drill. It returns the exercise ids.
+func seedHarnessExercises(t *testing.T, suffix, drillID, sys, cloneKey, cloneEP string, secs []int) []string {
+	t.Helper()
+	ctx := context.Background()
+	client := faultlib.ExerciseClient{GatewayURL: gatewayAddr, AuditURL: auditdAddr, FinishWait: 2 * time.Second, PollEvery: 100 * time.Millisecond}
+	fault := faultlib.Failure{ID: "db-pitr-dropped-table", Category: "database", Impact: faultlib.ImpactData}
+	var ids []string
+	for i, took := range secs {
+		start := time.Now().UTC().Add(-time.Duration(30-i) * time.Minute).Truncate(time.Second)
+		entry := recordRun(t, "pbs_entry_"+suffix, map[string]any{"outcome": "gate_pending",
+			"started_at": start.Format(time.RFC3339), "completed_at": start.Add(5 * time.Second).Format(time.RFC3339)})
+		recordRun(t, "pbs_pgbackrest_pitr_remediate", map[string]any{"outcome": "resolved", "prior_run_id": entry,
+			"started_at": start.Add(10 * time.Second).Format(time.RFC3339), "completed_at": start.Add(time.Duration(10+took) * time.Second).Format(time.RFC3339)})
+		hops := client.ChainHops(ctx, entry)
+		rec, ok := faultlib.BuildExercise(fault, faultlib.License{DrillID: drillID, SystemID: sys, TargetKey: cloneKey, TargetEndpoint: cloneEP},
+			true, fmt.Sprintf("ftr_%s_%d", suffix, i), audit.ExerciseCompleted, start, start.Add(time.Minute), hops)
+		if !ok {
+			t.Fatal("nothing to record for a data fault that ran under a drill")
+		}
+		saved, err := client.Record(ctx, rec)
+		if err != nil {
+			t.Fatalf("Record %d: %v", i, err)
+		}
+		ids = append(ids, saved.ExerciseID)
+	}
+	return ids
+}
+
+// The contract between the two halves: what the harness records is what the estimator counts. Nothing here is hand-written JSON,
+// so a mismatch between them (a series, an outcome, a duration) would show.
+func TestIntegration_Exercise_WhatTheHarnessRecordsIsWhatTheEstimateCounts(t *testing.T) {
+	for name, drillAgeDays := range map[string]int{"a drill verified an hour ago": 0, "a drill verified four months ago": 120} {
+		t.Run(name, func(t *testing.T) {
+			suffix := randHex(t)
+			key, sys := "prod-con-"+suffix, "6"+suffix
+			cloneKey, cloneEP := "clone-con-"+suffix, "clone-con-"+suffix+".test:5433"
+			const size = int64(10) << 30
+			finished := time.Now().UTC().Add(-time.Hour - time.Duration(drillAgeDays)*24*time.Hour)
+			drill := post(t, auditdAddr, "/v1/drills", map[string]any{
+				"source_key": key, "clone_key": cloneKey, "source_system_id": sys, "clone_system_id": sys,
+				"source_endpoint": "prod-con-" + suffix + ".test:5432", "clone_endpoint": cloneEP,
+				"method": "pgbackrest", "status": "verified", "duration_source": "observed", "duration_seconds": 90, "restore_bytes": size,
+				"started_at": finished.Add(-90 * time.Second).Format(time.RFC3339), "finished_at": finished.Format(time.RFC3339),
+				"recorded_by": "integration-test",
+			})
+			drillID, _ := drill["drill_id"].(string)
+			if drillID == "" {
+				t.Fatalf("no drill id in %v", drill)
+			}
+			ids := seedHarnessExercises(t, suffix, drillID, sys, cloneKey, cloneEP, []int{30, 37, 41})
+
+			t.Setenv(availability.UseExercisesEnv, "1")
+			e, err := (&availability.Client{URL: auditdAddr}).RecoveryEstimate(context.Background(), key, availability.RestoreSeries, nil,
+				time.Now().UTC(), availability.DrillInputs{SystemID: sys, RestoreBytes: size})
+			if err != nil {
+				t.Fatal(err)
+			}
+			x := e.Exercises
+			if x == nil || x.Status != availability.EstimateEstimated || x.Samples != 3 || *x.MaxSeconds != 41 || *x.P50Seconds != 37 {
+				t.Fatalf("the exercises the harness recorded were not counted: %+v", x)
+			}
+			if e.PlanningSource != availability.PlanningFromExercises || *e.PlanningSeconds != 41 {
+				t.Errorf("planning %v from %q, want 41s from exercises", e.PlanningSeconds, e.PlanningSource)
+			}
+			if got := len(x.ExerciseIDs); got != 3 || x.ExerciseIDs[0] == "" {
+				t.Errorf("exercise ids = %v, want the three recorded: %v", x.ExerciseIDs, ids)
+			}
+			if x.Truncated {
+				t.Error("three exercises reported as read up to a limit")
+			}
+		})
+	}
+}
+
 // The command line: --record-exercise without a gateway is an error, and a fault that was refused for want of a clone leaves no
 // exercise (nothing ran).
 func TestIntegration_Exercise_TheFlagNeedsAGatewayAndARefusalRecordsNothing(t *testing.T) {

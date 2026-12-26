@@ -326,7 +326,9 @@ func (c *Client) Drills(ctx context.Context, key string, since time.Time) ([]aud
 	}
 	q := url.Values{}
 	q.Set("source", key)
-	q.Set("since", since.UTC().Format(time.RFC3339))
+	if !since.IsZero() { // a zero time asks for them all
+		q.Set("since", since.UTC().Format(time.RFC3339))
+	}
 	q.Set("current", "true")
 	q.Set("limit", fmt.Sprint(drillListLimit))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(c.URL, "/")+"/v1/drills?"+q.Encode(), nil)
