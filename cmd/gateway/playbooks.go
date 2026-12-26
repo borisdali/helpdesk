@@ -637,8 +637,13 @@ func (g *Gateway) runAgentPlaybook(r *http.Request, pb *audit.Playbook, req Play
 	if capture.code == http.StatusOK {
 		// What the hop used, said by the agent that ran it, is recorded against this hop's run: the model it ran on, its build,
 		// and the tokens of its LLM calls. A response that says nothing records nothing, so that "unknown" is never "zero".
+		// It is recorded BEFORE the response is written, within a short bound: whoever reads the run's usage next (a replay's
+		// report, a person) must not find "nothing reported" for a run that reported, which is the race a gate_pending outcome
+		// has and is persisted first for. A slow audit service costs the bound, never the run.
 		if res.usage = usageFromBody(capture.body.Bytes()); res.usage != nil && runID != "" {
-			go g.recordRunUsage(context.WithoutCancel(r.Context()), runID, *res.usage)
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), runUsageWait)
+			g.recordRunUsage(ctx, runID, *res.usage)
+			cancel()
 		}
 		var respBody map[string]any
 		if err := json.Unmarshal(capture.body.Bytes(), &respBody); err == nil {

@@ -35,6 +35,8 @@ Agent endpoints (`/api/v1/query`, `/api/v1/db/{tool}`, etc.) return:
 
 `context_id` is present on all agent responses. Pass it back in `POST /api/v1/query` to continue the conversation in the same agent session (see [`POST /api/v1/query`](#post-apiv1query)).
 
+`tool_calls` (the tools the agent called) and `run_usage` are present when the agent reports them. `run_usage` is what the call used: `{ "model_vendor", "model_name", "agent_build", "llm_calls", "input_tokens", "output_tokens", "usage_reported" }` (see [`GET /api/v1/fleet/playbook-runs/{runID}/usage`](#get-apiv1fleetplaybook-runsrunidusage)). An agent built before v0.37 does not report it, and the field is then absent, which is not the same as zero.
+
 Error responses: `{ "error": "<reason>" }`
 
 The response header `X-Trace-ID` is set on every agent call. Pass it in the request to pin a specific trace ID for end-to-end correlation across gateway and agent audit logs.
@@ -932,6 +934,8 @@ curl -s http://localhost:8080/api/v1/fleet/playbook-runs/plr_3f7a2b1c/usage \
 | `mixed_models` | `true` when more than one model, vendor or build reported for this run. The first one's name is kept. A fair comparison refuses a mixed run. |
 
 Reports **add up** (a run can involve several calls to an agent), and are made by the gateway's service account when an agent answers, never by a person. Returns `404` when nothing was reported: an older run, or one whose agent did not say, has no usage on record, and that is not a run that used nothing. The usage of the hops of a chain is read hop by hop, from each hop's own run.
+
+The gateway records it **before it answers** the call that ran the hop, within a short bound (about five seconds), so a reader that comes straight after finds it. A slow audit service costs the bound and never the run: the answer is returned and the usage is lost, with a warning in the gateway log. A hop whose agent call **failed** records nothing: what it cost cannot be known, and nothing is claimed.
 
 #### `GET /api/v1/fleet/playbooks/{playbookID}/stats`
 

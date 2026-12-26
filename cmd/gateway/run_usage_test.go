@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,7 +57,8 @@ type usageAuditd struct {
 	usages  []audit.RunUsage
 	paths   []string
 	auth    []string
-	status  int // non-zero: the usage route answers with this
+	status  int           // non-zero: the usage route answers with this
+	delay   time.Duration // the usage route waits this long (or until the caller gives up) before answering
 	runID   string
 	pbBytes []byte
 }
@@ -68,8 +71,17 @@ func newUsageAuditd(t *testing.T, pb *audit.Playbook, runID string) (*usageAudit
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/usage"):
+			// Read the whole report first (the server only notices a caller that gave up once the body is read), then wait.
 			var u audit.RunUsage
 			json.NewDecoder(r.Body).Decode(&u) //nolint:errcheck
+			io.Copy(io.Discard, r.Body)        //nolint:errcheck
+			if a.delay > 0 {
+				select {
+				case <-time.After(a.delay):
+				case <-r.Context().Done():
+					return
+				}
+			}
 			a.mu.Lock()
 			a.usages, a.paths, a.auth = append(a.usages, u), append(a.paths, r.URL.Path), append(a.auth, r.Header.Get("Authorization"))
 			status := a.status
@@ -139,13 +151,17 @@ const usageRunBody = `{"connection_string":"postgres://localhost/test","context"
 func TestHandlePlaybookRun_AnAgentsUsageIsRecordedAgainstTheHopsRun(t *testing.T) {
 	gw, aud := usageGateway(t, "usage_agent", "FINDINGS: all checks passed.\nESCALATE_TO: none\n",
 		usageData("anthropic", "claude-haiku-4-5", "v0.37.0-abc1234", 3, 1200, 340, true))
+	// The audit service takes a moment to record it. The response must wait for that: with a goroutine it would come back first and
+	// the run would read as empty for as long as the moment lasts.
+	aud.delay = 250 * time.Millisecond
 	rec := postPlaybookRun(t, gw, "pb_usage01", usageRunBody)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("got %d: %s", rec.Code, rec.Body.String())
 	}
-	got := aud.waitFor(1, 3*time.Second)
+	// On record by the time the response is back, not soon after: whoever reads the run next must not find it empty.
+	got := aud.reports()
 	if len(got) != 1 {
-		t.Fatalf("%d usage reports reached the audit service, want 1", len(got))
+		t.Fatalf("%d usage reports had reached the audit service when the response was returned, want 1", len(got))
 	}
 	u := got[0]
 	if u.ModelVendor != "anthropic" || u.ModelName != "claude-haiku-4-5" || u.AgentBuild != "v0.37.0-abc1234" ||
@@ -178,8 +194,172 @@ func TestHandlePlaybookRun_ARefusedUsageDoesNotFailTheRun(t *testing.T) {
 	if rec := postPlaybookRun(t, gw, "pb_usage01", usageRunBody); rec.Code != http.StatusOK {
 		t.Fatalf("got %d, want 200: a usage that could not be recorded must not fail the run: %s", rec.Code, rec.Body.String())
 	}
-	if got := aud.waitFor(1, 3*time.Second); len(got) != 1 {
+	if got := aud.reports(); len(got) != 1 {
 		t.Errorf("the report was not even tried: %d", len(got))
+	}
+}
+
+// A slow audit service costs the bound, never the run: the response comes back, and the usage is lost and said so, not waited for.
+func TestHandlePlaybookRun_ASlowAuditServiceDoesNotHoldTheRunUp(t *testing.T) {
+	old := runUsageWait
+	runUsageWait = 150 * time.Millisecond
+	t.Cleanup(func() { runUsageWait = old })
+
+	gw, aud := usageGateway(t, "usage_agent", "FINDINGS: ok.\nESCALATE_TO: none\n", usageData("anthropic", "m", "b", 1, 1, 1, true))
+	aud.delay = 10 * time.Second
+	start := time.Now()
+	rec := postPlaybookRun(t, gw, "pb_usage01", usageRunBody)
+	took := time.Since(start)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got %d: %s", rec.Code, rec.Body.String())
+	}
+	if took > 3*time.Second {
+		t.Errorf("the run took %s: a usage report that never answered held it up past its bound", took)
+	}
+	if got := aud.reports(); len(got) != 0 {
+		t.Errorf("%d reports completed against a service that never answered", len(got))
+	}
+}
+
+// A hop whose agent call failed records no usage: what it cost cannot be known, so nothing is claimed.
+func TestHandlePlaybookRun_AFailedAgentCallRecordsNoUsage(t *testing.T) {
+	pb := &audit.Playbook{PlaybookID: "pb_usage01", SeriesID: "pbs_usage_triage", Name: "Usage Test Triage", PlaybookType: "triage",
+		ExecutionMode: "agent", AgentName: "broken_agent", IsActive: true}
+	aud, srv := newUsageAuditd(t, pb, "plr_usage_test01")
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "boom", http.StatusInternalServerError) }))
+	defer broken.Close()
+	client, err := a2aclient.NewFromCard(context.Background(), &a2a.AgentCard{Name: "broken_agent", URL: broken.URL, PreferredTransport: a2a.TransportProtocolJSONRPC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := makePlaybookRunGateway(srv.URL, nil)
+	gw.clients = map[string]*a2aclient.Client{"broken_agent": client}
+	rec := postPlaybookRun(t, gw, "pb_usage01", usageRunBody)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("a run whose agent failed answered 200: %s", rec.Body.String())
+	}
+	if got := aud.waitFor(1, 300*time.Millisecond); len(got) != 0 {
+		t.Errorf("usage was recorded for a call that failed: %+v", got)
+	}
+}
+
+// Each hop of a chain records against its OWN run. The store adds up, so a hop that recorded against the entry run's id would pile
+// every hop's tokens onto the first run and nothing would say so: this is what keeps a hop's cost and model its own.
+func TestHandlePlaybookRun_EachHopOfAChainRecordsItsOwnUsageAgainstItsOwnRun(t *testing.T) {
+	pbTriage := &audit.Playbook{PlaybookID: "pb_uchain_triage", SeriesID: "pbs_uchain_triage", Name: "Chain Triage",
+		ExecutionMode: "agent", AgentName: "uchain_db_agent", IsActive: true}
+	pbSysadmin := &audit.Playbook{PlaybookID: "pb_uchain_sysadmin", SeriesID: "pbs_uchain_sysadmin", Name: "Chain Sysadmin",
+		ExecutionMode: "agent", AgentName: "uchain_sysadmin_agent", IsActive: true}
+	pbData, _ := json.Marshal(pbTriage)
+
+	var mu sync.Mutex
+	runs := 0
+	type report struct {
+		path string
+		u    audit.RunUsage
+	}
+	var reports []report
+	auditSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/usage"):
+			var u audit.RunUsage
+			json.NewDecoder(r.Body).Decode(&u) //nolint:errcheck
+			mu.Lock()
+			reports = append(reports, report{r.URL.Path, u})
+			mu.Unlock()
+			json.NewEncoder(w).Encode(u) //nolint:errcheck
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/fleet/playbooks":
+			if r.URL.Query().Get("series_id") == "pbs_uchain_sysadmin" {
+				json.NewEncoder(w).Encode(map[string]any{"playbooks": []*audit.Playbook{pbSysadmin}}) //nolint:errcheck
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"playbooks": []*audit.Playbook{}}) //nolint:errcheck
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/v1/fleet/playbooks/"):
+			w.Write(pbData) //nolint:errcheck
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/runs"):
+			mu.Lock()
+			runs++
+			id := fmt.Sprintf("plr_uchain_%02d", runs) // a different run for each hop, as auditd makes
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(map[string]string{"run_id": id}) //nolint:errcheck
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/v1/incidents"):
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(audit.Incident{IncidentID: "inc_uchain"}) //nolint:errcheck
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/v1/incidents/by-run/"):
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPatch:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.Write([]byte("[]")) //nolint:errcheck
+		}
+	}))
+	t.Cleanup(auditSrv.Close)
+
+	gw := makePlaybookRunGateway(auditSrv.URL, nil)
+	_, dbCard := mockA2AServerWithUsage(t, "uchain_db_agent", "FINDINGS: a container problem\nESCALATE_TO: pbs_uchain_sysadmin\n",
+		usageData("anthropic", "claude-haiku-4-5", "v0.37.0-db", 3, 1200, 300, true))
+	_, sysCard := mockA2AServerWithUsage(t, "uchain_sysadmin_agent", "FINDINGS: container is stopped\nESCALATE_TO: none\n",
+		usageData("anthropic", "claude-sonnet-5-5", "v0.37.0-sys", 5, 800, 100, true))
+	for name, card := range map[string]*a2a.AgentCard{"uchain_db_agent": dbCard, "uchain_sysadmin_agent": sysCard} {
+		client, err := a2aclient.NewFromCard(context.Background(), card)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gw.clients[name] = client
+	}
+
+	rec := postPlaybookRun(t, gw, pbTriage.PlaybookID,
+		`{"connection_string":"postgres://localhost/test","context":"container stopped","approval_mode":"force"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reports) != 2 {
+		t.Fatalf("%d usage reports for a two-hop chain, want 2 (one per hop): %+v", len(reports), reports)
+	}
+	byPath := map[string]audit.RunUsage{}
+	for _, r := range reports {
+		byPath[r.path] = r.u
+	}
+	first, second := byPath["/v1/fleet/playbook-runs/plr_uchain_01/usage"], byPath["/v1/fleet/playbook-runs/plr_uchain_02/usage"]
+	if len(byPath) != 2 {
+		t.Fatalf("the two hops did not record against two runs: %v", reports)
+	}
+	if first.ModelName != "claude-haiku-4-5" || first.InputTokens != 1200 || first.LLMCalls != 3 {
+		t.Errorf("the entry hop's run has %+v, want its own usage (haiku, 1200 in, 3 calls)", first)
+	}
+	if second.ModelName != "claude-sonnet-5-5" || second.InputTokens != 800 || second.LLMCalls != 5 {
+		t.Errorf("the chained hop's run has %+v, want its own usage (sonnet, 800 in, 5 calls)", second)
+	}
+}
+
+// The field is part of what POST /api/v1/query returns, since it is the gateway's own JSON for any agent call.
+func TestHandleQuery_ReturnsTheRunUsageAnAgentReported(t *testing.T) {
+	_, card := mockA2AServerWithUsage(t, agentNameDB, "There are 12 connections.", usageData("anthropic", "claude-haiku-4-5", "v0.37.0-q", 2, 700, 90, true))
+	client, err := a2aclient.NewFromCard(context.Background(), card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := makeRouterGateway(nil, nil)
+	gw.clients[agentNameDB] = client
+	rec := postQuery(t, gw, `{"agent":"db","message":"how many connections?"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Text     string          `json:"text"`
+		RunUsage *audit.RunUsage `json:"run_usage"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.RunUsage == nil || body.RunUsage.ModelName != "claude-haiku-4-5" || body.RunUsage.AgentBuild != "v0.37.0-q" ||
+		body.RunUsage.InputTokens != 700 || body.RunUsage.OutputTokens != 90 || !strings.Contains(body.Text, "12 connections") {
+		t.Errorf("response: %s", rec.Body.String())
 	}
 }
 

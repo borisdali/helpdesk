@@ -18,6 +18,10 @@ import (
 	"helpdesk/internal/audit"
 )
 
+// runUsageWait is how long a hop waits for its usage to be recorded before the response is written. A variable so a test can
+// shorten it.
+var runUsageWait = 5 * time.Second
+
 // runUsageMetaValue is the helpdesk_type of the part an agent puts its usage in (agentutil/serve.HelpdeskRunUsageMetaValue). It is
 // spelled out here because the gateway does not import the server machinery.
 const runUsageMetaValue = "run_usage"
