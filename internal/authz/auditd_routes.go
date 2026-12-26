@@ -89,6 +89,11 @@ var DefaultAuditdPermissions = map[string]Permission{
 	"PATCH /v1/fleet/playbook-runs/{runID}":      {AdminBypass: true},
 	"GET /v1/fleet/playbook-runs/{runID}":        {AdminBypass: true},
 
+	// What a run used and what ran it (v0.37): the model, the agent's build and the tokens. Reported by the gateway's service
+	// account for the hop an agent ran, never by a person; reads are open to any authenticated user.
+	"POST /v1/fleet/playbook-runs/{runID}/usage": {ServiceOnly: true, AdminBypass: true},
+	"GET /v1/fleet/playbook-runs/{runID}/usage":  {AdminBypass: true},
+
 	// Incidents (v0.29 incident-entity design — see docs/INCIDENTS.md). Created
 	// by the gateway's service account on a genuine entry-point playbook run;
 	// reads/updates open to any authenticated user, same convention as

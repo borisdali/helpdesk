@@ -16,6 +16,7 @@ type playbookRunServer struct {
 	playbookStore   *audit.PlaybookStore
 	feedbackStore   *audit.RunFeedbackStore
 	evaluationStore *audit.RunEvaluationStore
+	usageStore      *audit.RunUsageStore
 }
 
 // handleRecord handles POST /v1/fleet/playbooks/{playbookID}/runs.

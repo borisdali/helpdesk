@@ -29,6 +29,7 @@ import (
 	"helpdesk/agentutil"
 	"helpdesk/internal/audit"
 	"helpdesk/internal/authz"
+	"helpdesk/internal/buildinfo"
 	"helpdesk/internal/identity"
 )
 
@@ -122,11 +123,53 @@ const HelpdeskToolCallSummaryMetaKey = "helpdesk_type"
 // HelpdeskToolCallSummaryMetaValue is the value of HelpdeskToolCallSummaryMetaKey.
 const HelpdeskToolCallSummaryMetaValue = "tool_call_summary"
 
+// HelpdeskRunUsageMetaValue marks the other part emitted at the end of every A2A response: what the request used (the model, the
+// build of this agent, and the tokens of its LLM calls). The gateway records it on the run (audit.RunUsage); without it a run
+// cannot say which model ran it or what it cost.
+const HelpdeskRunUsageMetaValue = "run_usage"
+
 type toolCallStoreKey struct{}
 
 type toolCallStore struct {
 	mu    sync.Mutex
 	names []string
+	// What the request's LLM calls used. llmCalls counts the model's own, complete responses; the tokens are summed from the ones
+	// that reported them, and usageReported says that at least one did, so that no counts at all reads as unknown, not as zero.
+	llmCalls                  int64
+	inputTokens, outputTokens int64
+	usageReported             bool
+}
+
+func (s *toolCallStore) addLLMCall() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.llmCalls++
+}
+
+func (s *toolCallStore) addUsage(in, out int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inputTokens += in
+	s.outputTokens += out
+	s.usageReported = true
+}
+
+// usagePart is the structured part carrying what the request used. cfg says which model this agent runs on.
+func (s *toolCallStore) usagePart(cfg agentutil.Config) a2a.DataPart {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return a2a.DataPart{
+		Data: map[string]any{
+			"model_vendor":   cfg.ModelVendor,
+			"model_name":     cfg.ModelName,
+			"agent_build":    buildinfo.Version,
+			"llm_calls":      s.llmCalls,
+			"input_tokens":   s.inputTokens,
+			"output_tokens":  s.outputTokens,
+			"usage_reported": s.usageReported,
+		},
+		Metadata: map[string]any{HelpdeskToolCallSummaryMetaKey: HelpdeskRunUsageMetaValue},
+	}
 }
 
 func (s *toolCallStore) add(name string) {
@@ -151,7 +194,9 @@ func toolCallStoreFromContext(ctx context.Context) *toolCallStore {
 	return s
 }
 
-func newToolCallCallbacks() (adka2a.BeforeExecuteCallback, adka2a.AfterEventCallback) {
+// newToolCallCallbacks tracks, for one request, the tools the agent called and what its LLM calls used, and injects both into the
+// A2A response as structured parts. cfg is the agent's configuration, for the model it reports.
+func newToolCallCallbacks(cfg agentutil.Config) (adka2a.BeforeExecuteCallback, adka2a.AfterEventCallback) {
 	before := func(ctx context.Context, _ *a2asrv.RequestContext) (context.Context, error) {
 		return context.WithValue(ctx, toolCallStoreKey{}, &toolCallStore{}), nil
 	}
@@ -164,6 +209,24 @@ func newToolCallCallbacks() (adka2a.BeforeExecuteCallback, adka2a.AfterEventCall
 						store.add(part.FunctionCall.Name)
 					}
 				}
+			}
+		}
+
+		// What the LLM calls used. A partial event is a chunk of a response still being streamed, so only complete responses are
+		// counted: one model response is one call, and its usage is the call's.
+		if store := toolCallStoreFromContext(ctx); store != nil && !adkEvent.Partial {
+			if adkEvent.Content != nil && adkEvent.Content.Role == "model" {
+				store.addLLMCall()
+			}
+			if u := adkEvent.UsageMetadata; u != nil {
+				store.addUsage(int64(u.PromptTokenCount), int64(u.CandidatesTokenCount))
+			}
+		}
+
+		// The usage goes before the tool-call summary, which stays the last part.
+		if adkEvent.IsFinalResponse() && processed != nil && processed.Artifact != nil {
+			if store := toolCallStoreFromContext(ctx); store != nil {
+				processed.Artifact.Parts = append(processed.Artifact.Parts, store.usagePart(cfg))
 			}
 		}
 
@@ -302,7 +365,7 @@ func Serve(ctx context.Context, a agent.Agent, cfg agentutil.Config, opts ...age
 	}
 	registerSchemasHandler(mux, toolSchemas)
 
-	toolCallBefore, toolCallAfter := newToolCallCallbacks()
+	toolCallBefore, toolCallAfter := newToolCallCallbacks(cfg)
 	executor := adka2a.NewExecutor(adka2a.ExecutorConfig{
 		RunnerConfig: runner.Config{
 			AppName:        a.Name(),
@@ -364,7 +427,7 @@ func ServeWithTracing(ctx context.Context, a agent.Agent, cfg agentutil.Config, 
 	}
 	registerSchemasHandler(mux, toolSchemas)
 
-	toolCallBefore, toolCallAfter := newToolCallCallbacks()
+	toolCallBefore, toolCallAfter := newToolCallCallbacks(cfg)
 	executor := adka2a.NewExecutor(adka2a.ExecutorConfig{
 		RunnerConfig: runner.Config{
 			AppName:        a.Name(),
@@ -429,7 +492,7 @@ func ServeWithTracingAndDirectTools(ctx context.Context, a agent.Agent, cfg agen
 	}
 	registerSchemasHandler(mux, toolSchemas)
 
-	toolCallBefore, toolCallAfter := newToolCallCallbacks()
+	toolCallBefore, toolCallAfter := newToolCallCallbacks(cfg)
 	executor := adka2a.NewExecutor(adka2a.ExecutorConfig{
 		RunnerConfig: runner.Config{
 			AppName:        a.Name(),

@@ -93,7 +93,7 @@ func TestToolCallStoreFromContext_Absent(t *testing.T) {
 }
 
 func TestNewToolCallCallbacks_BeforeInjectsStore(t *testing.T) {
-	before, _ := newToolCallCallbacks()
+	before, _ := newToolCallCallbacks(agentutil.Config{})
 	ctx, err := before(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("before callback error: %v", err)
@@ -127,7 +127,7 @@ func makeFinalResponseEvent(text string) *session.Event {
 }
 
 func TestNewToolCallCallbacks_AfterCollectsNames(t *testing.T) {
-	before, after := newToolCallCallbacks()
+	before, after := newToolCallCallbacks(agentutil.Config{})
 	ctx, _ := before(context.Background(), nil)
 	execCtx := mockExecutorContext{ctx}
 
@@ -146,7 +146,7 @@ func TestNewToolCallCallbacks_AfterCollectsNames(t *testing.T) {
 }
 
 func TestNewToolCallCallbacks_AfterInjectsSummaryOnFinalResponse(t *testing.T) {
-	before, after := newToolCallCallbacks()
+	before, after := newToolCallCallbacks(agentutil.Config{})
 	ctx, _ := before(context.Background(), nil)
 	execCtx := mockExecutorContext{ctx}
 
@@ -179,7 +179,7 @@ func TestNewToolCallCallbacks_AfterInjectsSummaryOnFinalResponse(t *testing.T) {
 }
 
 func TestNewToolCallCallbacks_AfterNoSummaryWhenNoToolCalls(t *testing.T) {
-	before, after := newToolCallCallbacks()
+	before, after := newToolCallCallbacks(agentutil.Config{})
 	ctx, _ := before(context.Background(), nil)
 	execCtx := mockExecutorContext{ctx}
 
@@ -198,8 +198,167 @@ func TestNewToolCallCallbacks_AfterNoSummaryWhenNoToolCalls(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Run usage: the model, the build and the tokens the request used
+// ---------------------------------------------------------------------------
+
+// modelEvent is one response of the model, complete or a streamed chunk, with the usage the provider reported (none when in and
+// out are negative).
+func modelEvent(partial bool, in, out int32, parts ...*genai.Part) *session.Event {
+	evt := &session.Event{}
+	evt.Content = &genai.Content{Role: "model", Parts: parts}
+	evt.Partial = partial
+	if in >= 0 {
+		evt.UsageMetadata = &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: in, CandidatesTokenCount: out, TotalTokenCount: in + out}
+	}
+	return evt
+}
+
+// usageOf finds the run_usage part of an artifact and returns its data.
+func usageOf(t *testing.T, a *a2a.Artifact) map[string]any {
+	t.Helper()
+	for _, p := range a.Parts {
+		if dp, ok := p.(a2a.DataPart); ok && dp.Metadata[HelpdeskToolCallSummaryMetaKey] == HelpdeskRunUsageMetaValue {
+			return dp.Data
+		}
+	}
+	return nil
+}
+
+func TestNewToolCallCallbacks_TheFinalResponseCarriesTheModelTheBuildAndTheTokens(t *testing.T) {
+	cfg := agentutil.Config{ModelVendor: "anthropic", ModelName: "claude-haiku-4-5"}
+	before, after := newToolCallCallbacks(cfg)
+	ctx, _ := before(context.Background(), nil)
+	execCtx := mockExecutorContext{ctx}
+
+	// Two model calls that each asked for a tool, then the answer: three responses, and the tokens of all three.
+	_ = after(execCtx, modelEvent(false, 1000, 50, &genai.Part{FunctionCall: &genai.FunctionCall{Name: "get_database_stats"}}), nil)
+	_ = after(execCtx, modelEvent(false, 1400, 70, &genai.Part{FunctionCall: &genai.FunctionCall{Name: "get_table_stats"}}), nil)
+	artifact := &a2a.Artifact{ID: "art"}
+	if err := after(execCtx, modelEvent(false, 1900, 310, &genai.Part{Text: "the answer"}), &a2a.TaskArtifactUpdateEvent{Artifact: artifact}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := usageOf(t, artifact)
+	if got == nil {
+		t.Fatalf("no run_usage part in %v", artifact.Parts)
+	}
+	want := map[string]any{
+		"model_vendor": "anthropic", "model_name": "claude-haiku-4-5", "agent_build": "dev",
+		"llm_calls": int64(3), "input_tokens": int64(4300), "output_tokens": int64(430), "usage_reported": true,
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v (%T), want %v", k, got[k], got[k], v)
+		}
+	}
+	// The tool-call summary is still the last part: whatever reads the artifact for it keeps finding it there.
+	last, ok := artifact.Parts[len(artifact.Parts)-1].(a2a.DataPart)
+	if !ok || last.Metadata[HelpdeskToolCallSummaryMetaKey] != HelpdeskToolCallSummaryMetaValue {
+		t.Errorf("the last part is %v, want the tool-call summary", artifact.Parts[len(artifact.Parts)-1])
+	}
+}
+
+// A chunk of a response still being streamed is not a response: counting it would count a call, and its tokens, once per chunk.
+func TestNewToolCallCallbacks_StreamedChunksAreNotCountedAsCalls(t *testing.T) {
+	before, after := newToolCallCallbacks(agentutil.Config{ModelName: "m"})
+	ctx, _ := before(context.Background(), nil)
+	execCtx := mockExecutorContext{ctx}
+
+	for i := 0; i < 5; i++ {
+		_ = after(execCtx, modelEvent(true, 900, 20, &genai.Part{Text: "par"}), nil) // chunks, each repeating the running usage
+	}
+	artifact := &a2a.Artifact{ID: "art"}
+	_ = after(execCtx, modelEvent(false, 900, 25, &genai.Part{Text: "partial answer"}), &a2a.TaskArtifactUpdateEvent{Artifact: artifact})
+
+	got := usageOf(t, artifact)
+	if got["llm_calls"] != int64(1) || got["input_tokens"] != int64(900) || got["output_tokens"] != int64(25) {
+		t.Errorf("one streamed response of 900 in, 25 out: %v", got)
+	}
+}
+
+// A provider that reports no usage must not read as a free run: the tokens are unknown, and the call is still counted.
+func TestNewToolCallCallbacks_NoUsageReportedIsUnknownNotZero(t *testing.T) {
+	before, after := newToolCallCallbacks(agentutil.Config{ModelVendor: "x", ModelName: "m"})
+	ctx, _ := before(context.Background(), nil)
+	execCtx := mockExecutorContext{ctx}
+
+	artifact := &a2a.Artifact{ID: "art"}
+	_ = after(execCtx, modelEvent(false, -1, 0, &genai.Part{Text: "answer"}), &a2a.TaskArtifactUpdateEvent{Artifact: artifact})
+
+	got := usageOf(t, artifact)
+	if got == nil || got["usage_reported"] != false || got["llm_calls"] != int64(1) || got["input_tokens"] != int64(0) {
+		t.Errorf("usage with no token counts: %v", got)
+	}
+	if got["model_name"] != "m" || got["model_vendor"] != "x" {
+		t.Errorf("the model is reported even when the tokens are not: %v", got)
+	}
+}
+
+// The usage is on the response whether or not a tool was called, and not before the response is final.
+func TestNewToolCallCallbacks_UsageIsOnEveryFinalResponseAndOnlyThat(t *testing.T) {
+	before, after := newToolCallCallbacks(agentutil.Config{ModelName: "m"})
+	ctx, _ := before(context.Background(), nil)
+	execCtx := mockExecutorContext{ctx}
+
+	mid := &a2a.Artifact{ID: "mid"}
+	_ = after(execCtx, modelEvent(false, 10, 5, &genai.Part{FunctionCall: &genai.FunctionCall{Name: "t"}}), &a2a.TaskArtifactUpdateEvent{Artifact: mid})
+	if usageOf(t, mid) != nil {
+		t.Error("the usage was attached to an event that is not the final response")
+	}
+	final := &a2a.Artifact{ID: "final"}
+	_ = after(execCtx, modelEvent(false, 20, 6, &genai.Part{Text: "done"}), &a2a.TaskArtifactUpdateEvent{Artifact: final})
+	if got := usageOf(t, final); got == nil || got["input_tokens"] != int64(30) {
+		t.Errorf("a response with no tool-call summary has no usage, or the wrong one: %v", got)
+	}
+	// Two requests do not share counts: each has its own store.
+	ctx2, _ := before(context.Background(), nil)
+	a2 := &a2a.Artifact{ID: "second"}
+	_ = after(mockExecutorContext{ctx2}, modelEvent(false, 7, 1, &genai.Part{Text: "other"}), &a2a.TaskArtifactUpdateEvent{Artifact: a2})
+	if got := usageOf(t, a2); got["input_tokens"] != int64(7) || got["llm_calls"] != int64(1) {
+		t.Errorf("a second request started from the first one's counts: %v", got)
+	}
+}
+
+// The contract between the agent and what records it: the part goes through the A2A JSON encoding, and what comes out reads back
+// as the audit record. A key renamed on one side would otherwise record zeros and say nothing.
+func TestRunUsagePart_SurvivesTheWireAndReadsAsTheAuditRecord(t *testing.T) {
+	cfg := agentutil.Config{ModelVendor: "anthropic", ModelName: "claude-haiku-4-5"}
+	before, after := newToolCallCallbacks(cfg)
+	ctx, _ := before(context.Background(), nil)
+	execCtx := mockExecutorContext{ctx}
+	_ = after(execCtx, modelEvent(false, 1000, 50, &genai.Part{FunctionCall: &genai.FunctionCall{Name: "t"}}), nil)
+	artifact := &a2a.Artifact{ID: "art"}
+	_ = after(execCtx, modelEvent(false, 1900, 310, &genai.Part{Text: "answer"}), &a2a.TaskArtifactUpdateEvent{Artifact: artifact})
+
+	wire, err := json.Marshal(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var received a2a.Artifact
+	if err := json.Unmarshal(wire, &received); err != nil {
+		t.Fatalf("the artifact did not survive its own encoding: %v\n%s", err, wire)
+	}
+	data := usageOf(t, &received)
+	if data == nil {
+		t.Fatalf("no run_usage part after the round trip: %s", wire)
+	}
+	raw, _ := json.Marshal(data)
+	var u audit.RunUsage
+	if err := json.Unmarshal(raw, &u); err != nil {
+		t.Fatal(err)
+	}
+	if u.ModelVendor != "anthropic" || u.ModelName != "claude-haiku-4-5" || u.AgentBuild != "dev" ||
+		u.LLMCalls != 2 || u.InputTokens != 2900 || u.OutputTokens != 360 || !u.UsageReported {
+		t.Errorf("read as the audit record: %+v (from %s)", u, raw)
+	}
+	if err := u.Validate(); err != nil {
+		t.Errorf("what an agent sends does not pass the audit record's own validation: %v", err)
+	}
+}
+
 func TestNewToolCallCallbacks_AfterNoSummaryWhenProcessedNil(t *testing.T) {
-	before, after := newToolCallCallbacks()
+	before, after := newToolCallCallbacks(agentutil.Config{})
 	ctx, _ := before(context.Background(), nil)
 	execCtx := mockExecutorContext{ctx}
 

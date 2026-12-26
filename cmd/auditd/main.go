@@ -170,6 +170,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Create run usage store: the model, the agent build and the tokens of each run (shares the same database connection)
+	runUsageStore, err := audit.NewRunUsageStore(store.DB(), store.IsPostgres())
+	if err != nil {
+		slog.Error("failed to create run usage store", "err", err)
+		os.Exit(1)
+	}
+
 	// Create fault stability store (shares the same database connection)
 	faultStabilityStore, err := audit.NewFaultStabilityStore(store.DB(), store.IsPostgres())
 	if err != nil {
@@ -287,7 +294,7 @@ func main() {
 	uploadSrv := &uploadServer{store: uploadStore}
 	toolResultSrv := &toolResultServer{store: toolResultStore}
 	exerciseSrv := &exerciseServer{store: exerciseStore, drills: restoreDrillStore, runs: playbookRunStore, auditStore: store}
-	playbookRunSrv := &playbookRunServer{store: playbookRunStore, playbookStore: playbookStore, feedbackStore: runFeedbackStore, evaluationStore: runEvaluationStore}
+	playbookRunSrv := &playbookRunServer{store: playbookRunStore, playbookStore: playbookStore, feedbackStore: runFeedbackStore, evaluationStore: runEvaluationStore, usageStore: runUsageStore}
 	incidentSrv := &incidentServer{store: incidentStore, runs: playbookRunStore}
 	playbookRunStepSrv := &playbookRunStepServer{store: playbookRunStepStore}
 	rollbackSrv := &rollbackServer{store: rollbackStore, auditStore: store, fleetStore: fleetStore, approvalStore: approvalStore}
@@ -386,6 +393,8 @@ func main() {
 	mux.HandleFunc("GET /v1/fleet/playbook-runs/{runID}/feedback", auth("GET /v1/fleet/playbook-runs/{runID}/feedback", playbookRunSrv.handleGetFeedback))
 	mux.HandleFunc("POST /v1/fleet/playbook-runs/{runID}/evaluation", auth("POST /v1/fleet/playbook-runs/{runID}/evaluation", playbookRunSrv.handleSubmitEvaluation))
 	mux.HandleFunc("GET /v1/fleet/playbook-runs/{runID}/evaluation", auth("GET /v1/fleet/playbook-runs/{runID}/evaluation", playbookRunSrv.handleGetEvaluation))
+	mux.HandleFunc("POST /v1/fleet/playbook-runs/{runID}/usage", auth("POST /v1/fleet/playbook-runs/{runID}/usage", playbookRunSrv.handleAddRunUsage))
+	mux.HandleFunc("GET /v1/fleet/playbook-runs/{runID}/usage", auth("GET /v1/fleet/playbook-runs/{runID}/usage", playbookRunSrv.handleGetRunUsage))
 	mux.HandleFunc("GET /v1/fleet/series/{seriesID}/version-stats", auth("GET /v1/fleet/series/{seriesID}/version-stats", playbookRunSrv.handleVersionStats))
 	mux.HandleFunc("GET /v1/fleet/calibration", auth("GET /v1/fleet/calibration", playbookRunSrv.handleCalibration))
 	mux.HandleFunc("GET /v1/fleet/fault-run-history", auth("GET /v1/fleet/fault-run-history", playbookRunSrv.handleFaultRunHistory))

@@ -124,6 +124,7 @@ var DefaultGatewayPermissions = map[string]Permission{
 	"POST /api/v1/fleet/playbook-runs/{runID}/request-feedback":   {AdminBypass: true},
 	"GET /api/v1/fleet/playbook-runs/{runID}/evaluation":          {AdminBypass: true},
 	"POST /api/v1/fleet/playbook-runs/{runID}/evaluation":         {AdminBypass: true},
+	"GET /api/v1/fleet/playbook-runs/{runID}/usage":               {AdminBypass: true},
 	"POST /api/v1/fleet/playbook-runs/{runID}/proceed":            {AdminBypass: true},
 	"POST /api/v1/fleet/playbook-runs/{runID}/proceed-escalation": {AdminBypass: true},
 	"GET /api/v1/fleet/series/{seriesID}/version-stats":           {AdminBypass: true},

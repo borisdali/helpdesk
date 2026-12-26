@@ -549,7 +549,8 @@ type agentRunResult struct {
 	runID            string
 	playbookSeriesID string
 	agentName        string
-	toolCalls        []string // tool names called during this hop (from the a2aResponse's tool_calls field)
+	toolCalls        []string        // tool names called during this hop (from the a2aResponse's tool_calls field)
+	usage            *audit.RunUsage // what the agent says this hop used: its model, build and tokens (nil when it did not say)
 }
 
 // chainEntry is one element of the per-run chain returned in API responses.
@@ -634,6 +635,11 @@ func (g *Gateway) runAgentPlaybook(r *http.Request, pb *audit.Playbook, req Play
 	}
 
 	if capture.code == http.StatusOK {
+		// What the hop used, said by the agent that ran it, is recorded against this hop's run: the model it ran on, its build,
+		// and the tokens of its LLM calls. A response that says nothing records nothing, so that "unknown" is never "zero".
+		if res.usage = usageFromBody(capture.body.Bytes()); res.usage != nil && runID != "" {
+			go g.recordRunUsage(context.WithoutCancel(r.Context()), runID, *res.usage)
+		}
 		var respBody map[string]any
 		if err := json.Unmarshal(capture.body.Bytes(), &respBody); err == nil {
 			if tc, ok := respBody["tool_calls"].([]any); ok {

@@ -446,6 +446,10 @@ func (g *Gateway) RegisterRoutes(mux *http.ServeMux) {
 		id := r.PathValue("runID")
 		g.proxyToAuditd(w, r, "/v1/fleet/playbook-runs/"+id+"/evaluation")
 	}))
+	mux.HandleFunc("GET /api/v1/fleet/playbook-runs/{runID}/usage", auth("GET /api/v1/fleet/playbook-runs/{runID}/usage", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("runID")
+		g.proxyToAuditd(w, r, "/v1/fleet/playbook-runs/"+id+"/usage")
+	}))
 	mux.HandleFunc("GET /api/v1/fleet/playbook-runs/{runID}/evaluation", auth("GET /api/v1/fleet/playbook-runs/{runID}/evaluation", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("runID")
 		g.proxyToAuditd(w, r, "/v1/fleet/playbook-runs/"+id+"/evaluation")
@@ -2092,6 +2096,9 @@ type a2aResponse struct {
 	Artifacts []any    `json:"artifacts,omitempty"`
 	ContextID string   `json:"context_id,omitempty"` // agent session context — echo back to continue the conversation
 	ToolCalls []string `json:"tool_calls,omitempty"` // tool names called by the agent (from tool_call_summary DataPart)
+	// RunUsage is what the agent says the request used: its model, its build and the tokens of its LLM calls (from the run_usage
+	// DataPart). Nil when the agent did not say, as an older agent does not.
+	RunUsage *audit.RunUsage `json:"run_usage,omitempty"`
 }
 
 // extractResponse pulls text and artifacts from a SendMessageResult.
@@ -2128,6 +2135,15 @@ func extractResponse(result a2a.SendMessageResult) a2aResponse {
 			})
 			for _, part := range a.Parts {
 				if dp, ok := part.(a2a.DataPart); ok {
+					if meta, _ := dp.Metadata["helpdesk_type"].(string); meta == runUsageMetaValue {
+						if u := usageFromData(dp.Data); u != nil {
+							if resp.RunUsage == nil {
+								resp.RunUsage = u
+							} else {
+								addRunUsage(resp.RunUsage, *u)
+							}
+						}
+					}
 					if meta, _ := dp.Metadata["helpdesk_type"].(string); meta == "tool_call_summary" {
 						if names, ok := dp.Data["tool_calls"].([]any); ok {
 							for _, n := range names {

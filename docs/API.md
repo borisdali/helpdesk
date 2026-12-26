@@ -913,6 +913,26 @@ curl -s http://localhost:8080/api/v1/fleet/playbook-runs/plr_3f7a2b1c \
 
 Returns `404` if the run ID is not found.
 
+#### `GET /api/v1/fleet/playbook-runs/{runID}/usage`
+
+What a run used and what ran it: the **model** the agent that ran the hop is configured with, the **build** of that agent, and the **tokens** of its LLM calls. A comparison of two playbook versions that cannot name the model both ran under is not a comparison, so each hop records them.
+
+```bash
+curl -s http://localhost:8080/api/v1/fleet/playbook-runs/plr_3f7a2b1c/usage \
+  | jq '{model_vendor, model_name, agent_build, llm_calls, input_tokens, output_tokens, usage_reported, mixed_models}'
+```
+
+| Field | Meaning |
+|---|---|
+| `model_vendor`, `model_name` | What the agent was configured with (`HELPDESK_MODEL_VENDOR`, `HELPDESK_MODEL_NAME`): the agent that ran the hop, not the gateway's own configuration, and the two can differ. |
+| `agent_build` | The agent binary's build: the version and the git SHA (`dev` for a build from source with no version set). |
+| `llm_calls` | How many complete model responses the hop used. Streamed chunks are not counted. |
+| `input_tokens`, `output_tokens` | What those calls were billed for, summed from the responses that reported it. |
+| `usage_reported` | `true` once any response carried token counts. When it is `false` the counts are **unknown, not zero**: a provider that reports no usage must not read as a free run. |
+| `mixed_models` | `true` when more than one model, vendor or build reported for this run. The first one's name is kept. A fair comparison refuses a mixed run. |
+
+Reports **add up** (a run can involve several calls to an agent), and are made by the gateway's service account when an agent answers, never by a person. Returns `404` when nothing was reported: an older run, or one whose agent did not say, has no usage on record, and that is not a run that used nothing. The usage of the hops of a chain is read hop by hop, from each hop's own run.
+
 #### `GET /api/v1/fleet/playbooks/{playbookID}/stats`
 
 Aggregated outcome statistics for the **series** the playbook belongs to (all versions combined). Returns `404` if the playbook is not found.

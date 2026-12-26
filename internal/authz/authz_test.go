@@ -260,6 +260,30 @@ func TestAuthorize_Exercises_RecordIsServiceOnlyAndReadsAreOpen(t *testing.T) {
 	}
 }
 
+// What a run used and what ran it is reported by the gateway's service account for the hop an agent ran, never by a person at
+// auditd: nobody can put a model or a token count on a run by hand. Reads are open to any authenticated user.
+func TestAuthorize_RunUsage_ReportIsServiceOnlyAndReadsAreOpen(t *testing.T) {
+	a := NewAuthorizer(DefaultAuditdPermissions, true)
+	for _, p := range []identity.ResolvedPrincipal{authedPrincipal("dba"), authedPrincipal("sre"), authedPrincipal()} {
+		if err := a.Authorize("POST /v1/fleet/playbook-runs/{runID}/usage", p); !errors.Is(err, ErrForbidden) {
+			t.Errorf("Authorize(POST usage, human %v) = %v, want ErrForbidden", p.Roles, err)
+		}
+		if err := a.Authorize("GET /v1/fleet/playbook-runs/{runID}/usage", p); err != nil {
+			t.Errorf("Authorize(GET usage, human %v) = %v, want nil", p.Roles, err)
+		}
+	}
+	if err := a.Authorize("POST /v1/fleet/playbook-runs/{runID}/usage", servicePrincipal("gateway")); err != nil {
+		t.Errorf("Authorize(POST usage, service) = %v, want nil", err)
+	}
+	g := NewAuthorizer(DefaultGatewayPermissions, true)
+	if err := g.Authorize("GET /api/v1/fleet/playbook-runs/{runID}/usage", authedPrincipal()); err != nil {
+		t.Errorf("gateway GET usage, authenticated = %v", err)
+	}
+	if err := g.Authorize("GET /api/v1/fleet/playbook-runs/{runID}/usage", anonPrincipal()); err == nil {
+		t.Error("gateway GET usage, anonymous = nil, want a refusal")
+	}
+}
+
 func TestAuthorize_Incidents_ReadsAndUpdatesOpenToAnyAuthenticatedUser(t *testing.T) {
 	a := NewAuthorizer(DefaultAuditdPermissions, true)
 
@@ -572,6 +596,7 @@ var gatewayRoutes = []string{
 	"POST /api/v1/fleet/playbook-runs/{runID}/request-feedback",
 	"GET /api/v1/fleet/playbook-runs/{runID}/evaluation",
 	"POST /api/v1/fleet/playbook-runs/{runID}/evaluation",
+	"GET /api/v1/fleet/playbook-runs/{runID}/usage",
 	"GET /api/v1/fleet/series/{seriesID}/version-stats",
 	"GET /api/v1/fleet/calibration",
 	"GET /api/v1/fleet/fault-run-history",
@@ -652,6 +677,8 @@ var auditdRoutes = []string{
 	"GET /v1/fleet/playbooks/{playbookID}/runs",
 	"GET /v1/fleet/playbooks/{playbookID}/stats",
 	"PATCH /v1/fleet/playbook-runs/{runID}",
+	"POST /v1/fleet/playbook-runs/{runID}/usage",
+	"GET /v1/fleet/playbook-runs/{runID}/usage",
 	"GET /v1/fleet/playbook-runs/{runID}",
 	"GET /v1/fleet/fault-stability/{faultID}/cost",
 	"POST /v1/incidents",
