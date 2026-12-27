@@ -161,6 +161,78 @@ func captureSuite(t *testing.T, cs *CaptureStore) {
 	if _, err := cs.Save(proposal("plr_c5")); !errors.Is(err, ErrCaptureExists) {
 		t.Errorf("an incident already captured: %v, want ErrCaptureExists", err)
 	}
+
+	// Many writers proposing one incident at once: the database says who got there first, so exactly one is stored.
+	var stored, refused, other int32
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := cs.Save(proposal("plr_race"))
+			switch {
+			case err == nil:
+				atomic.AddInt32(&stored, 1)
+			case errors.Is(err, ErrCaptureExists):
+				atomic.AddInt32(&refused, 1)
+			default:
+				atomic.AddInt32(&other, 1)
+			}
+		}()
+	}
+	wg.Wait()
+	if stored != 1 || refused != 7 || other != 0 {
+		t.Errorf("concurrent proposals of one incident: %d stored, %d refused, %d other, want 1, 7 and 0", stored, refused, other)
+	}
+	if l, _ := cs.List(CaptureQuery{IncidentID: "inc_plr_race"}); len(l) != 1 {
+		t.Errorf("%d captures of the raced incident, want 1", len(l))
+	}
+
+	// Only a proposal is decided: a capture born no_match or not_reproducible is a record, not a question.
+	for status, run := range map[string]string{CaptureNoMatch: "plr_c3", CaptureNotReproducible: "plr_c4"} {
+		l, _ := cs.List(CaptureQuery{Status: status})
+		if len(l) != 1 || l[0].EntryRunID != run {
+			t.Fatalf("setup: %s captures = %+v", status, l)
+		}
+		for _, d := range []string{CaptureApproved, CaptureRejected} {
+			if _, err := cs.Review(l[0].CaptureID, d, "lead", "x"); !errors.Is(err, ErrCaptureNotReviewable) {
+				t.Errorf("deciding a %s capture (%s): %v, want ErrCaptureNotReviewable", status, d, err)
+			}
+		}
+		if got, _ := cs.Get(l[0].CaptureID); got.Status != status || got.ReviewedBy != "" {
+			t.Errorf("a refused decision changed a %s capture: %+v", status, got)
+		}
+	}
+
+	// A row with no event can be discarded (a request that failed before it finished); one that has an event never is.
+	d1, err := cs.Save(proposal("plr_d1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.SetAuditEventID(d1.CaptureID, "evt_recorded"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.Discard(d1.CaptureID); err == nil {
+		t.Error("a capture with a recorded event was discarded")
+	}
+	if got, err := cs.Get(d1.CaptureID); err != nil || got.AuditEventID != "evt_recorded" {
+		t.Errorf("the capture with an event must remain: %+v, %v", got, err)
+	}
+	d2, err := cs.Save(proposal("plr_d2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.Discard(d2.CaptureID); err != nil {
+		t.Errorf("a capture with no event must be discardable: %v", err)
+	}
+	if _, err := cs.Get(d2.CaptureID); !errors.Is(err, ErrCaptureNotFound) {
+		t.Errorf("a discarded capture is still there: %v", err)
+	}
+	if err := cs.Discard("cf_nope"); err == nil {
+		t.Error("discarding a capture that does not exist must say so")
+	}
+	if _, err := cs.Save(proposal("plr_d2")); err != nil {
+		t.Errorf("a discarded capture must free its incident: %v", err)
+	}
 }
 
 func TestCaptureStore_SQLiteSuite(t *testing.T) { captureSuite(t, newCaptureTestStore(t)) }
@@ -361,13 +433,14 @@ func TestComputeEventHash_CoversTheCapturedFault(t *testing.T) {
 		t.Error("a capture event hashes like one without a capture")
 	}
 	for name, mutate := range map[string]func(*CapturedFault){
-		"the fault it is based on": func(c *CapturedFault) { c.BasedOn = "db-other" },
-		"the status":               func(c *CapturedFault) { c.Status = CaptureApproved },
-		"the reviewer":             func(c *CapturedFault) { c.ReviewedBy = "lead@example.com" },
-		"a parameter":              func(c *CapturedFault) { c.Parameters["recovery_target"] = "2026-12-01 01:00:00+00" },
-		"the evidence":             func(c *CapturedFault) { c.Evidence = []string{"something else"} },
-		"a hop's model":            func(c *CapturedFault) { c.Hops[0].ModelName = "claude-sonnet-5-5" },
-		"the proposer":             func(c *CapturedFault) { c.ProposedBy = "someone@example.com" },
+		"the fault it is based on":      func(c *CapturedFault) { c.BasedOn = "db-other" },
+		"the status":                    func(c *CapturedFault) { c.Status = CaptureApproved },
+		"the reviewer":                  func(c *CapturedFault) { c.ReviewedBy = "lead@example.com" },
+		"a parameter":                   func(c *CapturedFault) { c.Parameters["recovery_target"] = "2026-12-01 01:00:00+00" },
+		"the evidence":                  func(c *CapturedFault) { c.Evidence = []string{"something else"} },
+		"a hop's model":                 func(c *CapturedFault) { c.Hops[0].ModelName = "claude-sonnet-5-5" },
+		"the proposer":                  func(c *CapturedFault) { c.ProposedBy = "someone@example.com" },
+		"whether the name was verified": func(c *CapturedFault) { c.ProposedUnverified = !c.ProposedUnverified },
 	} {
 		if ComputeEventHash(mk(mutate)) == base {
 			t.Errorf("changing %s did not change the hash", name)

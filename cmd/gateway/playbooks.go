@@ -33,6 +33,14 @@ func (g *Gateway) proxyToAuditd(w http.ResponseWriter, r *http.Request, auditPat
 		writeError(w, http.StatusServiceUnavailable, "auditd URL not configured")
 		return
 	}
+	// The path is built from values in the URL, decoded: an id of "..%2F..%2Fv1%2Fevents" arrives as "../../v1/events", and the
+	// request would reach another audit route carrying the gateway's own credential. No route has a dot segment in its id.
+	for _, seg := range strings.Split(auditPath, "/") {
+		if seg == ".." || seg == "." {
+			writeError(w, http.StatusBadRequest, "invalid path: an id cannot contain a dot segment")
+			return
+		}
+	}
 	url := strings.TrimSuffix(g.auditURL, "/") + auditPath
 	if r.URL.RawQuery != "" {
 		url += "?" + r.URL.RawQuery

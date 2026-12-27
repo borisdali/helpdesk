@@ -100,6 +100,79 @@ func TestIntegration_CapturedFault_UnderEnforcedIdentityOnlyADbaLeadDecidesAndNa
 	}
 }
 
+// A rejection is a decision with a reason, and it frees the incident to be captured again; the filters on the list reach the audit
+// service (a filter that excludes must exclude), and the chain still verifies with the rejection's event in it.
+func TestIntegration_CapturedFault_ARejectionFreesTheIncidentAndTheListFiltersReachAuditd(t *testing.T) {
+	stack := startIdentityStack(t)
+	run := "plr_caprj_" + randHex(t)
+	code, raw := stack.do(t, http.MethodPost, "/api/v1/captures", "bob@example.com", captureBody(run))
+	if code != http.StatusCreated {
+		t.Fatalf("propose = %d: %s", code, raw)
+	}
+	id, _ := decodeCapture(t, raw)["capture_id"].(string)
+
+	listed := func(query string) bool {
+		code, raw := stack.do(t, http.MethodGet, "/api/v1/captures?"+query, "bob@example.com", nil)
+		if code != http.StatusOK {
+			t.Fatalf("list %q = %d: %s", query, code, raw)
+		}
+		return strings.Contains(string(raw), id)
+	}
+	for query, want := range map[string]bool{
+		"": true, "based_on=db-pitr-dropped-table": true, "status=proposed": true, "incident_id=inc_" + run: true,
+		"based_on=db-some-other-fault": false, "status=approved": false, "series_id=pbs_not_this_one": false, "incident_id=inc_nope": false,
+	} {
+		if got := listed(query); got != want {
+			t.Errorf("list ?%s contains the capture = %v, want %v", query, got, want)
+		}
+	}
+
+	// A person without the role cannot reject; the dba_lead rejects, with a reason that is kept.
+	if code, _ := stack.do(t, http.MethodPost, "/api/v1/captures/"+id+"/reject", "bob@example.com", map[string]string{"note": "no"}); code != http.StatusForbidden {
+		t.Errorf("a developer rejecting = %d, want 403", code)
+	}
+	code, raw = stack.do(t, http.MethodPost, "/api/v1/captures/"+id+"/reject", "alice@example.com", map[string]string{"note": "wrong fault: this was a bloat incident"})
+	if d := decodeCapture(t, raw); code != http.StatusOK || d["status"] != "rejected" || d["reviewed_by"] != "alice@example.com" ||
+		!strings.Contains(d["review_note"].(string), "bloat") {
+		t.Fatalf("rejection = %d %v", code, d)
+	}
+	if !listed("status=rejected") || listed("status=proposed") {
+		t.Error("the status filter does not follow the decision")
+	}
+
+	// The rejected incident can be captured again (with the right fault this time), and only once.
+	again := captureBody(run)
+	again["based_on"] = "db-table-bloat"
+	if code, raw := stack.do(t, http.MethodPost, "/api/v1/captures", "bob@example.com", again); code != http.StatusCreated {
+		t.Errorf("capturing a rejected incident again = %d %s, want 201", code, raw)
+	}
+	if code, _ := stack.do(t, http.MethodPost, "/api/v1/captures", "bob@example.com", again); code != http.StatusConflict {
+		t.Errorf("a third capture while one is live = %d, want 409", code)
+	}
+
+	// An id that tries to leave the capture routes is one more id nobody has (404), never another audit route reached with the
+	// gateway's own credential; on the older routes that build their path by hand the gateway refuses it outright (400).
+	if code, raw := stack.do(t, http.MethodGet, "/api/v1/captures/..%2Fexercises", "bob@example.com", nil); code != http.StatusNotFound {
+		t.Errorf("a dot-dot capture id = %d %s, want 404", code, raw)
+	}
+	if code, raw := stack.do(t, http.MethodGet, "/api/v1/fleet/site-notes/..%2F..%2Fv1%2Fexercises", "bob@example.com", nil); code != http.StatusBadRequest {
+		t.Errorf("a dot-dot site-note id = %d %s, want 400", code, raw)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, stack.auditd+"/v1/verify", nil)
+	req.Header.Set("Authorization", "Bearer "+stack.gatewayKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var v map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&v)
+	if resp.StatusCode != http.StatusOK || v["valid"] != true {
+		t.Errorf("chain after a rejection and a second proposal: %d %v", resp.StatusCode, v)
+	}
+}
+
 func mustGet(t *testing.T, s *identityStack, path string) []byte {
 	t.Helper()
 	code, raw := s.do(t, http.MethodGet, path, "alice@example.com", nil)

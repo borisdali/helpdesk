@@ -98,6 +98,8 @@ test-helm:
 test-audit-pg:
 	HELPDESK_REQUIRE_INFRA=1 HELPDESK_TEST_PG_ADMIN_DSN="postgres://postgres:auditdtestpass@localhost:15434/postgres?sslmode=disable" \
 		go test -count=1 -v ./internal/audit/ -run 'PostgreSQL'
+	HELPDESK_REQUIRE_INFRA=1 HELPDESK_TEST_PG_ADMIN_DSN="postgres://postgres:auditdtestpass@localhost:15434/postgres?sslmode=disable" \
+		go test -count=1 -v ./cmd/auditd/ -run 'OnPostgreSQL'
 
 # ---------------------------------------------------------------------------
 # The clone license end to end: the real faulttest, a real Postgres (its system identifier is read with psql), the real gateway

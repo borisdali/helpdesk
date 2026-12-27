@@ -595,6 +595,10 @@ a doubtful string to storing a DSN); too many or too long entries. A second capt
 was not rejected is a `409`: a rejected capture frees the incident to be captured again and the database enforces it, so two
 writers racing for one incident cannot both succeed.
 
+A capture id is one path segment: the gateway escapes it, so an id that carries a slash or a dot-dot is simply an id nobody has
+(`404`) and cannot be used to reach another audit route with the gateway's own credential. (The same gateway now refuses a dot
+segment in any id it forwards to the audit service, `400`; the site-note and fault-stability routes had no such check.)
+
 Answers `201` with the record and the `audit_event_id` of its hash-covered `captured_fault` event. The event is written
 before the answer; if it cannot be written, nothing is recorded (the row is rolled back and a row that has an event is never
 removed). Editing a capture afterwards breaks the audit chain.

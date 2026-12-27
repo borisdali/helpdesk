@@ -26,6 +26,12 @@ func newCaptureRig(t *testing.T) *captureRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newCaptureRigOn(t, store)
+}
+
+// newCaptureRigOn builds the rig on a store the caller made (SQLite here, PostgreSQL in captured_fault_pg_test.go).
+func newCaptureRigOn(t *testing.T, store *audit.Store) *captureRig {
+	t.Helper()
 	t.Cleanup(func() { store.Close() })
 	cs, err := audit.NewCaptureStore(store.DB(), store.IsPostgres())
 	if err != nil {
@@ -254,6 +260,63 @@ func TestReviewCapture_AnEventThatCannotBeWrittenIsReportedNotHidden(t *testing.
 	w := decide(t, rig, "approve", c.CaptureID, ``, verifiedLead)
 	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "audit event") {
 		t.Errorf("%d %s, want 500 saying the event was not recorded", w.Code, w.Body.String())
+	}
+}
+
+// Only a proposal is decided. A capture born no_match or not_reproducible is a record, and deciding it is a conflict, with no event.
+func TestReviewCapture_ARecordThatWasNeverAProposalCannotBeDecided(t *testing.T) {
+	rig := newCaptureRig(t)
+	noMatch := `{"entry_run_id":"plr_nm","kind":"runtime","status":"no_match","reason":"no catalog fault has this series"}`
+	notRepro := `{"entry_run_id":"plr_nr","kind":"environmental","status":"not_reproducible","reason":"the host lost power"}`
+	for name, body := range map[string]string{"no_match": noMatch, "not_reproducible": notRepro} {
+		w, c := propose(t, rig, body, verifiedDana)
+		if w.Code != http.StatusCreated || c.Status != name {
+			t.Fatalf("%s: %d %s", name, w.Code, w.Body.String())
+		}
+		before := len(captureEvents(t, rig.store))
+		for _, verb := range []string{"approve", "reject"} {
+			if w := decide(t, rig, verb, c.CaptureID, `{"note":"x"}`, verifiedLead); w.Code != http.StatusConflict {
+				t.Errorf("%s of a %s capture: %d %s, want 409", verb, name, w.Code, w.Body.String())
+			}
+		}
+		if got, _ := rig.srv.store.Get(c.CaptureID); got.Status != name || got.ReviewedBy != "" {
+			t.Errorf("a refused decision changed a %s capture: %+v", name, got)
+		}
+		if after := len(captureEvents(t, rig.store)); after != before {
+			t.Errorf("%s: %d event(s) left by refused decisions", name, after-before)
+		}
+	}
+}
+
+// A body larger than the cap is refused, and leaves no record and no event behind.
+func TestProposeCapture_AnOversizedBodyIsRefusedAndLeavesNothing(t *testing.T) {
+	rig := newCaptureRig(t)
+	huge := strings.Replace(goodProposal, `"fidelity"`, `"x"`, 1)
+	huge = huge[:len(huge)-1] + `,"fidelity":"` + strings.Repeat("a", maxCaptureBody+10) + `"}`
+	w, _ := propose(t, rig, huge, verifiedDana)
+	// The refusal must come from the size cap, before the body is parsed: the field's own length limit would refuse it too, later.
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request body") {
+		t.Errorf("an oversized body: %d %.120s, want 400 from the size cap (invalid request body)", w.Code, w.Body.String())
+	}
+	if l, _ := rig.srv.store.List(audit.CaptureQuery{}); len(l) != 0 {
+		t.Errorf("%d record(s) left by an oversized body", len(l))
+	}
+	if evs := captureEvents(t, rig.store); len(evs) != 0 {
+		t.Errorf("%d event(s) left by an oversized body", len(evs))
+	}
+}
+
+// A limit that is not a number is ignored (the default applies), and one over the cap is clamped: a list never fails for it.
+func TestListCaptures_ALimitThatIsNotUsableDoesNotFailTheList(t *testing.T) {
+	rig := newCaptureRig(t)
+	propose(t, rig, goodProposal, verifiedDana)
+	for _, q := range []string{"limit=abc", "limit=-3", "limit=0", "limit=99999999"} {
+		w := run(rig.srv.handleListCaptures, capReq(http.MethodGet, "/v1/captures?"+q, "", "", verifiedDana))
+		var out []audit.CapturedFault
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		if w.Code != http.StatusOK || len(out) != 1 {
+			t.Errorf("%s: %d, %d captures, want 200 and 1", q, w.Code, len(out))
+		}
 	}
 }
 
