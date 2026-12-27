@@ -577,10 +577,9 @@ Proposes a capture. Open to any authenticated user.
 | Body field | Meaning |
 |---|---|
 | `entry_run_id` (required), `incident_id`, `series_id`, `target_key`, `attribution`, `origin` | The incident: its entry run, the playbook series that handled it, the database, the root-cause class and `real` or `faulttest`. |
-| `kind` (required) | `persistent` (the state is in the data), `runtime` (it is in running sessions) or `environmental`. |
 | `status` (required) | What it is born as: `proposed`, `no_match` or `not_reproducible`. Never `approved` or `rejected`: those are decisions. |
-| `based_on`, `match_basis` | A `proposed` capture names the catalog fault (`based_on`) and how it matched: `series` or `series+class` when the incident's class is also the one the fault is certified to produce. An environmental failure is never `proposed`. |
-| `reason` | Required for `no_match` and `not_reproducible`: why no fault fits or because what it cannot be reproduced. |
+| `based_on`, `match_basis`, `fault_impact` | A `proposed` capture names the catalog fault (`based_on`), how it matched (`series` or `series+class` when the incident's class is also the one the fault is certified to produce) and that fault's own `impact` class (`runtime`, `config`, `data` or `host`), copied from the catalog: it says whether a replay needs a verified clone. A `no_match` or `not_reproducible` capture carries none of the three. |
+| `reason` | Required for `no_match` (why no catalog fault fits) and `not_reproducible` (because what: declared by a person, never derived; a host, network or provider failure is the usual case). |
 | `parameters`, `evidence`, `fidelity` | Short values from the record (a recovery target), quoted facts the capture rests on (at most 12 of 400 characters) and what a replay will not reproduce. |
 | `hops` | The runs the capture rests on, each `{run_id, series_id, model_name, agent_build, mixed_models, usage_reported}` ([run usage](#get-apiv1fleetplaybook-runsrunidusage)). A replay refuses a hop with no model on record or a mixed one. |
 

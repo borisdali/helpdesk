@@ -63,7 +63,7 @@ func run(h http.HandlerFunc, req *http.Request) *httptest.ResponseRecorder {
 }
 
 const goodProposal = `{"entry_run_id":"plr_h1","incident_id":"inc_h1","series_id":"pbs_pgbackrest_pitr_triage","target_key":"prod",
-"attribution":"dropped-table","origin":"real","kind":"persistent","status":"proposed","based_on":"db-pitr-dropped-table","match_basis":"series+class",
+"attribution":"dropped-table","origin":"real","status":"proposed","based_on":"db-pitr-dropped-table","match_basis":"series+class","fault_impact":"data",
 "parameters":{"recovery_target":"2026-12-01 02:57:00+00"},"evidence":["relation \"orders\" does not exist"],
 "hops":[{"run_id":"plr_h1","series_id":"pbs_pgbackrest_pitr_triage","model_name":"claude-haiku-4-5","agent_build":"v0.37.0-a","usage_reported":true}]}`
 
@@ -93,7 +93,7 @@ func captureEvents(t *testing.T, s *audit.Store) []audit.CapturedFault {
 func TestProposeCapture_NamesTheProposerFromTheVerifiedCallerAndWritesAnEvent(t *testing.T) {
 	rig := newCaptureRig(t)
 	// The body claims another proposer, an approval and a time: the server decides all of them.
-	body := strings.Replace(goodProposal, `"kind"`, `"proposed_by":"mallory@example.com","reviewed_by":"lead@example.com","review_note":"fine","capture_id":"cf_mine","audit_event_id":"evt_fake","proposed_unverified":true,"kind"`, 1)
+	body := strings.Replace(goodProposal, `"status"`, `"proposed_by":"mallory@example.com","reviewed_by":"lead@example.com","review_note":"fine","capture_id":"cf_mine","audit_event_id":"evt_fake","proposed_unverified":true,"status"`, 1)
 	w, c := propose(t, rig, body, verifiedDana)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("%d: %s", w.Code, w.Body.String())
@@ -139,6 +139,14 @@ func TestProposeCapture_RefusesWhatItMust(t *testing.T) {
 	bad := strings.Replace(goodProposal, `"based_on":"db-pitr-dropped-table",`, ``, 1)
 	if w, _ := propose(t, rig, bad, verifiedDana); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "based_on") {
 		t.Errorf("a proposal that names no fault: %d %s, want 400 about based_on", w.Code, w.Body.String())
+	}
+	badImpact := strings.Replace(goodProposal, `"fault_impact":"data"`, `"fault_impact":"persistent"`, 1)
+	if w, _ := propose(t, rig, badImpact, verifiedDana); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "fault_impact") {
+		t.Errorf("a fault impact that is not the catalog's: %d %s, want 400 about fault_impact", w.Code, w.Body.String())
+	}
+	noImpact := strings.Replace(goodProposal, `,"fault_impact":"data"`, ``, 1)
+	if w, _ := propose(t, rig, noImpact, verifiedDana); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "fault_impact") {
+		t.Errorf("a proposal with no fault impact: %d %s, want 400 about fault_impact", w.Code, w.Body.String())
 	}
 	leak := strings.Replace(goodProposal, `"relation \"orders\" does not exist"`, `"the app used postgres://app:s3cret@db1/orders"`, 1)
 	if w, _ := propose(t, rig, leak, verifiedDana); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "connection string") {
@@ -266,8 +274,8 @@ func TestReviewCapture_AnEventThatCannotBeWrittenIsReportedNotHidden(t *testing.
 // Only a proposal is decided. A capture born no_match or not_reproducible is a record, and deciding it is a conflict, with no event.
 func TestReviewCapture_ARecordThatWasNeverAProposalCannotBeDecided(t *testing.T) {
 	rig := newCaptureRig(t)
-	noMatch := `{"entry_run_id":"plr_nm","kind":"runtime","status":"no_match","reason":"no catalog fault has this series"}`
-	notRepro := `{"entry_run_id":"plr_nr","kind":"environmental","status":"not_reproducible","reason":"the host lost power"}`
+	noMatch := `{"entry_run_id":"plr_nm","status":"no_match","reason":"no catalog fault has this series"}`
+	notRepro := `{"entry_run_id":"plr_nr","status":"not_reproducible","reason":"the host lost power"}`
 	for name, body := range map[string]string{"no_match": noMatch, "not_reproducible": notRepro} {
 		w, c := propose(t, rig, body, verifiedDana)
 		if w.Code != http.StatusCreated || c.Status != name {

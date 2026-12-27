@@ -29,7 +29,7 @@ func newCaptureTestStore(t *testing.T) *CaptureStore {
 func proposal(run string) CapturedFault {
 	return CapturedFault{
 		EntryRunID: run, IncidentID: "inc_" + run, SeriesID: "pbs_pgbackrest_pitr_triage", TargetKey: "prod", Attribution: "dropped-table",
-		Origin: "real", Kind: CaptureKindPersistent, Status: CaptureProposed, BasedOn: "db-pitr-dropped-table", MatchBasis: CaptureMatchSeriesClass,
+		Origin: "real", Status: CaptureProposed, BasedOn: "db-pitr-dropped-table", MatchBasis: CaptureMatchSeriesClass, FaultImpact: "data",
 		Parameters: map[string]string{"recovery_target": "2026-12-01 02:57:00+00"}, Evidence: []string{"relation \"orders\" does not exist"},
 		Hops:       []CaptureHop{{RunID: run, SeriesID: "pbs_pgbackrest_pitr_triage", ModelName: "claude-haiku-4-5", AgentBuild: "v0.37.0-a", UsageReported: true}},
 		ProposedBy: "dana@example.com", ProposedUnverified: true,
@@ -105,11 +105,11 @@ func captureSuite(t *testing.T, cs *CaptureStore) {
 	}
 
 	// no_match and not_reproducible are kept, with why; and filtered by status.
-	nm := CapturedFault{EntryRunID: "plr_c3", Kind: CaptureKindRuntime, Status: CaptureNoMatch, Reason: "no catalog fault has this series"}
+	nm := CapturedFault{EntryRunID: "plr_c3", Status: CaptureNoMatch, Reason: "no catalog fault has this series"}
 	if _, err := cs.Save(nm); err != nil {
 		t.Fatal(err)
 	}
-	nr := CapturedFault{EntryRunID: "plr_c4", Kind: CaptureKindEnvironmental, Status: CaptureNotReproducible, Reason: "the host lost power"}
+	nr := CapturedFault{EntryRunID: "plr_c4", Status: CaptureNotReproducible, Reason: "the host lost power"}
 	if _, err := cs.Save(nr); err != nil {
 		t.Fatal(err)
 	}
@@ -244,21 +244,25 @@ func TestCapturedFault_ValidateRefusesWhatACaptureMustNotBe(t *testing.T) {
 	}
 	cases := map[string]func(c *CapturedFault){
 		"no entry run":                           func(c *CapturedFault) { c.EntryRunID = "" },
-		"unknown kind":                           func(c *CapturedFault) { c.Kind = "weird" },
-		"proposed with no based_on":              func(c *CapturedFault) { c.BasedOn = "" },
-		"proposed with no match basis":           func(c *CapturedFault) { c.MatchBasis = "" },
-		"an environmental failure as a proposal": func(c *CapturedFault) { c.Kind = CaptureKindEnvironmental },
-		"no_match with no reason":                func(c *CapturedFault) { c.Status, c.BasedOn, c.MatchBasis = CaptureNoMatch, "", "" },
-		"no_match that is based on something":    func(c *CapturedFault) { c.Status, c.Reason = CaptureNoMatch, "why" },
-		"not_reproducible with no reason":        func(c *CapturedFault) { c.Status, c.BasedOn, c.MatchBasis = CaptureNotReproducible, "", "" },
-		"born approved":                          func(c *CapturedFault) { c.Status = CaptureApproved },
-		"born rejected":                          func(c *CapturedFault) { c.Status = CaptureRejected },
-		"a postgres url as a parameter":          func(c *CapturedFault) { c.Parameters["dsn"] = "postgres://u:p@h/db" },
-		"a keyword dsn as a parameter":           func(c *CapturedFault) { c.Parameters["dsn"] = "host=h user=u password=p" },
-		"too many evidence entries":              func(c *CapturedFault) { c.Evidence = make([]string, MaxCaptureEvidence+1) },
-		"evidence that is a log":                 func(c *CapturedFault) { c.Evidence = []string{strings.Repeat("x", MaxCaptureEvidenceLen+1)} },
-		"a hop with no run":                      func(c *CapturedFault) { c.Hops = []CaptureHop{{}} },
-		"a parameter that is a document":         func(c *CapturedFault) { c.Parameters["note"] = strings.Repeat("x", 201) },
+		"a fault impact that is not one of four": func(c *CapturedFault) { c.FaultImpact = "persistent" },
+		"a proposal with no fault impact":        func(c *CapturedFault) { c.FaultImpact = "" },
+		"no_match that names an impact":          func(c *CapturedFault) { c.Status, c.BasedOn, c.MatchBasis, c.Reason = CaptureNoMatch, "", "", "why" },
+		"not_reproducible that names a match": func(c *CapturedFault) {
+			c.Status, c.Reason, c.BasedOn, c.MatchBasis = CaptureNotReproducible, "the host lost power", "", ""
+		},
+		"proposed with no based_on":           func(c *CapturedFault) { c.BasedOn = "" },
+		"proposed with no match basis":        func(c *CapturedFault) { c.MatchBasis = "" },
+		"no_match with no reason":             func(c *CapturedFault) { c.Status, c.BasedOn, c.MatchBasis = CaptureNoMatch, "", "" },
+		"no_match that is based on something": func(c *CapturedFault) { c.Status, c.Reason = CaptureNoMatch, "why" },
+		"not_reproducible with no reason":     func(c *CapturedFault) { c.Status, c.BasedOn, c.MatchBasis = CaptureNotReproducible, "", "" },
+		"born approved":                       func(c *CapturedFault) { c.Status = CaptureApproved },
+		"born rejected":                       func(c *CapturedFault) { c.Status = CaptureRejected },
+		"a postgres url as a parameter":       func(c *CapturedFault) { c.Parameters["dsn"] = "postgres://u:p@h/db" },
+		"a keyword dsn as a parameter":        func(c *CapturedFault) { c.Parameters["dsn"] = "host=h user=u password=p" },
+		"too many evidence entries":           func(c *CapturedFault) { c.Evidence = make([]string, MaxCaptureEvidence+1) },
+		"evidence that is a log":              func(c *CapturedFault) { c.Evidence = []string{strings.Repeat("x", MaxCaptureEvidenceLen+1)} },
+		"a hop with no run":                   func(c *CapturedFault) { c.Hops = []CaptureHop{{}} },
+		"a parameter that is a document":      func(c *CapturedFault) { c.Parameters["note"] = strings.Repeat("x", 201) },
 	}
 	for name, mutate := range cases {
 		c := proposal("plr_v")
@@ -306,7 +310,7 @@ func TestCapturedFault_NoFieldMayCarryAConnectionString(t *testing.T) {
 		"parameter": func(c *CapturedFault) { c.Parameters["target"] = dsn },
 		"evidence":  func(c *CapturedFault) { c.Evidence = []string{"the app logged: " + dsn} },
 		"reason": func(c *CapturedFault) {
-			c.Status, c.BasedOn, c.MatchBasis, c.Reason = CaptureNoMatch, "", "", "tried "+dsn
+			c.Status, c.BasedOn, c.MatchBasis, c.FaultImpact, c.Reason = CaptureNoMatch, "", "", "", "tried "+dsn
 		},
 		"fidelity": func(c *CapturedFault) { c.Fidelity = "against " + dsn },
 	}

@@ -34,12 +34,19 @@ const (
 	CaptureRejected        = "rejected"
 )
 
-// Capture kinds (design: v038_failure_replay_design.md section 4).
-const (
-	CaptureKindPersistent    = "persistent"    // the state is in the data: a clone restored to just before the incident has it
-	CaptureKindRuntime       = "runtime"       // the state is in running sessions: a small inject step would be needed (tier B)
-	CaptureKindEnvironmental = "environmental" // a host, network, provider or kernel: not reproducible
-)
+// Fault impacts: what the matched catalog fault's injection does to its target (testing/faultlib/impact.go, which audit cannot
+// import). It is copied from the fault the capture is based on, never guessed: it is a fact about that fault, and it says whether a
+// replay must run on a verified clone.
+var captureFaultImpacts = []string{"runtime", "config", "data", "host"}
+
+func validCaptureFaultImpact(s string) bool {
+	for _, v := range captureFaultImpacts {
+		if s == v {
+			return true
+		}
+	}
+	return false
+}
 
 // Match bases: how a proposal was matched to a catalog fault.
 const (
@@ -81,11 +88,13 @@ type CapturedFault struct {
 	Hops        []CaptureHop `json:"hops,omitempty"`
 
 	// What the capture decided.
-	Kind       string `json:"kind"`
 	Status     string `json:"status"`
 	Reason     string `json:"reason,omitempty"`      // why it is no_match or not_reproducible
 	BasedOn    string `json:"based_on,omitempty"`    // the catalog fault whose shape the incident had
 	MatchBasis string `json:"match_basis,omitempty"` // CaptureMatch*
+	// FaultImpact is that fault's impact class (runtime, config, data or host), copied from the catalog: whether replaying it
+	// needs a verified clone. Required with BasedOn, absent without it.
+	FaultImpact string `json:"fault_impact,omitempty"`
 	// Parameters are what the record shows about the target and the timing (a recovery target, a table name): short, never a
 	// connection string or a credential.
 	Parameters map[string]string `json:"parameters,omitempty"`
@@ -140,18 +149,11 @@ func NewCaptureID() string {
 	return "cf_" + hex.EncodeToString(b)
 }
 
-func validCaptureKind(k string) bool {
-	return k == CaptureKindPersistent || k == CaptureKindRuntime || k == CaptureKindEnvironmental
-}
-
 // Validate checks a capture before it is stored. A capture is born proposed, no_match or not_reproducible and each says what it
 // must carry: a proposal points at a catalog fault; the other two say why they do not.
 func (c CapturedFault) Validate() error {
 	if strings.TrimSpace(c.EntryRunID) == "" {
 		return fmt.Errorf("entry_run_id is required: a capture is of an incident's run")
-	}
-	if !validCaptureKind(c.Kind) {
-		return fmt.Errorf("kind %q is not one of persistent, runtime, environmental", c.Kind)
 	}
 	switch c.Status {
 	case CaptureProposed:
@@ -161,21 +163,22 @@ func (c CapturedFault) Validate() error {
 		if c.MatchBasis != CaptureMatchSeries && c.MatchBasis != CaptureMatchSeriesClass {
 			return fmt.Errorf("match_basis %q is not one of series, series+class", c.MatchBasis)
 		}
-		if c.Kind == CaptureKindEnvironmental {
-			return fmt.Errorf("an environmental failure is not reproducible: it is kept as not_reproducible, not proposed")
+		if !validCaptureFaultImpact(c.FaultImpact) {
+			return fmt.Errorf("fault_impact %q is not one of %s: it is the matched fault's own impact class, copied from the catalog", c.FaultImpact, strings.Join(captureFaultImpacts, ", "))
 		}
 	case CaptureNoMatch:
 		if strings.TrimSpace(c.Reason) == "" {
 			return fmt.Errorf("a no_match capture says why no catalog fault fits (reason)")
 		}
-		if c.BasedOn != "" {
-			return fmt.Errorf("a no_match capture is based on nothing")
+		if c.BasedOn != "" || c.FaultImpact != "" || c.MatchBasis != "" {
+			return fmt.Errorf("a no_match capture is based on nothing: it has no based_on, match_basis or fault_impact")
 		}
 	case CaptureNotReproducible:
+		// Declared by a person, with a reason: nothing is derived. A failure of a host, a network or a provider is the usual case.
 		if strings.TrimSpace(c.Reason) == "" {
 			return fmt.Errorf("a not_reproducible capture says because what (reason)")
 		}
-		if c.BasedOn != "" {
+		if c.BasedOn != "" || c.FaultImpact != "" || c.MatchBasis != "" {
 			return fmt.Errorf("a not_reproducible capture is based on nothing: there is nothing to replay")
 		}
 	default:
@@ -297,11 +300,11 @@ func (s *CaptureStore) createSchema() error {
     attribution     TEXT,
     origin          TEXT,
     hops_json       TEXT,
-    kind            TEXT NOT NULL,
     status          TEXT NOT NULL,
     reason          TEXT,
     based_on        TEXT,
     match_basis     TEXT,
+    fault_impact    TEXT,
     params_json     TEXT,
     evidence_json   TEXT,
     fidelity        TEXT,
@@ -345,12 +348,12 @@ func (s *CaptureStore) Save(c CapturedFault) (CapturedFault, error) {
 	params, _ := json.Marshal(c.Parameters)
 	ev, _ := json.Marshal(c.Evidence)
 	q := rebind(s.isPostgres, `INSERT INTO captured_faults
-		(capture_id, incident_id, entry_run_id, series_id, target_key, attribution, origin, hops_json, kind, status, reason,
-		 based_on, match_basis, params_json, evidence_json, fidelity, proposed_by, proposed_unverified, proposed_at, audit_event_id)
+		(capture_id, incident_id, entry_run_id, series_id, target_key, attribution, origin, hops_json, status, reason,
+		 based_on, match_basis, fault_impact, params_json, evidence_json, fidelity, proposed_by, proposed_unverified, proposed_at, audit_event_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	_, err := s.db.Exec(q,
-		c.CaptureID, c.IncidentID, c.EntryRunID, c.SeriesID, c.TargetKey, c.Attribution, c.Origin, string(hops), c.Kind, c.Status, c.Reason,
-		c.BasedOn, c.MatchBasis, string(params), string(ev), c.Fidelity, c.ProposedBy, b2i(c.ProposedUnverified),
+		c.CaptureID, c.IncidentID, c.EntryRunID, c.SeriesID, c.TargetKey, c.Attribution, c.Origin, string(hops), c.Status, c.Reason,
+		c.BasedOn, c.MatchBasis, c.FaultImpact, string(params), string(ev), c.Fidelity, c.ProposedBy, b2i(c.ProposedUnverified),
 		c.ProposedAt.UTC().Format(time.RFC3339), c.AuditEventID,
 	)
 	if err != nil {
@@ -375,20 +378,21 @@ func isUniqueViolation(err error) bool {
 	return strings.Contains(m, "unique constraint") || strings.Contains(m, "duplicate key")
 }
 
-const captureCols = `capture_id, incident_id, entry_run_id, series_id, target_key, attribution, origin, hops_json, kind, status, reason,
-	based_on, match_basis, params_json, evidence_json, fidelity, proposed_by, proposed_unverified, proposed_at, reviewed_by, reviewed_at,
+const captureCols = `capture_id, incident_id, entry_run_id, series_id, target_key, attribution, origin, hops_json, status, reason,
+	based_on, match_basis, fault_impact, params_json, evidence_json, fidelity, proposed_by, proposed_unverified, proposed_at, reviewed_by, reviewed_at,
 	review_note, audit_event_id`
 
 func scanCapture(sc drillScanner) (CapturedFault, error) {
 	var c CapturedFault
-	var incident, series, target, attr, origin, hops, reason, basedOn, basis, params, ev, fid, by, revBy, revAt, revNote, evID sql.NullString
+	var incident, series, target, attr, origin, hops, reason, basedOn, basis, impact, params, ev, fid, by, revBy, revAt, revNote, evID sql.NullString
 	var proposed string
 	var unverified int
-	if err := sc.Scan(&c.CaptureID, &incident, &c.EntryRunID, &series, &target, &attr, &origin, &hops, &c.Kind, &c.Status, &reason,
-		&basedOn, &basis, &params, &ev, &fid, &by, &unverified, &proposed, &revBy, &revAt, &revNote, &evID); err != nil {
+	if err := sc.Scan(&c.CaptureID, &incident, &c.EntryRunID, &series, &target, &attr, &origin, &hops, &c.Status, &reason,
+		&basedOn, &basis, &impact, &params, &ev, &fid, &by, &unverified, &proposed, &revBy, &revAt, &revNote, &evID); err != nil {
 		return CapturedFault{}, err
 	}
 	c.ProposedUnverified = unverified != 0
+	c.FaultImpact = impact.String
 	c.IncidentID, c.SeriesID, c.TargetKey, c.Attribution, c.Origin = incident.String, series.String, target.String, attr.String, origin.String
 	c.Reason, c.BasedOn, c.MatchBasis, c.Fidelity = reason.String, basedOn.String, basis.String, fid.String
 	c.ProposedBy, c.ReviewedBy, c.ReviewNote, c.AuditEventID = by.String, revBy.String, revNote.String, evID.String
