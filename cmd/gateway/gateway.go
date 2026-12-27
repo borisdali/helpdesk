@@ -378,6 +378,22 @@ func (g *Gateway) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/exercises", auth("POST /api/v1/exercises", g.handleRecordExercise))
 	mux.HandleFunc("GET /api/v1/exercises", auth("GET /api/v1/exercises", g.handleListExercises))
 	mux.HandleFunc("GET /api/v1/exercises/{id}", auth("GET /api/v1/exercises/{id}", g.handleGetExercise))
+	// Captured faults (v0.37): proxied to auditd, which names the proposer and enforces the deciding role.
+	mux.HandleFunc("POST /api/v1/captures", auth("POST /api/v1/captures", func(w http.ResponseWriter, r *http.Request) {
+		g.proxyToAuditd(w, r, "/v1/captures")
+	}))
+	mux.HandleFunc("GET /api/v1/captures", auth("GET /api/v1/captures", func(w http.ResponseWriter, r *http.Request) {
+		g.proxyToAuditd(w, r, "/v1/captures")
+	}))
+	mux.HandleFunc("GET /api/v1/captures/{captureID}", auth("GET /api/v1/captures/{captureID}", func(w http.ResponseWriter, r *http.Request) {
+		g.proxyToAuditd(w, r, "/v1/captures/"+r.PathValue("captureID"))
+	}))
+	mux.HandleFunc("POST /api/v1/captures/{captureID}/approve", auth("POST /api/v1/captures/{captureID}/approve", func(w http.ResponseWriter, r *http.Request) {
+		g.proxyToAuditd(w, r, "/v1/captures/"+r.PathValue("captureID")+"/approve")
+	}))
+	mux.HandleFunc("POST /api/v1/captures/{captureID}/reject", auth("POST /api/v1/captures/{captureID}/reject", func(w http.ResponseWriter, r *http.Request) {
+		g.proxyToAuditd(w, r, "/v1/captures/"+r.PathValue("captureID")+"/reject")
+	}))
 	mux.HandleFunc("POST /api/v1/admin/infra/register-db", auth("POST /api/v1/admin/infra/register-db", g.handleRegisterEphemeralDB))
 	mux.HandleFunc("GET /api/v1/governance", auth("GET /api/v1/governance", g.handleGovernance))
 	mux.HandleFunc("GET /api/v1/governance/policies", auth("GET /api/v1/governance/policies", g.handleGovernancePolicies))

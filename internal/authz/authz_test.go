@@ -229,6 +229,41 @@ func TestAuthorize_Incidents_CreateIsServiceOnly(t *testing.T) {
 	}
 }
 
+// Anyone who is authenticated may propose a capture and read them; deciding one takes dba_lead (or admin), on the gateway and on
+// auditd alike, so a caller without the role is turned away at both doors.
+func TestAuthorize_Captures_ProposeAndReadAreOpenButDecidingTakesDbaLead(t *testing.T) {
+	for name, perms := range map[string]map[string]Permission{"auditd": DefaultAuditdPermissions, "gateway": DefaultGatewayPermissions} {
+		prefix := "/v1"
+		if name == "gateway" {
+			prefix = "/api/v1"
+		}
+		a := NewAuthorizer(perms, true)
+		for _, route := range []string{"POST " + prefix + "/captures", "GET " + prefix + "/captures", "GET " + prefix + "/captures/{captureID}"} {
+			for _, p := range []identity.ResolvedPrincipal{authedPrincipal(), authedPrincipal("sre"), authedPrincipal("dba_lead")} {
+				if err := a.Authorize(route, p); err != nil {
+					t.Errorf("%s: Authorize(%s, %v) = %v, want nil", name, route, p.Roles, err)
+				}
+			}
+			if err := a.Authorize(route, anonPrincipal()); err == nil {
+				t.Errorf("%s: Authorize(%s, anonymous) = nil, want a refusal", name, route)
+			}
+		}
+		for _, verb := range []string{"approve", "reject"} {
+			route := "POST " + prefix + "/captures/{captureID}/" + verb
+			for _, p := range []identity.ResolvedPrincipal{authedPrincipal(), authedPrincipal("dba"), authedPrincipal("sre"), authedPrincipal("oncall")} {
+				if err := a.Authorize(route, p); !errors.Is(err, ErrForbidden) {
+					t.Errorf("%s: Authorize(%s, %v) = %v, want ErrForbidden: only dba_lead decides", name, route, p.Roles, err)
+				}
+			}
+			for _, p := range []identity.ResolvedPrincipal{authedPrincipal("dba_lead"), adminPrincipal()} {
+				if err := a.Authorize(route, p); err != nil {
+					t.Errorf("%s: Authorize(%s, %v) = %v, want nil", name, route, p.Roles, err)
+				}
+			}
+		}
+	}
+}
+
 // An exercise is recorded by the gateway's service account on behalf of the caller, never by a person straight at auditd: the
 // recorder named on it is the one the gateway verified. Reads are open to any authenticated user.
 func TestAuthorize_Exercises_RecordIsServiceOnlyAndReadsAreOpen(t *testing.T) {
@@ -543,6 +578,11 @@ var gatewayRoutes = []string{
 	"POST /api/v1/exercises",
 	"GET /api/v1/exercises",
 	"GET /api/v1/exercises/{id}",
+	"POST /api/v1/captures",
+	"GET /api/v1/captures",
+	"GET /api/v1/captures/{captureID}",
+	"POST /api/v1/captures/{captureID}/approve",
+	"POST /api/v1/captures/{captureID}/reject",
 	"POST /api/v1/admin/infra/register-db",
 	"GET /api/v1/governance",
 	"GET /api/v1/governance/policies",
@@ -693,6 +733,11 @@ var auditdRoutes = []string{
 	"POST /v1/exercises",
 	"GET /v1/exercises",
 	"GET /v1/exercises/{exerciseID}",
+	"POST /v1/captures",
+	"GET /v1/captures",
+	"GET /v1/captures/{captureID}",
+	"POST /v1/captures/{captureID}/approve",
+	"POST /v1/captures/{captureID}/reject",
 	"POST /v1/uploads",
 	"GET /v1/uploads/{uploadID}",
 	"GET /v1/uploads/{uploadID}/content",

@@ -94,8 +94,11 @@ type CapturedFault struct {
 	// Fidelity says what a replay of this capture will not reproduce (data volume, schema, workload, timing).
 	Fidelity string `json:"fidelity,omitempty"`
 
-	ProposedBy string    `json:"proposed_by,omitempty"`
-	ProposedAt time.Time `json:"proposed_at"`
+	ProposedBy string `json:"proposed_by,omitempty"`
+	// ProposedUnverified is set by the server when no identity provider checked who proposed it: the name is the caller's own
+	// word, and the record says so rather than looking as if it were verified.
+	ProposedUnverified bool      `json:"proposed_unverified,omitempty"`
+	ProposedAt         time.Time `json:"proposed_at"`
 
 	ReviewedBy   string    `json:"reviewed_by,omitempty"`
 	ReviewedAt   time.Time `json:"reviewed_at,omitempty"`
@@ -122,6 +125,10 @@ var ErrCaptureExists = errors.New("this incident already has a capture that was 
 // ErrCaptureIDTaken is returned when a capture is saved under an id that is already used, for any incident. It is not
 // ErrCaptureExists: that says the INCIDENT is already captured, and a caller told so would look in the wrong place.
 var ErrCaptureIDTaken = errors.New("a capture with this id already exists")
+
+// ErrCaptureInvalid wraps a refusal of a review's own content (a decision that is neither, no name, a note that carries a
+// connection string): the caller's to fix, as opposed to a failure of the database.
+var ErrCaptureInvalid = errors.New("invalid")
 
 // ErrCaptureNotReviewable is returned when a review is asked of a capture that is not proposed: only a proposal is decided.
 var ErrCaptureNotReviewable = errors.New("only a proposed capture can be reviewed")
@@ -299,6 +306,7 @@ func (s *CaptureStore) createSchema() error {
     evidence_json   TEXT,
     fidelity        TEXT,
     proposed_by     TEXT,
+    proposed_unverified INTEGER NOT NULL DEFAULT 0,
     proposed_at     TEXT NOT NULL,
     reviewed_by     TEXT,
     reviewed_at     TEXT,
@@ -338,11 +346,12 @@ func (s *CaptureStore) Save(c CapturedFault) (CapturedFault, error) {
 	ev, _ := json.Marshal(c.Evidence)
 	q := rebind(s.isPostgres, `INSERT INTO captured_faults
 		(capture_id, incident_id, entry_run_id, series_id, target_key, attribution, origin, hops_json, kind, status, reason,
-		 based_on, match_basis, params_json, evidence_json, fidelity, proposed_by, proposed_at, audit_event_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		 based_on, match_basis, params_json, evidence_json, fidelity, proposed_by, proposed_unverified, proposed_at, audit_event_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	_, err := s.db.Exec(q,
 		c.CaptureID, c.IncidentID, c.EntryRunID, c.SeriesID, c.TargetKey, c.Attribution, c.Origin, string(hops), c.Kind, c.Status, c.Reason,
-		c.BasedOn, c.MatchBasis, string(params), string(ev), c.Fidelity, c.ProposedBy, c.ProposedAt.UTC().Format(time.RFC3339), c.AuditEventID,
+		c.BasedOn, c.MatchBasis, string(params), string(ev), c.Fidelity, c.ProposedBy, b2i(c.ProposedUnverified),
+		c.ProposedAt.UTC().Format(time.RFC3339), c.AuditEventID,
 	)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -367,17 +376,19 @@ func isUniqueViolation(err error) bool {
 }
 
 const captureCols = `capture_id, incident_id, entry_run_id, series_id, target_key, attribution, origin, hops_json, kind, status, reason,
-	based_on, match_basis, params_json, evidence_json, fidelity, proposed_by, proposed_at, reviewed_by, reviewed_at, review_note,
-	audit_event_id`
+	based_on, match_basis, params_json, evidence_json, fidelity, proposed_by, proposed_unverified, proposed_at, reviewed_by, reviewed_at,
+	review_note, audit_event_id`
 
 func scanCapture(sc drillScanner) (CapturedFault, error) {
 	var c CapturedFault
 	var incident, series, target, attr, origin, hops, reason, basedOn, basis, params, ev, fid, by, revBy, revAt, revNote, evID sql.NullString
 	var proposed string
+	var unverified int
 	if err := sc.Scan(&c.CaptureID, &incident, &c.EntryRunID, &series, &target, &attr, &origin, &hops, &c.Kind, &c.Status, &reason,
-		&basedOn, &basis, &params, &ev, &fid, &by, &proposed, &revBy, &revAt, &revNote, &evID); err != nil {
+		&basedOn, &basis, &params, &ev, &fid, &by, &unverified, &proposed, &revBy, &revAt, &revNote, &evID); err != nil {
 		return CapturedFault{}, err
 	}
+	c.ProposedUnverified = unverified != 0
 	c.IncidentID, c.SeriesID, c.TargetKey, c.Attribution, c.Origin = incident.String, series.String, target.String, attr.String, origin.String
 	c.Reason, c.BasedOn, c.MatchBasis, c.Fidelity = reason.String, basedOn.String, basis.String, fid.String
 	c.ProposedBy, c.ReviewedBy, c.ReviewNote, c.AuditEventID = by.String, revBy.String, revNote.String, evID.String
@@ -443,19 +454,19 @@ func (s *CaptureStore) List(q CaptureQuery) ([]CapturedFault, error) {
 // both win: the second finds it no longer proposed.
 func (s *CaptureStore) Review(captureID, decision, by, note string) (CapturedFault, error) {
 	if decision != CaptureApproved && decision != CaptureRejected {
-		return CapturedFault{}, fmt.Errorf("decision %q is not approved or rejected", decision)
+		return CapturedFault{}, fmt.Errorf("%w: decision %q is not approved or rejected", ErrCaptureInvalid, decision)
 	}
 	if strings.TrimSpace(by) == "" {
-		return CapturedFault{}, fmt.Errorf("a review is by a named person")
+		return CapturedFault{}, fmt.Errorf("%w: a review is by a named person", ErrCaptureInvalid)
 	}
 	if n := len([]rune(note)); n > MaxCaptureTextLen {
-		return CapturedFault{}, fmt.Errorf("review note is %d characters, the limit is %d", n, MaxCaptureTextLen)
+		return CapturedFault{}, fmt.Errorf("%w: review note is %d characters, the limit is %d", ErrCaptureInvalid, n, MaxCaptureTextLen)
 	}
 	if err := noSecrets("review note", note); err != nil {
-		return CapturedFault{}, err
+		return CapturedFault{}, fmt.Errorf("%w: %v", ErrCaptureInvalid, err)
 	}
 	if n := len([]rune(by)); n > maxCaptureIDLen {
-		return CapturedFault{}, fmt.Errorf("reviewer name is %d characters, the limit is %d", n, maxCaptureIDLen)
+		return CapturedFault{}, fmt.Errorf("%w: reviewer name is %d characters, the limit is %d", ErrCaptureInvalid, n, maxCaptureIDLen)
 	}
 	res, err := s.db.Exec(rebind(s.isPostgres, `UPDATE captured_faults SET status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ?
 		WHERE capture_id = ? AND status = ?`), decision, by, time.Now().UTC().Format(time.RFC3339), note, captureID, CaptureProposed)
@@ -469,6 +480,19 @@ func (s *CaptureStore) Review(captureID, decision, by, note string) (CapturedFau
 		return CapturedFault{}, ErrCaptureNotReviewable
 	}
 	return s.Get(captureID)
+}
+
+// Discard removes a capture whose own request failed before it finished (its event could not be written). It refuses one that has an
+// event: a recorded capture is never removed, and the rollback of a request that failed must not be able to remove one.
+func (s *CaptureStore) Discard(captureID string) error {
+	res, err := s.db.Exec(rebind(s.isPostgres, `DELETE FROM captured_faults WHERE capture_id = ? AND (audit_event_id IS NULL OR audit_event_id = '')`), captureID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("capture %s has a recorded event or does not exist: it is not discarded", captureID)
+	}
+	return nil
 }
 
 // SetAuditEventID records the ID of the event written for a capture (or its latest review). The event is written first for a new

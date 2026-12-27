@@ -108,6 +108,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Create captured-fault store: real incidents proposed as faults (shares the same database connection)
+	captureStore, err := audit.NewCaptureStore(store.DB(), store.IsPostgres())
+	if err != nil {
+		slog.Error("failed to create captured fault store", "err", err)
+		os.Exit(1)
+	}
+
 	// Create fleet store (shares the same database connection)
 	fleetStore, err := audit.NewFleetStore(store.DB(), store.IsPostgres())
 	if err != nil {
@@ -294,6 +301,7 @@ func main() {
 	uploadSrv := &uploadServer{store: uploadStore}
 	toolResultSrv := &toolResultServer{store: toolResultStore}
 	exerciseSrv := &exerciseServer{store: exerciseStore, drills: restoreDrillStore, runs: playbookRunStore, auditStore: store}
+	captureSrv := &capturedFaultServer{store: captureStore, auditStore: store}
 	playbookRunSrv := &playbookRunServer{store: playbookRunStore, playbookStore: playbookStore, feedbackStore: runFeedbackStore, evaluationStore: runEvaluationStore, usageStore: runUsageStore}
 	incidentSrv := &incidentServer{store: incidentStore, runs: playbookRunStore}
 	playbookRunStepSrv := &playbookRunStepServer{store: playbookRunStepStore}
@@ -359,6 +367,14 @@ func main() {
 	mux.HandleFunc("POST /v1/exercises", auth("POST /v1/exercises", exerciseSrv.handleRecordExercise))
 	mux.HandleFunc("GET /v1/exercises", auth("GET /v1/exercises", exerciseSrv.handleListExercises))
 	mux.HandleFunc("GET /v1/exercises/{exerciseID}", auth("GET /v1/exercises/{exerciseID}", exerciseSrv.handleGetExercise))
+
+	// Captured faults (v0.37): real incidents proposed as faults. Anyone may propose; deciding takes dba_lead (route table) and a
+	// verified identity (handler).
+	mux.HandleFunc("POST /v1/captures", auth("POST /v1/captures", captureSrv.handleProposeCapture))
+	mux.HandleFunc("GET /v1/captures", auth("GET /v1/captures", captureSrv.handleListCaptures))
+	mux.HandleFunc("GET /v1/captures/{captureID}", auth("GET /v1/captures/{captureID}", captureSrv.handleGetCapture))
+	mux.HandleFunc("POST /v1/captures/{captureID}/approve", auth("POST /v1/captures/{captureID}/approve", captureSrv.review(audit.CaptureApproved)))
+	mux.HandleFunc("POST /v1/captures/{captureID}/reject", auth("POST /v1/captures/{captureID}/reject", captureSrv.review(audit.CaptureRejected)))
 
 	// Fleet runner job tracking endpoints
 	mux.HandleFunc("POST /v1/fleet/jobs", auth("POST /v1/fleet/jobs", fleetSrv.handleCreateJob))

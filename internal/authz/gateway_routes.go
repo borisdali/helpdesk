@@ -35,6 +35,14 @@ var DefaultGatewayPermissions = map[string]Permission{
 	"GET /api/v1/exercises":      {AdminBypass: true},
 	"GET /api/v1/exercises/{id}": {AdminBypass: true},
 
+	// Captured faults (v0.37): proxied to auditd, which names the proposer and enforces dba_lead for approve and reject against
+	// the operator named in X-User. The gateway checks the role too, so a caller without it is turned away at the edge.
+	"POST /api/v1/captures":                     {AdminBypass: true},
+	"GET /api/v1/captures":                      {AdminBypass: true},
+	"GET /api/v1/captures/{captureID}":          {AdminBypass: true},
+	"POST /api/v1/captures/{captureID}/approve": {RequireRoles: []string{"dba_lead"}, AdminBypass: true},
+	"POST /api/v1/captures/{captureID}/reject":  {RequireRoles: []string{"dba_lead"}, AdminBypass: true},
+
 	// Governance reads
 	"GET /api/v1/governance":                   {AdminBypass: true},
 	"GET /api/v1/governance/policies":          {AdminBypass: true},

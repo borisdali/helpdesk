@@ -511,6 +511,7 @@ type Event struct {
 	ChainCheckpoint        *ChainCheckpoint        `json:"chain_checkpoint,omitempty"`
 	PostmortemClosure      *PostmortemClosure      `json:"postmortem_closure,omitempty"`
 	Exercise               *ExerciseRecord         `json:"exercise,omitempty"`
+	CapturedFault          *CapturedFault          `json:"captured_fault,omitempty"`
 }
 
 // MarshalJSON returns the JSON encoding of the event.

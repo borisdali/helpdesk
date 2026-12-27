@@ -1,6 +1,8 @@
 package audit
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -30,7 +32,7 @@ func proposal(run string) CapturedFault {
 		Origin: "real", Kind: CaptureKindPersistent, Status: CaptureProposed, BasedOn: "db-pitr-dropped-table", MatchBasis: CaptureMatchSeriesClass,
 		Parameters: map[string]string{"recovery_target": "2026-12-01 02:57:00+00"}, Evidence: []string{"relation \"orders\" does not exist"},
 		Hops:       []CaptureHop{{RunID: run, SeriesID: "pbs_pgbackrest_pitr_triage", ModelName: "claude-haiku-4-5", AgentBuild: "v0.37.0-a", UsageReported: true}},
-		ProposedBy: "dana@example.com",
+		ProposedBy: "dana@example.com", ProposedUnverified: true,
 	}
 }
 
@@ -49,7 +51,8 @@ func captureSuite(t *testing.T, cs *CaptureStore) {
 		t.Fatal(err)
 	}
 	if got.BasedOn != "db-pitr-dropped-table" || got.Parameters["recovery_target"] != "2026-12-01 02:57:00+00" ||
-		len(got.Evidence) != 1 || len(got.Hops) != 1 || got.Hops[0].ModelName != "claude-haiku-4-5" || got.ProposedBy != "dana@example.com" {
+		len(got.Evidence) != 1 || len(got.Hops) != 1 || got.Hops[0].ModelName != "claude-haiku-4-5" || got.ProposedBy != "dana@example.com" ||
+		!got.ProposedUnverified {
 		t.Errorf("round trip lost something: %+v", got)
 	}
 	if _, err := cs.Get("cf_nope"); !errors.Is(err, ErrCaptureNotFound) {
@@ -338,6 +341,68 @@ func TestCaptureStore_ListFiltersOrdersAndBounds(t *testing.T) {
 	}
 	if l, err := cs.List(CaptureQuery{Status: CaptureApproved}); err != nil || len(l) != 0 {
 		t.Errorf("a filter nothing matches: %d, %v", len(l), err)
+	}
+}
+
+// A capture says which fault a real incident was proposed as and who decided it, so the event that records it is hash-covered.
+// Events without a capture keep their hash (TestComputeEventHash_UnchangedForEventsWithoutADrill covers the older ones).
+func TestComputeEventHash_CoversTheCapturedFault(t *testing.T) {
+	ts := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	mk := func(mutate func(*CapturedFault)) *Event {
+		c := proposal("plr_h")
+		c.CaptureID, c.ProposedAt = "cf_1", ts
+		if mutate != nil {
+			mutate(&c)
+		}
+		return &Event{EventID: "evt_x", Timestamp: ts, EventType: EventTypeCapturedFault, CapturedFault: &c}
+	}
+	base := ComputeEventHash(mk(nil))
+	if base == legacyHash(mk(nil)) {
+		t.Error("a capture event hashes like one without a capture")
+	}
+	for name, mutate := range map[string]func(*CapturedFault){
+		"the fault it is based on": func(c *CapturedFault) { c.BasedOn = "db-other" },
+		"the status":               func(c *CapturedFault) { c.Status = CaptureApproved },
+		"the reviewer":             func(c *CapturedFault) { c.ReviewedBy = "lead@example.com" },
+		"a parameter":              func(c *CapturedFault) { c.Parameters["recovery_target"] = "2026-12-01 01:00:00+00" },
+		"the evidence":             func(c *CapturedFault) { c.Evidence = []string{"something else"} },
+		"a hop's model":            func(c *CapturedFault) { c.Hops[0].ModelName = "claude-sonnet-5-5" },
+		"the proposer":             func(c *CapturedFault) { c.ProposedBy = "someone@example.com" },
+	} {
+		if ComputeEventHash(mk(mutate)) == base {
+			t.Errorf("changing %s did not change the hash", name)
+		}
+	}
+	b, _ := json.Marshal(Event{EventType: EventTypeDelegation})
+	if strings.Contains(string(b), `"captured_fault"`) {
+		t.Errorf("an ordinary event carries a captured_fault key: %s", b)
+	}
+}
+
+func TestStoreChain_CatchesAnEditedCapture(t *testing.T) {
+	store, err := NewStore(StoreConfig{DBPath: filepath.Join(t.TempDir(), "t.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	c := proposal("plr_e")
+	c.CaptureID, c.ProposedAt = "cf_edit", time.Now().UTC()
+	if err := store.Record(ctx, &Event{EventType: EventTypeCapturedFault, TraceID: c.CaptureID, CapturedFault: &c}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := store.VerifyIntegrity(ctx); err != nil || !st.Valid {
+		t.Fatalf("chain with a capture in it: %+v (%v)", st, err)
+	}
+	// Point the capture at a different fault behind the store's back.
+	if _, err := store.DB().ExecContext(ctx,
+		`UPDATE audit_events SET raw_json = REPLACE(raw_json, 'db-pitr-dropped-table', 'db-something-else') WHERE event_type = 'captured_fault'`); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := store.VerifyIntegrity(ctx); err != nil {
+		t.Fatal(err)
+	} else if st.Valid {
+		t.Error("editing the fault a capture is based on did not break the chain")
 	}
 }
 

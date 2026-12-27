@@ -119,6 +119,15 @@ var DefaultAuditdPermissions = map[string]Permission{
 	"GET /v1/exercises":              {AdminBypass: true},
 	"GET /v1/exercises/{exerciseID}": {AdminBypass: true},
 
+	// Captured faults (v0.37): a real incident proposed as a fault. Any authenticated caller may propose and read (the handler
+	// names the proposer from the verified identity); approving or rejecting is a decision about what may be replayed against
+	// infrastructure, so it takes dba_lead, and the handler refuses it when no identity provider is enforcing.
+	"POST /v1/captures":                     {AdminBypass: true},
+	"GET /v1/captures":                      {AdminBypass: true},
+	"GET /v1/captures/{captureID}":          {AdminBypass: true},
+	"POST /v1/captures/{captureID}/approve": {RequireRoles: []string{"dba_lead"}, AdminBypass: true},
+	"POST /v1/captures/{captureID}/reject":  {RequireRoles: []string{"dba_lead"}, AdminBypass: true},
+
 	// Upload endpoints (operator file uploads, e.g. PostgreSQL log files)
 	"POST /v1/uploads":                   {AdminBypass: true},
 	"GET /v1/uploads/{uploadID}":         {AdminBypass: true},

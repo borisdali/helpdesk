@@ -562,6 +562,61 @@ either; see [FAULTTEST.md §4.2](FAULTTEST.md#42-from-a-drill-to-a-planning-numb
 
 ---
 
+### Captured faults
+
+A captured fault is a real incident proposed as a fault: what a customer can later replay on a verified clone against a new
+playbook version. It **runs nothing and carries no script**. It names the catalog fault whose shape the incident had
+(`based_on`, code that was already reviewed) and what the record shows about the target and the timing (`parameters`). An
+incident no catalog fault fits is kept as `no_match` with the reason and one that cannot be reproduced (a host, a network, a
+provider) as `not_reproducible`: a record that cannot be replayed is still a record and is never counted as a pass.
+
+#### `POST /api/v1/captures`
+
+Proposes a capture. Open to any authenticated user.
+
+| Body field | Meaning |
+|---|---|
+| `entry_run_id` (required), `incident_id`, `series_id`, `target_key`, `attribution`, `origin` | The incident: its entry run, the playbook series that handled it, the database, the root-cause class and `real` or `faulttest`. |
+| `kind` (required) | `persistent` (the state is in the data), `runtime` (it is in running sessions) or `environmental`. |
+| `status` (required) | What it is born as: `proposed`, `no_match` or `not_reproducible`. Never `approved` or `rejected`: those are decisions. |
+| `based_on`, `match_basis` | A `proposed` capture names the catalog fault (`based_on`) and how it matched: `series` or `series+class` when the incident's class is also the one the fault is certified to produce. An environmental failure is never `proposed`. |
+| `reason` | Required for `no_match` and `not_reproducible`: why no fault fits or because what it cannot be reproduced. |
+| `parameters`, `evidence`, `fidelity` | Short values from the record (a recovery target), quoted facts the capture rests on (at most 12 of 400 characters) and what a replay will not reproduce. |
+| `hops` | The runs the capture rests on, each `{run_id, series_id, model_name, agent_build, mixed_models, usage_reported}` ([run usage](#get-apiv1fleetplaybook-runsrunidusage)). A replay refuses a hop with no model on record or a mixed one. |
+
+What the server does, whatever the body says: it chooses `capture_id` (`cf_…`) and the time, names `proposed_by` from the
+**verified caller** and sets `proposed_unverified` when no identity provider checked the name (the default `none` provider
+takes the name from `X-User`) and ignores any review the body carries. A request from nobody it can name is refused (`403`).
+
+What it refuses, each a `400` with no record or event left behind: a `proposed` capture that names no fault; any free-text
+field (`parameters`, `evidence`, `reason`, `fidelity`, the review note) that looks like it carries a **connection string or a
+credential** (a database URL, `user:pass@host`, `password=…`, two libpq keys such as `host=… user=…`; the check prefers refusing
+a doubtful string to storing a DSN); too many or too long entries. A second capture of an incident that already has one that
+was not rejected is a `409`: a rejected capture frees the incident to be captured again and the database enforces it, so two
+writers racing for one incident cannot both succeed.
+
+Answers `201` with the record and the `audit_event_id` of its hash-covered `captured_fault` event. The event is written
+before the answer; if it cannot be written, nothing is recorded (the row is rolled back and a row that has an event is never
+removed). Editing a capture afterwards breaks the audit chain.
+
+#### `GET /api/v1/captures` and `GET /api/v1/captures/{captureID}`
+
+Filters: `status`, `based_on`, `series_id`, `incident_id`, `limit` (default 100). Newest first; an empty list is `[]`.
+
+#### `POST /api/v1/captures/{captureID}/approve` and `/reject`
+
+Decides a `proposed` capture. **Requires the `dba_lead` role** (or `admin`), on the gateway and on the audit service and
+**a verified identity**: with no provider enforcing (`HELPDESK_IDENTITY_PROVIDER=static` or `jwt` is needed), the name on a
+decision would be the caller's own word, so it is refused (`403`) and never recorded as unverified. Body `{"note": "..."}`:
+required for a rejection (a rejection says why, so the next person does not repeat it), optional for an approval.
+
+Answers `200` with the decided capture and the id of a new `captured_fault` event that carries it as it then stood. Only a
+proposal can be decided: a second decision, of either kind, is a `409`; an unknown capture is a `404`. Two reviewers deciding
+at once cannot both win. If the decision was stored but its event could not be written, the answer is `500` and says so: the
+decision should not be relied on until an administrator has looked.
+
+---
+
 ### Governance endpoints (gateway → auditd proxies)
 
 All `/api/v1/governance/*` endpoints require `auditd` to be running and `HELPDESK_AUDIT_URL` set. When not configured they return `{"enabled": false, ...}`. Query parameters are forwarded verbatim to auditd.

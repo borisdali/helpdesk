@@ -1,0 +1,286 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"helpdesk/internal/audit"
+	"helpdesk/internal/authz"
+	"helpdesk/internal/identity"
+)
+
+type captureRig struct {
+	srv   *capturedFaultServer
+	store *audit.Store
+}
+
+func newCaptureRig(t *testing.T) *captureRig {
+	t.Helper()
+	store, err := audit.NewStore(audit.StoreConfig{DBPath: filepath.Join(t.TempDir(), "test.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	cs, err := audit.NewCaptureStore(store.DB(), store.IsPostgres())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &captureRig{srv: &capturedFaultServer{store: cs, auditStore: store}, store: store}
+}
+
+var (
+	// A person an identity provider checked (static, api_key or jwt).
+	verifiedLead = identity.ResolvedPrincipal{UserID: "lead@example.com", AuthMethod: "static", Roles: []string{"dba_lead"}}
+	verifiedDana = identity.ResolvedPrincipal{UserID: "dana@example.com", AuthMethod: "static", Roles: []string{"dba"}}
+	// The "none" provider: the name is whatever X-User said.
+	unverifiedBob = identity.ResolvedPrincipal{UserID: "bob@example.com", AuthMethod: "header"}
+)
+
+func capReq(method, path, body, captureID string, p identity.ResolvedPrincipal) *http.Request {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if captureID != "" {
+		req.SetPathValue("captureID", captureID)
+	}
+	return req.WithContext(authz.WithPrincipal(req.Context(), p))
+}
+
+func run(h http.HandlerFunc, req *http.Request) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	h(w, req)
+	return w
+}
+
+const goodProposal = `{"entry_run_id":"plr_h1","incident_id":"inc_h1","series_id":"pbs_pgbackrest_pitr_triage","target_key":"prod",
+"attribution":"dropped-table","origin":"real","kind":"persistent","status":"proposed","based_on":"db-pitr-dropped-table","match_basis":"series+class",
+"parameters":{"recovery_target":"2026-12-01 02:57:00+00"},"evidence":["relation \"orders\" does not exist"],
+"hops":[{"run_id":"plr_h1","series_id":"pbs_pgbackrest_pitr_triage","model_name":"claude-haiku-4-5","agent_build":"v0.37.0-a","usage_reported":true}]}`
+
+func propose(t *testing.T, rig *captureRig, body string, p identity.ResolvedPrincipal) (*httptest.ResponseRecorder, audit.CapturedFault) {
+	t.Helper()
+	w := run(rig.srv.handleProposeCapture, capReq(http.MethodPost, "/v1/captures", body, "", p))
+	var c audit.CapturedFault
+	_ = json.Unmarshal(w.Body.Bytes(), &c)
+	return w, c
+}
+
+func captureEvents(t *testing.T, s *audit.Store) []audit.CapturedFault {
+	t.Helper()
+	evs, err := s.Query(context.Background(), audit.QueryOptions{EventType: audit.EventTypeCapturedFault, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []audit.CapturedFault
+	for i := len(evs) - 1; i >= 0; i-- { // oldest first
+		if evs[i].CapturedFault != nil {
+			out = append(out, *evs[i].CapturedFault)
+		}
+	}
+	return out
+}
+
+func TestProposeCapture_NamesTheProposerFromTheVerifiedCallerAndWritesAnEvent(t *testing.T) {
+	rig := newCaptureRig(t)
+	// The body claims another proposer, an approval and a time: the server decides all of them.
+	body := strings.Replace(goodProposal, `"kind"`, `"proposed_by":"mallory@example.com","reviewed_by":"lead@example.com","review_note":"fine","capture_id":"cf_mine","audit_event_id":"evt_fake","proposed_unverified":true,"kind"`, 1)
+	w, c := propose(t, rig, body, verifiedDana)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("%d: %s", w.Code, w.Body.String())
+	}
+	if c.ProposedBy != "dana@example.com" || c.ProposedUnverified || c.ReviewedBy != "" || c.ReviewNote != "" || c.Status != audit.CaptureProposed {
+		t.Errorf("the body's claims were kept: %+v", c)
+	}
+	if c.CaptureID == "cf_mine" || !strings.HasPrefix(c.CaptureID, "cf_") || c.AuditEventID == "" || c.AuditEventID == "evt_fake" {
+		t.Errorf("ids: capture %q, event %q: the server chooses both", c.CaptureID, c.AuditEventID)
+	}
+	if evs := captureEvents(t, rig.store); len(evs) != 1 || evs[0].CaptureID != c.CaptureID || evs[0].ProposedBy != "dana@example.com" || evs[0].BasedOn != "db-pitr-dropped-table" {
+		t.Errorf("events = %+v, want one for this capture", evs)
+	}
+	// It reads back, with the event's id.
+	got := run(rig.srv.handleGetCapture, capReq(http.MethodGet, "/x", "", c.CaptureID, verifiedDana))
+	var read audit.CapturedFault
+	_ = json.Unmarshal(got.Body.Bytes(), &read)
+	if got.Code != http.StatusOK || read.AuditEventID != c.AuditEventID || read.Hops[0].ModelName != "claude-haiku-4-5" {
+		t.Errorf("read back: %d %+v", got.Code, read)
+	}
+}
+
+func TestProposeCapture_WithNoIdentityEnforcedTheNameIsMarkedUnverified(t *testing.T) {
+	rig := newCaptureRig(t)
+	w, c := propose(t, rig, goodProposal, unverifiedBob)
+	if w.Code != http.StatusCreated || c.ProposedBy != "bob@example.com" || !c.ProposedUnverified {
+		t.Errorf("%d %+v: want recorded, by bob, marked unverified", w.Code, c)
+	}
+	if evs := captureEvents(t, rig.store); len(evs) != 1 || !evs[0].ProposedUnverified {
+		t.Errorf("the event must say the name is unverified: %+v", evs)
+	}
+}
+
+func TestProposeCapture_RefusesWhatItMust(t *testing.T) {
+	rig := newCaptureRig(t)
+	nobody := identity.ResolvedPrincipal{Service: "gateway", AuthMethod: "api_key"} // X-User matched no user
+	if w, _ := propose(t, rig, goodProposal, nobody); w.Code != http.StatusForbidden {
+		t.Errorf("a service account acting for nobody: %d %s, want 403", w.Code, w.Body.String())
+	}
+	if w, _ := propose(t, rig, `{not json`, verifiedDana); w.Code != http.StatusBadRequest {
+		t.Errorf("a body that does not parse: %d, want 400", w.Code)
+	}
+	bad := strings.Replace(goodProposal, `"based_on":"db-pitr-dropped-table",`, ``, 1)
+	if w, _ := propose(t, rig, bad, verifiedDana); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "based_on") {
+		t.Errorf("a proposal that names no fault: %d %s, want 400 about based_on", w.Code, w.Body.String())
+	}
+	leak := strings.Replace(goodProposal, `"relation \"orders\" does not exist"`, `"the app used postgres://app:s3cret@db1/orders"`, 1)
+	if w, _ := propose(t, rig, leak, verifiedDana); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "connection string") {
+		t.Errorf("evidence that carries a DSN: %d %s, want 400", w.Code, w.Body.String())
+	}
+	born := strings.Replace(goodProposal, `"status":"proposed"`, `"status":"approved"`, 1)
+	if w, _ := propose(t, rig, born, verifiedDana); w.Code != http.StatusBadRequest {
+		t.Errorf("a capture born approved: %d, want 400", w.Code)
+	}
+	if evs := captureEvents(t, rig.store); len(evs) != 0 {
+		t.Errorf("%d event(s) left by refused proposals", len(evs))
+	}
+	// The same incident twice is a conflict, and leaves no second event.
+	if w, _ := propose(t, rig, goodProposal, verifiedDana); w.Code != http.StatusCreated {
+		t.Fatalf("first: %d", w.Code)
+	}
+	if w, _ := propose(t, rig, goodProposal, verifiedDana); w.Code != http.StatusConflict {
+		t.Errorf("second capture of the same incident: %d, want 409", w.Code)
+	}
+	if evs := captureEvents(t, rig.store); len(evs) != 1 {
+		t.Errorf("%d events after a refused duplicate, want 1: a capture that does not exist must not have an event", len(evs))
+	}
+}
+
+// A capture whose event cannot be written is rolled back: a row with no event is not the authority, and must not stay.
+func TestProposeCapture_AnEventThatCannotBeWrittenLeavesNothingBehind(t *testing.T) {
+	rig := newCaptureRig(t)
+	rig.srv.recordEvent = func(context.Context, *audit.Event) error { return errors.New("disk full") }
+	w, _ := propose(t, rig, goodProposal, verifiedDana)
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "nothing was recorded") {
+		t.Errorf("%d %s, want 500 saying nothing was recorded", w.Code, w.Body.String())
+	}
+	if l, _ := rig.srv.store.List(audit.CaptureQuery{}); len(l) != 0 {
+		t.Errorf("%d row(s) left without an event", len(l))
+	}
+	// And the incident can be captured once the event can be written: the failed attempt did not hold it.
+	rig.srv.recordEvent = nil
+	if w, _ := propose(t, rig, goodProposal, verifiedDana); w.Code != http.StatusCreated {
+		t.Errorf("after the failure: %d %s, want 201", w.Code, w.Body.String())
+	}
+}
+
+func decide(t *testing.T, rig *captureRig, verb, id, body string, p identity.ResolvedPrincipal) *httptest.ResponseRecorder {
+	t.Helper()
+	d := audit.CaptureApproved
+	if verb == "reject" {
+		d = audit.CaptureRejected
+	}
+	return run(rig.srv.review(d), capReq(http.MethodPost, "/x", body, id, p))
+}
+
+func TestReviewCapture_ApproveAndRejectNameTheVerifiedPersonAndWriteAnEvent(t *testing.T) {
+	rig := newCaptureRig(t)
+	_, c := propose(t, rig, goodProposal, verifiedDana)
+
+	if w := decide(t, rig, "reject", c.CaptureID, ``, verifiedLead); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "says why") {
+		t.Errorf("a rejection with no reason: %d %s, want 400", w.Code, w.Body.String())
+	}
+	if w := decide(t, rig, "approve", c.CaptureID, `{"note":"checked on `+"postgres://u:p@h/db"+`"}`, verifiedLead); w.Code != http.StatusBadRequest {
+		t.Errorf("a note with a DSN: %d, want 400 (and not a 500)", w.Code)
+	}
+	if got, _ := rig.srv.store.Get(c.CaptureID); got.Status != audit.CaptureProposed {
+		t.Fatalf("a refused decision changed the capture: %+v", got)
+	}
+
+	w := decide(t, rig, "approve", c.CaptureID, `{"note":"same shape as the dropped-table drill"}`, verifiedLead)
+	var rec audit.CapturedFault
+	_ = json.Unmarshal(w.Body.Bytes(), &rec)
+	if w.Code != http.StatusOK || rec.Status != audit.CaptureApproved || rec.ReviewedBy != "lead@example.com" || rec.ReviewNote == "" || rec.AuditEventID == "" {
+		t.Fatalf("approve: %d %+v", w.Code, rec)
+	}
+	evs := captureEvents(t, rig.store)
+	if len(evs) != 2 || evs[1].Status != audit.CaptureApproved || evs[1].ReviewedBy != "lead@example.com" || evs[0].Status != audit.CaptureProposed {
+		t.Errorf("events = %+v, want the proposal then the approval, each as it stood", evs)
+	}
+	// An approval with no body at all is allowed to carry no note.
+	_, c2 := propose(t, rig, strings.Replace(goodProposal, "plr_h1", "plr_h2", -1), verifiedDana)
+	if w := decide(t, rig, "approve", c2.CaptureID, ``, verifiedLead); w.Code != http.StatusOK {
+		t.Errorf("an approval with no body: %d %s, want 200", w.Code, w.Body.String())
+	}
+	// Decided once: a second decision, of either kind, is a conflict; an unknown capture is a 404.
+	for _, verb := range []string{"approve", "reject"} {
+		if w := decide(t, rig, verb, c.CaptureID, `{"note":"again"}`, verifiedLead); w.Code != http.StatusConflict {
+			t.Errorf("%s of a decided capture: %d, want 409", verb, w.Code)
+		}
+	}
+	if w := decide(t, rig, "approve", "cf_nope", ``, verifiedLead); w.Code != http.StatusNotFound {
+		t.Errorf("an unknown capture: %d, want 404", w.Code)
+	}
+}
+
+// Deciding is refused, not recorded as unverified, when no provider checks who is asking.
+func TestReviewCapture_IsRefusedWhenNoIdentityIsEnforced(t *testing.T) {
+	rig := newCaptureRig(t)
+	_, c := propose(t, rig, goodProposal, unverifiedBob)
+	for _, verb := range []string{"approve", "reject"} {
+		w := decide(t, rig, verb, c.CaptureID, `{"note":"x"}`, unverifiedBob)
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "identity provider") {
+			t.Errorf("%s with none enforcing: %d %s, want 403 saying an identity provider is needed", verb, w.Code, w.Body.String())
+		}
+	}
+	nobody := identity.ResolvedPrincipal{Service: "gateway", AuthMethod: "api_key"}
+	if w := decide(t, rig, "approve", c.CaptureID, ``, nobody); w.Code != http.StatusForbidden {
+		t.Errorf("a service account acting for nobody: %d, want 403", w.Code)
+	}
+	if got, _ := rig.srv.store.Get(c.CaptureID); got.Status != audit.CaptureProposed {
+		t.Errorf("a refused decision changed the capture: %+v", got)
+	}
+	if evs := captureEvents(t, rig.store); len(evs) != 1 {
+		t.Errorf("%d events, want only the proposal's", len(evs))
+	}
+}
+
+// If the decision's event cannot be written the caller is told, loudly: the decision stands in the table and has no event.
+func TestReviewCapture_AnEventThatCannotBeWrittenIsReportedNotHidden(t *testing.T) {
+	rig := newCaptureRig(t)
+	_, c := propose(t, rig, goodProposal, verifiedDana)
+	rig.srv.recordEvent = func(context.Context, *audit.Event) error { return errors.New("disk full") }
+	w := decide(t, rig, "approve", c.CaptureID, ``, verifiedLead)
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "audit event") {
+		t.Errorf("%d %s, want 500 saying the event was not recorded", w.Code, w.Body.String())
+	}
+}
+
+func TestListCaptures_FiltersAndReturnsAnEmptyListNotNull(t *testing.T) {
+	rig := newCaptureRig(t)
+	w := run(rig.srv.handleListCaptures, capReq(http.MethodGet, "/v1/captures", "", "", verifiedDana))
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "[]" {
+		t.Errorf("an empty list: %d %q, want 200 and []", w.Code, w.Body.String())
+	}
+	propose(t, rig, goodProposal, verifiedDana)
+	propose(t, rig, strings.Replace(strings.Replace(goodProposal, "plr_h1", "plr_h2", -1), "db-pitr-dropped-table", "db-other", 1), verifiedDana)
+	list := func(q string) []audit.CapturedFault {
+		w := run(rig.srv.handleListCaptures, capReq(http.MethodGet, "/v1/captures?"+q, "", "", verifiedDana))
+		var out []audit.CapturedFault
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out
+	}
+	if n := len(list("")); n != 2 {
+		t.Errorf("all: %d, want 2", n)
+	}
+	if l := list("based_on=db-other"); len(l) != 1 || l[0].EntryRunID != "plr_h2" {
+		t.Errorf("based_on filter: %+v", l)
+	}
+	if n := len(list("status=approved")); n != 0 {
+		t.Errorf("status filter: %d, want 0", n)
+	}
+	if w := run(rig.srv.handleGetCapture, capReq(http.MethodGet, "/x", "", "cf_nope", verifiedDana)); w.Code != http.StatusNotFound {
+		t.Errorf("an unknown capture: %d, want 404", w.Code)
+	}
+}

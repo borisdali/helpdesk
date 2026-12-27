@@ -68,6 +68,10 @@ func ComputeEventHash(event *Event) string {
 		// estimator can read the durations, so they must not be editable. Omitted when nil, so no existing
 		// event's hash changes.
 		Exercise *ExerciseRecord `json:"exercise,omitempty"`
+		// CapturedFault is covered because it is the record that a real incident was proposed as a fault and that a named
+		// person approved or rejected it: editing the fault it is based on, the parameters or who decided afterwards must
+		// break the chain. Omitted when nil, so no existing event's hash changes.
+		CapturedFault *CapturedFault `json:"captured_fault,omitempty"`
 	}{
 		EventID:     event.EventID,
 		Timestamp:   event.Timestamp.Format("2006-01-02T15:04:05.999999999Z07:00"),
@@ -91,6 +95,7 @@ func ComputeEventHash(event *Event) string {
 		ChainCheckpoint:    event.ChainCheckpoint,
 		PostmortemClosure:  event.PostmortemClosure,
 		Exercise:           event.Exercise,
+		CapturedFault:      event.CapturedFault,
 	}
 
 	data, err := json.Marshal(hashInput)
