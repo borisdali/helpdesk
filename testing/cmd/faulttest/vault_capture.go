@@ -25,6 +25,7 @@ type captureCandidate struct {
 	FaultID, FaultName, Impact, Source string
 	Basis                              string // audit.CaptureMatchSeries or CaptureMatchSeriesClass; "" for a conflict
 	CertClass                          string // the class the fault is certified to produce, "" when no cert says
+	FaultRemediation                   string // the playbook the fault declares as its remediation, "" when it declares none
 	Conflict                           bool   // the fault cannot be a replay of this incident: Why says why
 	Why                                string // for a conflict: what rules the fault out
 }
@@ -105,16 +106,27 @@ func matchCatalog(series, attribution, recoveryTarget string, cat *faultlib.Cata
 	if cat == nil || strings.TrimSpace(series) == "" {
 		return nil
 	}
-	classes := certClasses(certs)
+	out := candidatesFor(series, attribution, recoveryTarget, cat, certClasses(certs), true)
+	sortCandidates(out)
+	return out
+}
+
+// candidatesFor lists the faults whose diagnosis playbook is series. compareClass says whether the incident's class can be set
+// against a fault's certified class, which it can only when series is the incident's entry series: the incident's class is from the
+// ENTRY playbook's list, and a fault's certified class from its own series' list.
+func candidatesFor(series, attribution, recoveryTarget string, cat *faultlib.Catalog, classes map[string]string, compareClass bool) []captureCandidate {
 	attribution = strings.TrimSpace(attribution)
-	known := attribution != "" && !strings.EqualFold(attribution, "UNKNOWN")
+	known := compareClass && attribution != "" && !strings.EqualFold(attribution, "UNKNOWN")
 	targetType := recoveryTargetType(recoveryTarget)
 	var out []captureCandidate
 	for _, f := range cat.Failures {
 		if f.DiagnosisPlaybookSeriesID != series {
 			continue
 		}
-		cand := captureCandidate{FaultID: f.ID, FaultName: f.Name, Impact: f.EffectiveImpact(), Source: f.Source, CertClass: classes[f.ID]}
+		cand := captureCandidate{FaultID: f.ID, FaultName: f.Name, Impact: f.EffectiveImpact(), Source: f.Source, FaultRemediation: f.Remediation.PlaybookID}
+		if compareClass {
+			cand.CertClass = classes[f.ID]
+		}
 		switch {
 		case targetType != "" && f.PITR != nil && f.PITR.Type() != targetType:
 			cand.Conflict = true
@@ -124,19 +136,29 @@ func matchCatalog(series, attribution, recoveryTarget string, cat *faultlib.Cata
 		case known && cand.CertClass != "":
 			cand.Conflict = true
 			cand.Why = fmt.Sprintf("it is certified to produce %q and this incident was %q", cand.CertClass, attribution)
+		case !compareClass:
+			cand.Basis = audit.CaptureMatchChain
 		default:
 			cand.Basis = audit.CaptureMatchSeries
 		}
 		out = append(out, cand)
 	}
+	return out
+}
+
+// sortCandidates puts the strongest first: series and class, then series, then a later hop of the chain, a ruled-out fault last; the
+// fault id breaks a tie so that the choice is stable.
+func sortCandidates(out []captureCandidate) {
 	rank := func(c captureCandidate) int {
 		switch {
 		case c.Conflict:
-			return 2
+			return 3
 		case c.Basis == audit.CaptureMatchSeriesClass:
 			return 0
+		case c.Basis == audit.CaptureMatchSeries:
+			return 1
 		}
-		return 1
+		return 2
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if ri, rj := rank(out[i]), rank(out[j]); ri != rj {
@@ -144,6 +166,84 @@ func matchCatalog(series, attribution, recoveryTarget string, cat *faultlib.Cata
 		}
 		return out[i].FaultID < out[j].FaultID // a stable choice among equals
 	})
+}
+
+// captureChain is the series an incident passed through: the entry playbook, the later diagnostic hops (an escalation or a
+// transition into another triage) and the terminal remediation, when there is one.
+type captureChain struct {
+	Entry       string
+	Later       []string // distinct, in order, never the entry
+	Remediation string   // "" when the chain did not reach a remediation run
+}
+
+func chainOf(n *incidentNarrative) captureChain {
+	ch := captureChain{Entry: n.Triage.Playbook}
+	seen := map[string]bool{ch.Entry: true}
+	for _, e := range n.Escalations {
+		if e.Playbook != "" && !seen[e.Playbook] {
+			seen[e.Playbook] = true
+			ch.Later = append(ch.Later, e.Playbook)
+		}
+	}
+	if n.Remediation != nil {
+		ch.Remediation = n.Remediation.Playbook
+	}
+	return ch
+}
+
+// has says whether a series is anywhere in the chain.
+func (c captureChain) has(series string) bool {
+	if series == "" {
+		return false
+	}
+	if series == c.Entry || series == c.Remediation {
+		return true
+	}
+	for _, s := range c.Later {
+		if s == series {
+			return true
+		}
+	}
+	return false
+}
+
+// path is the chain in the order it ran: "entry → later → remediation".
+func (c captureChain) path() string {
+	parts := []string{blankOr(c.Entry, "(no entry series)")}
+	parts = append(parts, c.Later...)
+	if c.Remediation != "" {
+		parts = append(parts, c.Remediation)
+	}
+	return strings.Join(parts, " → ")
+}
+
+// matchChain is matchCatalog over the whole chain. The entry series' faults are matched as before (series, or series and class); the
+// faults of the LATER diagnostic hops are added with the weakest basis, chain, since the incident's class cannot be set against
+// theirs. Then the remediation is cross-checked: a fault that declares the playbook that remediates it, when the incident had a
+// remediation run and that playbook is nowhere in its chain, cannot be this incident's shape, whatever its diagnosis series says.
+// That is what stops a wrong entry triage from proposing its own faults with confidence: the wrong triage's faults name a remediation
+// the incident never used. A fault that declares no remediation playbook says nothing, and neither does an incident that never
+// reached a remediation run (what fixed it is not on record).
+func matchChain(ch captureChain, attribution, recoveryTarget string, cat *faultlib.Catalog, certs []audit.FaultStabilityCert) []captureCandidate {
+	if cat == nil || strings.TrimSpace(ch.Entry) == "" {
+		return nil
+	}
+	classes := certClasses(certs)
+	out := candidatesFor(ch.Entry, attribution, recoveryTarget, cat, classes, true)
+	for _, later := range ch.Later {
+		out = append(out, candidatesFor(later, attribution, recoveryTarget, cat, classes, false)...)
+	}
+	if ch.Remediation != "" {
+		for i := range out {
+			c := &out[i]
+			if c.Conflict || c.FaultRemediation == "" || ch.has(c.FaultRemediation) {
+				continue
+			}
+			c.Conflict, c.Basis = true, ""
+			c.Why = fmt.Sprintf("it is remediated by %s, which is nowhere in this incident's chain (%s)", c.FaultRemediation, ch.path())
+		}
+	}
+	sortCandidates(out)
 	return out
 }
 
@@ -261,6 +361,24 @@ func captureParameters(n *incidentNarrative) map[string]string {
 	return params
 }
 
+// feedbackNotes says when an operator marked a diagnosis or a remediation of this incident WRONG: the series that handled it may
+// then not describe the failure, and a capture must not look more certain than the people who handled it were.
+func feedbackNotes(n *incidentNarrative) []string {
+	var out []string
+	for _, fb := range n.Feedback {
+		if fb.VerdictCorrect == nil || *fb.VerdictCorrect {
+			continue
+		}
+		what := blankOr(fb.FeedbackType, "triage")
+		who := ""
+		if fb.Operator != "" {
+			who = " by " + fb.Operator
+		}
+		out = append(out, fmt.Sprintf("an operator marked the %s of run %s wrong%s: the series that handled this incident may not describe the failure, so read the match with that in mind", what, blankOr(fb.RunID, n.Triage.RunID), who))
+	}
+	return out
+}
+
 // buildCapture builds the capture of an incident. notReproducible, when not empty, is a person's statement that the failure cannot
 // be reproduced and why: the capture is kept as that, and no match is made.
 func buildCapture(n *incidentNarrative, cat *faultlib.Catalog, certs []audit.FaultStabilityCert, notReproducible string, now time.Time) (*captureResult, error) {
@@ -295,7 +413,11 @@ func buildCapture(n *incidentNarrative, cat *faultlib.Catalog, certs []audit.Fau
 	}
 
 	params := captureParameters(n)
-	cands := matchCatalog(n.Triage.Playbook, c.Attribution, params["recovery_target"], cat, certs)
+	chain := chainOf(n)
+	cands := matchChain(chain, c.Attribution, params["recovery_target"], cat, certs)
+	for _, note := range feedbackNotes(n) {
+		res.Notes = append(res.Notes, note)
+	}
 	var usable []captureCandidate
 	for _, cd := range cands {
 		if !cd.Conflict {
@@ -306,13 +428,13 @@ func buildCapture(n *incidentNarrative, cat *faultlib.Catalog, certs []audit.Fau
 		c.Status = audit.CaptureNoMatch
 		switch {
 		case len(cands) == 0:
-			c.Reason = fmt.Sprintf("no catalog fault names the entry series %s as its diagnosis playbook", blankOr(n.Triage.Playbook, "(none recorded)"))
+			c.Reason = fmt.Sprintf("no catalog fault names a series this incident's chain passed through as its diagnosis playbook (%s)", chain.path())
 		default:
 			var parts []string
 			for _, cd := range cands {
 				parts = append(parts, cd.FaultID+": "+cd.Why)
 			}
-			c.Reason = fmt.Sprintf("every catalog fault of series %s is ruled out: %s", n.Triage.Playbook, strings.Join(parts, "; "))
+			c.Reason = fmt.Sprintf("every catalog fault that names a series of this incident's chain (%s) is ruled out: %s", chain.path(), strings.Join(parts, "; "))
 			res.Others = cands
 		}
 		res.Capture = c
@@ -333,6 +455,23 @@ func buildCapture(n *incidentNarrative, cat *faultlib.Catalog, certs []audit.Fau
 			res.Notes = append(res.Notes, "matched on the entry series only: the incident has no root-cause class to compare")
 		case best.CertClass == "":
 			res.Notes = append(res.Notes, fmt.Sprintf("matched on the entry series only: no cert says what class %s produces, so the incident's class %q could not be compared", best.FaultID, c.Attribution))
+		}
+	}
+	if best.Basis == audit.CaptureMatchChain {
+		res.Notes = append(res.Notes, fmt.Sprintf("matched on a LATER hop of the chain (%s), not on the entry series %s: the incident's class is from the entry playbook's list and cannot be set against this fault's, so this is the weakest kind of match", chain.path(), blankOr(chain.Entry, "(none recorded)")))
+	}
+	if chain.Remediation == "" && best.FaultRemediation != "" {
+		res.Notes = append(res.Notes, fmt.Sprintf("the incident never reached a remediation run, so what fixed it could not be checked against %s, the playbook %s declares", best.FaultRemediation, best.FaultID))
+	}
+	if len(chain.Later) > 0 && best.Basis != audit.CaptureMatchChain {
+		var also []string
+		for _, cd := range usable {
+			if cd.Basis == audit.CaptureMatchChain {
+				also = append(also, cd.FaultID)
+			}
+		}
+		if len(also) > 0 {
+			res.Notes = append(res.Notes, fmt.Sprintf("the chain went on past the entry triage (%s): faults of the later hops were also considered and are listed (%s)", chain.path(), strings.Join(also, ", ")))
 		}
 	}
 	if equal := countBasis(usable, best.Basis); equal > 1 {

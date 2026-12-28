@@ -88,6 +88,9 @@ func renderCapture(w io.Writer, res *captureResult) {
 	fmt.Fprintf(w, "Capture of incident %s (entry run %s)\n", blankOr(c.IncidentID, "no incident record"), c.EntryRunID)
 	fmt.Fprintf(w, "  Database:   %s\n", blankOr(c.TargetKey, "not recorded"))
 	fmt.Fprintf(w, "  Series:     %s\n", blankOr(c.SeriesID, "not recorded"))
+	if p := hopPath(c.Hops); strings.Contains(p, "→") {
+		fmt.Fprintf(w, "  Path:       %s\n", p) // entry triage → later hops → what resolved it
+	}
 	fmt.Fprintf(w, "  Class:      %s\n", blankOr(c.Attribution, "not attributed"))
 	fmt.Fprintf(w, "  Origin:     %s\n", blankOr(c.Origin, "not recorded"))
 	fmt.Fprintln(w)
@@ -100,8 +103,11 @@ func renderCapture(w io.Writer, res *captureResult) {
 		}
 		fmt.Fprintln(w)
 		basis := "the fault's diagnosis playbook is the series that handled the incident"
-		if c.MatchBasis == audit.CaptureMatchSeriesClass {
+		switch c.MatchBasis {
+		case audit.CaptureMatchSeriesClass:
 			basis += ", and the incident's class is the one the fault is certified to produce"
+		case audit.CaptureMatchChain:
+			basis = "the fault's diagnosis playbook is a LATER hop of the chain, not the entry series (the weakest match: the incident's class cannot be compared)"
 		}
 		fmt.Fprintf(w, "  Matched on: %s: %s\n", c.MatchBasis, basis)
 		fmt.Fprintf(w, "  Impact:     %s", c.FaultImpact)
@@ -155,6 +161,19 @@ func renderCapture(w io.Writer, res *captureResult) {
 	for _, n := range res.Notes {
 		fmt.Fprintf(w, "Note: %s\n", n)
 	}
+}
+
+// hopPath is the series the runs of an incident went through, in order, without repeating one that follows itself:
+// "entry triage → later triage → remediation". One series long it is just that series, and the render says nothing of a path.
+func hopPath(hops []audit.CaptureHop) string {
+	var parts []string
+	for _, h := range hops {
+		if h.SeriesID == "" || (len(parts) > 0 && parts[len(parts)-1] == h.SeriesID) {
+			continue
+		}
+		parts = append(parts, h.SeriesID)
+	}
+	return strings.Join(parts, " → ")
 }
 
 func sortedKeys(m map[string]string) []string {

@@ -52,6 +52,9 @@ func validCaptureFaultImpact(s string) bool {
 const (
 	CaptureMatchSeries      = "series"       // the fault's diagnosis playbook is the series that handled the incident
 	CaptureMatchSeriesClass = "series+class" // and the incident's attribution class is the one the fault is certified to produce
+	// CaptureMatchChain: the fault's diagnosis playbook is a LATER hop of the incident's chain, not the entry. The incident's class is
+	// from the entry playbook's own list, so it cannot be compared with the fault's, and this is the weakest basis of the three.
+	CaptureMatchChain = "chain"
 )
 
 // Limits: a capture is a pointer and some quoted facts, not the incident's record.
@@ -160,8 +163,8 @@ func (c CapturedFault) Validate() error {
 		if strings.TrimSpace(c.BasedOn) == "" {
 			return fmt.Errorf("a proposed capture names the catalog fault it is based on (based_on); one nothing fits is no_match")
 		}
-		if c.MatchBasis != CaptureMatchSeries && c.MatchBasis != CaptureMatchSeriesClass {
-			return fmt.Errorf("match_basis %q is not one of series, series+class", c.MatchBasis)
+		if c.MatchBasis != CaptureMatchSeries && c.MatchBasis != CaptureMatchSeriesClass && c.MatchBasis != CaptureMatchChain {
+			return fmt.Errorf("match_basis %q is not one of series, series+class, chain", c.MatchBasis)
 		}
 		if !validCaptureFaultImpact(c.FaultImpact) {
 			return fmt.Errorf("fault_impact %q is not one of %s: it is the matched fault's own impact class, copied from the catalog", c.FaultImpact, strings.Join(captureFaultImpacts, ", "))
