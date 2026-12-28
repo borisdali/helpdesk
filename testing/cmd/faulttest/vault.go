@@ -152,8 +152,7 @@ func cmdVault(args []string) {
 		fmt.Fprintln(os.Stderr, "  budget          Show how much of a database's downtime budget its incidents have spent")
 		fmt.Fprintln(os.Stderr, "  drills          List the restore drills recorded for a database, or show one in full")
 		fmt.Fprintln(os.Stderr, "  learning        Show whether a database's restore plans are getting closer to what its restores take")
-		fmt.Fprintln(os.Stderr, "  capture         Propose a real incident as a fault to replay later: it points at the catalog fault the incident matches, and runs nothing")
-		fmt.Fprintln(os.Stderr, "  captures        List, show, approve or reject the captures on record (approving takes a dba_lead)")
+		fmt.Fprintln(os.Stderr, "  capture         Propose a real incident as a fault to replay later (it points at the catalog fault the incident matches and runs nothing); list, show, approve or reject the captures on record (approving takes a dba_lead)")
 		fmt.Fprintln(os.Stderr, "  journey         Show audit trail for a trace (tools, decisions, delegations)")
 		fmt.Fprintln(os.Stderr, "  playbook        The versions of a playbook series and what is done with them: list, versions, diff, activate, rollback, history, import, discard, suggest, suggest-update (run `vault playbook` for each; the older flat names still work)")
 		fmt.Fprintln(os.Stderr, "  calibration     Show how well diagnosis scores predict operator-confirmed accuracy")
@@ -193,10 +192,8 @@ func cmdVault(args []string) {
 		vaultLearning(args[1:])
 	case "postmortem":
 		vaultPostmortem(args[1:])
-	case "capture":
+	case "capture", "captures":
 		vaultCapture(args[1:])
-	case "captures":
-		vaultCaptures(args[1:])
 	case "chain":
 		vaultChain(args[1:])
 	case "playbook", "playbooks":

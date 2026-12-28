@@ -26,7 +26,7 @@ The Vault is the library where these Playbooks live. Tracked, versioned and cont
    - [vault drills](#vault-drills)
    - [vault learning](#vault-learning)
    - [vault postmortem](#vault-postmortem)
-   - [vault capture and vault captures](#vault-capture-and-vault-captures)
+   - [vault capture](#vault-capture)
    - [vault chain](#vault-chain)
    - [vault journey](#vault-journey) — [`--detail`: reasoning interleaved with tool calls](#--detail-reasoning-interleaved-with-tool-calls), [TOOL CALL INTEGRITY: declared vs. confirmed tool calls](#tool-call-integrity-declared-vs-confirmed-tool-calls)
    - [vault status](#vault-status)
@@ -975,17 +975,19 @@ A breach is one of three recorded comparisons: acknowledged at the gate, the inc
 
 What a postmortem is for is in [POSTMORTEM.md](POSTMORTEM.md#2-what-it-is-for) and an example of a report is at the end of [its worklist section](POSTMORTEM.md#7-the-worklist).
 
-### vault capture and vault captures
+### vault capture
 
 ```
 faulttest vault capture <run-id> [--not-reproducible "why"] [--dry-run] [--catalog file.yaml]... --operator WHO
-faulttest vault captures [list] [--status proposed|approved|rejected|no_match|not_reproducible] [--based-on FAULT]
-faulttest vault captures show <cf_id>
-faulttest vault captures approve <cf_id> [--note "..."] --operator WHO     # a dba_lead, with an identity provider enforcing
-faulttest vault captures reject  <cf_id> --note "why" --operator WHO
+faulttest vault capture list [--status proposed|approved|rejected|no_match|not_reproducible] [--based-on FAULT]
+faulttest vault capture show <cf_id>
+faulttest vault capture approve <cf_id> [--note "..."] --operator WHO     # a dba_lead, with an identity provider enforcing
+faulttest vault capture reject  <cf_id> --note "why" --operator WHO
 ```
 
-`vault capture` turns a **real incident into a proposed fault**, so that a customer can later replay the failure on a verified clone against a new playbook version. It **runs nothing and writes no script**. It points at the catalog fault whose shape the incident had and says what the record shows about it, so the code that would run is code that was already reviewed. The run is the incident's entry run (`plr_...`); `--dry-run` shows what would be proposed and sends nothing.
+A run (`plr_...`) is proposed; the four words are subcommands on the captures on record. `captures` is an alias, as `notes` is for `note`.
+
+`vault capture <run>` turns a **real incident into a proposed fault**, so that a customer can later replay the failure on a verified clone against a new playbook version. It **runs nothing and writes no script**. It points at the catalog fault whose shape the incident had and says what the record shows about it, so the code that would run is code that was already reviewed. The run is the incident's entry run (`plr_...`); `--dry-run` shows what would be proposed and sends nothing.
 
 **How the fault is chosen**   
 A catalog fault names the playbook series that diagnoses it (`diagnosis_playbook_series_id`) and that series is the key: the faults whose series is the one that handled the incident are the candidates.

@@ -40,19 +40,48 @@ type captureResult struct {
 const captureFidelity = "A replay runs the catalog fault on a verified clone, not the customer's system: its data volume, schema, " +
 	"workload and timing are not reproduced, and neither is anything the incident did that the fault does not do."
 
-// certClasses returns, for each fault, the class its most recent cert says it produces ("" when none says). A class of UNKNOWN is
-// the classifier saying it could not tell, and is no class.
+// certClasses returns, for each fault, the class its most recent certs say it produces; a fault no cert says a class for is not in
+// the map. A class of UNKNOWN is the classifier saying it could not tell, and is no class. The newest moment decides, whichever model
+// made the cert. Certs of that one moment (the same batch under two models, say) must agree on a real class to give it: when they
+// disagree, or one of them could not tell, the fault has no class rather than the class of whichever cert was listed first, since
+// the order the gateway lists certs in is not a fact about the fault.
 func certClasses(certs []audit.FaultStabilityCert) map[string]string {
-	latest := map[string]audit.FaultStabilityCert{}
+	newest := map[string]time.Time{}
 	for _, c := range certs {
-		if cur, ok := latest[c.FaultID]; !ok || c.TestedAt.After(cur.TestedAt) {
-			latest[c.FaultID] = c
+		if t, ok := newest[c.FaultID]; !ok || c.TestedAt.After(t) {
+			newest[c.FaultID] = c.TestedAt
+		}
+	}
+	type said struct {
+		class      string // the first spelling seen, for display
+		agree, any bool
+	}
+	at := map[string]*said{}
+	for _, c := range certs {
+		if !c.TestedAt.Equal(newest[c.FaultID]) {
+			continue
+		}
+		s := at[c.FaultID]
+		if s == nil {
+			s = &said{agree: true}
+			at[c.FaultID] = s
+		}
+		cls := strings.TrimSpace(c.PrimaryAttribution)
+		if cls == "" || strings.EqualFold(cls, "UNKNOWN") {
+			s.agree = false // one that could not tell is not agreement with one that could
+			continue
+		}
+		switch {
+		case !s.any:
+			s.class, s.any = cls, true
+		case !strings.EqualFold(s.class, cls):
+			s.agree = false
 		}
 	}
 	out := map[string]string{}
-	for id, c := range latest {
-		if cls := strings.TrimSpace(c.PrimaryAttribution); cls != "" && !strings.EqualFold(cls, "UNKNOWN") {
-			out[id] = cls
+	for id, s := range at {
+		if s.any && s.agree {
+			out[id] = s.class
 		}
 	}
 	return out

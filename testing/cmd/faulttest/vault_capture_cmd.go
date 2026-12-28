@@ -1,9 +1,10 @@
 package main
 
-// The command side of `faulttest vault capture` and `vault captures` (v0.37, item 4): reading the incident, the certs and the
-// catalog, building the capture (vault_capture.go), showing it and, unless it is a dry run, proposing it to the gateway; and
-// listing, showing and deciding the captures on record. A capture runs nothing: deciding one is the dba_lead's act, and the
-// gateway refuses it unless an identity provider has verified who is asking.
+// The command side of `faulttest vault capture` (v0.37, item 4): reading the incident, the certs and the catalog, building the
+// capture (vault_capture.go), showing it and, unless it is a dry run, proposing it to the gateway; and, as subcommands of the same
+// noun, listing, showing and deciding the captures on record (`captures` is an alias, as `notes` is for `note`). A run is the
+// default action and a subcommand is a word, so the two never collide: a run id starts with plr_. A capture runs nothing:
+// deciding one is the dba_lead's act, and the gateway refuses it unless an identity provider has verified who is asking.
 
 import (
 	"flag"
@@ -19,6 +20,10 @@ import (
 )
 
 const captureUsage = `Usage: faulttest vault capture <run-id> [--not-reproducible "why"] [--dry-run] [--catalog file.yaml]... --operator <you>
+       faulttest vault capture list [--status proposed|approved|rejected|no_match|not_reproducible] [--based-on fault-id]
+       faulttest vault capture show <cf_id>
+       faulttest vault capture approve <cf_id> [--note "..."] --operator <you>   (a dba_lead, with an identity provider enforcing)
+       faulttest vault capture reject <cf_id> --note "why" --operator <you>
   <run-id>            the incident's entry run (plr_...), as ` + "`vault incidents`" + ` lists it
   --not-reproducible  you say the failure cannot be reproduced (a host, a network, a provider) and why; it is kept, never counted as a pass
   --dry-run           show what would be proposed and send nothing
@@ -87,8 +92,9 @@ func renderCapture(w io.Writer, res *captureResult) {
 	fmt.Fprintf(w, "  Origin:     %s\n", blankOr(c.Origin, "not recorded"))
 	fmt.Fprintln(w)
 	switch c.Status {
-	case audit.CaptureProposed:
-		fmt.Fprintf(w, "PROPOSED as a replay of the catalog fault %s", c.BasedOn)
+	case audit.CaptureProposed, audit.CaptureApproved, audit.CaptureRejected:
+		// A decided capture was a proposal, and what it proposed is what the decision is about: it is shown the same way.
+		fmt.Fprintf(w, "%s as a replay of the catalog fault %s", strings.ToUpper(c.Status), c.BasedOn)
 		if res.Chosen != nil && res.Chosen.FaultName != "" {
 			fmt.Fprintf(w, " (%s)", res.Chosen.FaultName)
 		}
@@ -143,7 +149,7 @@ func renderCapture(w io.Writer, res *captureResult) {
 		}
 		fmt.Fprintf(w, "  %s  %s  %s\n", h.RunID, blankOr(h.SeriesID, "-"), model)
 	}
-	if c.Status == audit.CaptureProposed {
+	if c.BasedOn != "" && c.Fidelity != "" {
 		fmt.Fprintf(w, "\nWhat a replay will not reproduce: %s\n", c.Fidelity)
 	}
 	for _, n := range res.Notes {
@@ -193,12 +199,30 @@ func runCapture(out io.Writer, c *captureCLI, now time.Time) (*audit.CapturedFau
 	}
 	fmt.Fprintln(out, ".")
 	if saved.Status == audit.CaptureProposed {
-		fmt.Fprintf(out, "A dba_lead decides it: faulttest vault captures approve %s --operator <them>  (or reject, with --note)\n", saved.CaptureID)
+		fmt.Fprintf(out, "A dba_lead decides it: faulttest vault capture approve %s --operator <them>  (or reject, with --note)\n", saved.CaptureID)
 	}
 	return &saved, nil
 }
 
+// captureSubcommand says whether the arguments of `vault capture` start with one of its subcommands, and returns the rest. Anything
+// else, a run or a flag first (--dry-run plr_...), is the command that proposes: a word that is not a subcommand is not guessed at,
+// and parsing it as a run says what is wrong (it is not a plr_ id).
+func captureSubcommand(args []string) (sub string, rest []string, ok bool) {
+	if len(args) > 0 {
+		switch args[0] {
+		case "list", "show", "approve", "reject":
+			return args[0], args[1:], true
+		}
+	}
+	return "", args, false
+}
+
+// vaultCapture is `vault capture`: a subcommand when the first argument is one of the words, a run to propose otherwise.
 func vaultCapture(args []string) {
+	if sub, rest, ok := captureSubcommand(args); ok {
+		vaultCaptureSub(sub, rest)
+		return
+	}
 	c, err := parseCaptureArgs(args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -210,18 +234,9 @@ func vaultCapture(args []string) {
 	}
 }
 
-// ── vault captures: list, show, approve, reject ───────────────────────────
+// ── vault capture list, show, approve, reject ─────────────────────────────
 
-const capturesUsage = `Usage: faulttest vault captures [list] [--status proposed|approved|rejected|no_match|not_reproducible] [--based-on fault-id]
-       faulttest vault captures show <cf_id>
-       faulttest vault captures approve <cf_id> [--note "..."] --operator <you>   (a dba_lead, with an identity provider enforcing)
-       faulttest vault captures reject <cf_id> --note "why" --operator <you>`
-
-func vaultCaptures(args []string) {
-	sub := "list"
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		sub, args = args[0], args[1:]
-	}
+func vaultCaptureSub(sub string, args []string) {
 	var err error
 	switch sub {
 	case "list":
@@ -230,8 +245,6 @@ func vaultCaptures(args []string) {
 		err = runCapturesShow(os.Stdout, args)
 	case "approve", "reject":
 		err = runCapturesDecide(os.Stdout, sub, args)
-	default:
-		err = fmt.Errorf("%s", capturesUsage)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -240,7 +253,7 @@ func vaultCaptures(args []string) {
 }
 
 func runCapturesList(out io.Writer, args []string) error {
-	fs := flag.NewFlagSet("vault captures", flag.ExitOnError)
+	fs := flag.NewFlagSet("vault capture list", flag.ExitOnError)
 	var status, basedOn string
 	var limit int
 	fs.StringVar(&status, "status", "", "Only captures with this status")
@@ -274,13 +287,13 @@ func runCapturesList(out io.Writer, args []string) error {
 
 func captureID(fs *flag.FlagSet) (string, error) {
 	if len(fs.Args()) != 1 || !strings.HasPrefix(fs.Args()[0], "cf_") {
-		return "", fmt.Errorf("%s", capturesUsage)
+		return "", fmt.Errorf("%s", captureUsage)
 	}
 	return fs.Args()[0], nil
 }
 
 func runCapturesShow(out io.Writer, args []string) error {
-	fs := flag.NewFlagSet("vault captures show", flag.ExitOnError)
+	fs := flag.NewFlagSet("vault capture show", flag.ExitOnError)
 	cfg := loadConfig(fs, args)
 	id, err := captureID(fs)
 	if err != nil {
@@ -316,7 +329,7 @@ func renderStoredCapture(out io.Writer, c audit.CapturedFault) {
 }
 
 func runCapturesDecide(out io.Writer, verb string, args []string) error {
-	fs := flag.NewFlagSet("vault captures "+verb, flag.ExitOnError)
+	fs := flag.NewFlagSet("vault capture "+verb, flag.ExitOnError)
 	var note string
 	fs.StringVar(&note, "note", "", "Why (required for a rejection)")
 	cfg := loadConfig(fs, args)

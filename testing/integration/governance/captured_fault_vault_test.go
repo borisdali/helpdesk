@@ -63,7 +63,7 @@ func TestIntegration_CaptureCommands_RealClientProposesAndListsAndTheDefaultStac
 			t.Errorf("dry run lacks %q:\n%s", want, out)
 		}
 	}
-	if code, out, _ := faulttestVault(t, append([]string{"captures", "--based-on", "db-pitr-dropped-table", "--limit", "500"}, gw...)...); code != 0 || strings.Contains(out, entry) {
+	if code, out, _ := faulttestVault(t, append([]string{"capture", "list", "--based-on", "db-pitr-dropped-table", "--limit", "500"}, gw...)...); code != 0 || strings.Contains(out, entry) {
 		t.Errorf("a dry run left a capture behind (exit %d):\n%s", code, out)
 	}
 
@@ -93,12 +93,13 @@ func TestIntegration_CaptureCommands_RealClientProposesAndListsAndTheDefaultStac
 
 	// Read back with the real client, filtered and unfiltered.
 	for args, want := range map[string]bool{"--status proposed --based-on db-pitr-dropped-table": true, "--based-on db-some-other-fault": false, "--status approved": false} {
-		code, out, errs := faulttestVault(t, append(append([]string{"captures"}, strings.Fields(args)...), append(gw, "--limit", "500")...)...)
+		// The plural is the same command (an alias, as note and notes are).
+		code, out, errs := faulttestVault(t, append(append([]string{"captures", "list"}, strings.Fields(args)...), append(gw, "--limit", "500")...)...)
 		if code != 0 || strings.Contains(out, id) != want {
 			t.Errorf("captures %s: exit %d, contains the capture = %v, want %v\n%s\n%s", args, code, strings.Contains(out, id), want, out, errs)
 		}
 	}
-	if code, out, errs := faulttestVault(t, append([]string{"captures", "show", id}, gw...)...); code != 0 || !strings.Contains(out, id+": PROPOSED") || !strings.Contains(out, "UNVERIFIED") {
+	if code, out, errs := faulttestVault(t, append([]string{"capture", "show", id}, gw...)...); code != 0 || !strings.Contains(out, id+": PROPOSED") || !strings.Contains(out, "UNVERIFIED") {
 		t.Errorf("show: exit %d\n%s\n%s", code, out, errs)
 	}
 
@@ -109,7 +110,7 @@ func TestIntegration_CaptureCommands_RealClientProposesAndListsAndTheDefaultStac
 
 	// With no identity provider enforcing, nobody can decide it, and the client says why.
 	for _, verb := range []string{"approve", "reject"} {
-		code, _, errs := faulttestVault(t, append([]string{"captures", verb, id, "--note", "x", "--operator", "lead@example.com"}, gw...)...)
+		code, _, errs := faulttestVault(t, append([]string{"capture", verb, id, "--note", "x", "--operator", "lead@example.com"}, gw...)...)
 		if code != 1 || !strings.Contains(errs, "identity provider") {
 			t.Errorf("%s with no identity enforced: exit %d, stderr %q, want a refusal naming the identity provider", verb, code, errs)
 		}
@@ -164,25 +165,25 @@ func TestIntegration_CaptureCommands_UnderEnforcedIdentityADbaLeadDecidesAndADev
 
 	// A developer may propose but not decide; the refusal comes back, and nothing changes.
 	for _, verb := range []string{"approve", "reject"} {
-		code, _, errs := faulttestVault(t, append([]string{"captures", verb, id, "--note", "x", "--operator", "bob@example.com"}, gw...)...)
+		code, _, errs := faulttestVault(t, append([]string{"capture", verb, id, "--note", "x", "--operator", "bob@example.com"}, gw...)...)
 		if code != 1 || errs == "" {
 			t.Errorf("%s by a developer: exit %d, stderr %q, want a refusal", verb, code, errs)
 		}
 	}
-	if code, out, _ := faulttestVault(t, append([]string{"captures", "show", id}, gw...)...); code != 0 || !strings.Contains(out, id+": PROPOSED") {
+	if code, out, _ := faulttestVault(t, append([]string{"capture", "show", id}, gw...)...); code != 0 || !strings.Contains(out, id+": PROPOSED") {
 		t.Errorf("a refused decision changed the capture:\n%s", out)
 	}
 
 	// A dba_lead decides it, by name.
-	code, out, errs = faulttestVault(t, append([]string{"captures", "approve", id, "--note", "same shape as the drill", "--operator", "alice@example.com"}, gw...)...)
+	code, out, errs = faulttestVault(t, append([]string{"capture", "approve", id, "--note", "same shape as the drill", "--operator", "alice@example.com"}, gw...)...)
 	if code != 0 || !strings.Contains(out, id+" is now approved, decided by alice@example.com.") {
 		t.Fatalf("a dba_lead approving: exit %d\n%s\n%s", code, out, errs)
 	}
-	code, out, errs = faulttestVault(t, append([]string{"captures", "show", id}, gw...)...)
+	code, out, errs = faulttestVault(t, append([]string{"capture", "show", id}, gw...)...)
 	if code != 0 || !strings.Contains(out, id+": APPROVED") || !strings.Contains(out, "by alice@example.com: same shape as the drill") {
 		t.Errorf("show after approval: exit %d\n%s\n%s", code, out, errs)
 	}
-	if code, _, errs := faulttestVault(t, append([]string{"captures", "reject", id, "--note", "changed my mind", "--operator", "alice@example.com"}, gw...)...); code != 1 || errs == "" {
+	if code, _, errs := faulttestVault(t, append([]string{"capture", "reject", id, "--note", "changed my mind", "--operator", "alice@example.com"}, gw...)...); code != 1 || errs == "" {
 		t.Errorf("deciding twice: exit %d, stderr %q, want a refusal", code, errs)
 	}
 

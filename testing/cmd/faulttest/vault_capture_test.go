@@ -434,7 +434,7 @@ func TestRunCapture_ProposesWithTheOperatorAndSaysWhatItDid(t *testing.T) {
 		t.Errorf("calls %v, body %q", calls, post)
 	}
 	for _, want := range []string{"PROPOSED as a replay of the catalog fault db-pitr-dropped-table", "(a replay must run on a verified clone)",
-		"time=2026-12-01T02:57:00Z", "claude-haiku-4-5", "Proposed as cf_test0001 by dana@example.com", "UNVERIFIED", "vault captures approve cf_test0001"} {
+		"time=2026-12-01T02:57:00Z", "claude-haiku-4-5", "Proposed as cf_test0001 by dana@example.com", "UNVERIFIED", "vault capture approve cf_test0001"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
@@ -510,6 +510,28 @@ func TestRunCapture_NotReproducibleIsSentAsThePersonsReason(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "NOT REPRODUCIBLE, as you say") {
 		t.Errorf("output:\n%s", out.String())
+	}
+}
+
+// One command with subcommands: a word is a subcommand, a run or a flag first is the proposal, and a word that is neither is not
+// guessed at (a misspelled subcommand is an error about a run id, never a proposal of something).
+func TestCaptureSubcommand_RoutesTheWordsAndLeavesTheRestToTheProposal(t *testing.T) {
+	for _, sub := range []string{"list", "show", "approve", "reject"} {
+		got, rest, ok := captureSubcommand([]string{sub, "cf_1", "--note", "x"})
+		if !ok || got != sub || len(rest) != 3 || rest[0] != "cf_1" {
+			t.Errorf("%s: %q %v %v", sub, got, rest, ok)
+		}
+	}
+	for _, args := range [][]string{nil, {}, {"plr_abc"}, {"--dry-run", "plr_abc"}, {"--gateway", "http://x", "plr_abc"}, {"lst"}, {"approved", "cf_1"}, {"LIST"}} {
+		if sub, rest, ok := captureSubcommand(args); ok || sub != "" || len(rest) != len(args) {
+			t.Errorf("%v routed to subcommand %q (%v): only the four words are subcommands", args, sub, rest)
+		}
+	}
+	// A misspelled subcommand reaches the proposal's own parse and is refused as what it is: not a run.
+	_, srv := newFakeGateway(t)
+	_, rest, _ := captureSubcommand([]string{"lst"})
+	if _, err := parseCaptureArgs(append(rest, "--gateway", srv.URL)); err == nil || !strings.Contains(err.Error(), "list [--status") {
+		t.Errorf("a misspelled subcommand: %v, want the usage, which lists the subcommands", err)
 	}
 }
 
