@@ -1,0 +1,339 @@
+package main
+
+// The command side of `faulttest vault capture` and `vault captures` (v0.37, item 4): reading the incident, the certs and the
+// catalog, building the capture (vault_capture.go), showing it and, unless it is a dry run, proposing it to the gateway; and
+// listing, showing and deciding the captures on record. A capture runs nothing: deciding one is the dba_lead's act, and the
+// gateway refuses it unless an identity provider has verified who is asking.
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	neturl "net/url"
+	"os"
+	"strings"
+	"time"
+
+	"helpdesk/internal/audit"
+)
+
+const captureUsage = `Usage: faulttest vault capture <run-id> [--not-reproducible "why"] [--dry-run] [--catalog file.yaml]... --operator <you>
+  <run-id>            the incident's entry run (plr_...), as ` + "`vault incidents`" + ` lists it
+  --not-reproducible  you say the failure cannot be reproduced (a host, a network, a provider) and why; it is kept, never counted as a pass
+  --dry-run           show what would be proposed and send nothing
+  --catalog           a customer catalog file to match against, besides the built-in one (repeatable)`
+
+type captureCLI struct {
+	cfg             *HarnessConfig
+	runID           string
+	notReproducible string
+	dryRun          bool
+}
+
+// parseCaptureArgs reads the arguments of `vault capture`, returning an error for a bad one instead of exiting so that a test can
+// run it.
+func parseCaptureArgs(args []string) (*captureCLI, error) {
+	fs := flag.NewFlagSet("vault capture", flag.ExitOnError)
+	c := &captureCLI{}
+	fs.StringVar(&c.notReproducible, "not-reproducible", "", "You say the failure cannot be reproduced, and why: kept as not_reproducible, never derived")
+	fs.BoolVar(&c.dryRun, "dry-run", false, "Show what would be proposed and send nothing")
+	c.cfg = loadConfig(fs, args)
+	if c.cfg.GatewayURL == "" {
+		return nil, fmt.Errorf("--gateway URL is required for vault capture")
+	}
+	if len(fs.Args()) != 1 || !strings.HasPrefix(fs.Args()[0], "plr_") {
+		return nil, fmt.Errorf("%s", captureUsage)
+	}
+	c.runID = fs.Args()[0]
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "not-reproducible" })
+	if given && strings.TrimSpace(c.notReproducible) == "" {
+		return nil, fmt.Errorf("--not-reproducible is empty: say why the failure cannot be reproduced")
+	}
+	return c, nil
+}
+
+// gatherCapture reads what a capture is built from and builds it. The certs are context: when they cannot be read the capture is
+// still built, on the series alone, and says so.
+func gatherCapture(cfg *HarnessConfig, runID, notReproducible string, now time.Time) (*captureResult, error) {
+	n, err := fetchIncidentNarrative(cfg.GatewayURL, cfg.GatewayAPIKey, runID)
+	if err != nil {
+		return nil, err
+	}
+	cat, err := loadActiveCatalog(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("could not load the fault catalog: %w", err)
+	}
+	certs, cerr := fetchAllCerts(cfg.GatewayURL, cfg.GatewayAPIKey)
+	res, err := buildCapture(n, cat, certs, notReproducible, now)
+	if err != nil {
+		return nil, err
+	}
+	if cerr != nil {
+		res.Notes = append(res.Notes, fmt.Sprintf("the certs could not be read (%v): faults were matched on the entry series alone", cerr))
+	}
+	return res, nil
+}
+
+// renderCapture says what a capture is, in the words a reviewer needs: what it points at and why, what it rests on, and what it
+// does not say.
+func renderCapture(w io.Writer, res *captureResult) {
+	c := res.Capture
+	fmt.Fprintf(w, "Capture of incident %s (entry run %s)\n", blankOr(c.IncidentID, "no incident record"), c.EntryRunID)
+	fmt.Fprintf(w, "  Database:   %s\n", blankOr(c.TargetKey, "not recorded"))
+	fmt.Fprintf(w, "  Series:     %s\n", blankOr(c.SeriesID, "not recorded"))
+	fmt.Fprintf(w, "  Class:      %s\n", blankOr(c.Attribution, "not attributed"))
+	fmt.Fprintf(w, "  Origin:     %s\n", blankOr(c.Origin, "not recorded"))
+	fmt.Fprintln(w)
+	switch c.Status {
+	case audit.CaptureProposed:
+		fmt.Fprintf(w, "PROPOSED as a replay of the catalog fault %s", c.BasedOn)
+		if res.Chosen != nil && res.Chosen.FaultName != "" {
+			fmt.Fprintf(w, " (%s)", res.Chosen.FaultName)
+		}
+		fmt.Fprintln(w)
+		basis := "the fault's diagnosis playbook is the series that handled the incident"
+		if c.MatchBasis == audit.CaptureMatchSeriesClass {
+			basis += ", and the incident's class is the one the fault is certified to produce"
+		}
+		fmt.Fprintf(w, "  Matched on: %s: %s\n", c.MatchBasis, basis)
+		fmt.Fprintf(w, "  Impact:     %s", c.FaultImpact)
+		if c.FaultImpact != "runtime" {
+			fmt.Fprint(w, " (a replay must run on a verified clone)")
+		}
+		fmt.Fprintln(w)
+		if res.Chosen != nil && res.Chosen.Source != "" {
+			fmt.Fprintf(w, "  Catalog:    %s\n", res.Chosen.Source)
+		}
+		for _, k := range sortedKeys(c.Parameters) {
+			fmt.Fprintf(w, "  %-11s %s\n", k+":", c.Parameters[k])
+		}
+	case audit.CaptureNoMatch:
+		fmt.Fprintln(w, "NO MATCH: no catalog fault fits, and the record is kept")
+		fmt.Fprintf(w, "  Why:        %s\n", c.Reason)
+	case audit.CaptureNotReproducible:
+		fmt.Fprintln(w, "NOT REPRODUCIBLE, as you say: kept as a record, and never counted as a pass")
+		fmt.Fprintf(w, "  Because:    %s\n", c.Reason)
+	}
+	if len(res.Others) > 0 {
+		fmt.Fprintln(w, "\nOther faults of this series:")
+		for _, o := range res.Others {
+			if o.Conflict {
+				fmt.Fprintf(w, "  %s: ruled out, %s\n", o.FaultID, o.Why)
+			} else {
+				fmt.Fprintf(w, "  %s: matched as well (%s), not chosen\n", o.FaultID, o.Basis)
+			}
+		}
+	}
+	if len(c.Evidence) > 0 {
+		fmt.Fprintln(w, "\nIt rests on (verified evidence only):")
+		for _, e := range c.Evidence {
+			fmt.Fprintf(w, "  - %s\n", e)
+		}
+	}
+	fmt.Fprintln(w, "\nRuns, and what ran them:")
+	for _, h := range c.Hops {
+		model := "no model on record"
+		if h.ModelName != "" {
+			model = h.ModelName + " " + h.AgentBuild
+		}
+		if h.MixedModels {
+			model += " [MIXED]"
+		}
+		fmt.Fprintf(w, "  %s  %s  %s\n", h.RunID, blankOr(h.SeriesID, "-"), model)
+	}
+	if c.Status == audit.CaptureProposed {
+		fmt.Fprintf(w, "\nWhat a replay will not reproduce: %s\n", c.Fidelity)
+	}
+	for _, n := range res.Notes {
+		fmt.Fprintf(w, "Note: %s\n", n)
+	}
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	// a handful of keys: an insertion sort keeps the dependency out
+	for i := 1; i < len(keys); i++ {
+		for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
+			keys[j], keys[j-1] = keys[j-1], keys[j]
+		}
+	}
+	return keys
+}
+
+// runCapture builds a capture, shows it and, unless it is a dry run, proposes it. It returns the stored record, nil for a dry run.
+func runCapture(out io.Writer, c *captureCLI, now time.Time) (*audit.CapturedFault, error) {
+	if !c.dryRun {
+		// The name on a proposal is the caller the gateway verified; asking for a whole identity first spares a request that
+		// would be refused for naming nobody.
+		if err := requireOperator(c.cfg, "a capture"); err != nil {
+			return nil, err
+		}
+	}
+	res, err := gatherCapture(c.cfg, c.runID, c.notReproducible, now)
+	if err != nil {
+		return nil, err
+	}
+	renderCapture(out, res)
+	if c.dryRun {
+		fmt.Fprintln(out, "\nDry run: nothing was sent.")
+		return nil, nil
+	}
+	var saved audit.CapturedFault
+	if err := noteAPI(c.cfg, http.MethodPost, "/api/v1/captures", res.Capture, &saved); err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(out, "\nProposed as %s by %s", saved.CaptureID, saved.ProposedBy)
+	if saved.ProposedUnverified {
+		fmt.Fprint(out, " (the name is UNVERIFIED: no identity provider is enforcing)")
+	}
+	fmt.Fprintln(out, ".")
+	if saved.Status == audit.CaptureProposed {
+		fmt.Fprintf(out, "A dba_lead decides it: faulttest vault captures approve %s --operator <them>  (or reject, with --note)\n", saved.CaptureID)
+	}
+	return &saved, nil
+}
+
+func vaultCapture(args []string) {
+	c, err := parseCaptureArgs(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	if _, err := runCapture(os.Stdout, c, time.Now().UTC()); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// ── vault captures: list, show, approve, reject ───────────────────────────
+
+const capturesUsage = `Usage: faulttest vault captures [list] [--status proposed|approved|rejected|no_match|not_reproducible] [--based-on fault-id]
+       faulttest vault captures show <cf_id>
+       faulttest vault captures approve <cf_id> [--note "..."] --operator <you>   (a dba_lead, with an identity provider enforcing)
+       faulttest vault captures reject <cf_id> --note "why" --operator <you>`
+
+func vaultCaptures(args []string) {
+	sub := "list"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub, args = args[0], args[1:]
+	}
+	var err error
+	switch sub {
+	case "list":
+		err = runCapturesList(os.Stdout, args)
+	case "show":
+		err = runCapturesShow(os.Stdout, args)
+	case "approve", "reject":
+		err = runCapturesDecide(os.Stdout, sub, args)
+	default:
+		err = fmt.Errorf("%s", capturesUsage)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func runCapturesList(out io.Writer, args []string) error {
+	fs := flag.NewFlagSet("vault captures", flag.ExitOnError)
+	var status, basedOn string
+	var limit int
+	fs.StringVar(&status, "status", "", "Only captures with this status")
+	fs.StringVar(&basedOn, "based-on", "", "Only captures based on this catalog fault")
+	fs.IntVar(&limit, "limit", 0, "At most this many (default 100)")
+	cfg := loadConfig(fs, args)
+	q := neturl.Values{}
+	for k, v := range map[string]string{"status": status, "based_on": basedOn} {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	if limit > 0 {
+		q.Set("limit", fmt.Sprint(limit))
+	}
+	var list []audit.CapturedFault
+	if err := noteAPI(cfg, http.MethodGet, "/api/v1/captures?"+q.Encode(), nil, &list); err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		fmt.Fprintln(out, "No captures.")
+		return nil
+	}
+	fmt.Fprintf(out, "%-12s %-17s %-26s %-13s %-14s %s\n", "CAPTURE", "STATUS", "BASED ON", "MATCH", "ENTRY RUN", "PROPOSED")
+	for _, c := range list {
+		fmt.Fprintf(out, "%-12s %-17s %-26s %-13s %-14s %s by %s\n", c.CaptureID, c.Status, blankOr(c.BasedOn, "-"), blankOr(c.MatchBasis, "-"),
+			c.EntryRunID, c.ProposedAt.UTC().Format("2006-01-02"), blankOr(c.ProposedBy, "?"))
+	}
+	return nil
+}
+
+func captureID(fs *flag.FlagSet) (string, error) {
+	if len(fs.Args()) != 1 || !strings.HasPrefix(fs.Args()[0], "cf_") {
+		return "", fmt.Errorf("%s", capturesUsage)
+	}
+	return fs.Args()[0], nil
+}
+
+func runCapturesShow(out io.Writer, args []string) error {
+	fs := flag.NewFlagSet("vault captures show", flag.ExitOnError)
+	cfg := loadConfig(fs, args)
+	id, err := captureID(fs)
+	if err != nil {
+		return err
+	}
+	var c audit.CapturedFault
+	if err := noteAPI(cfg, http.MethodGet, "/api/v1/captures/"+neturl.PathEscape(id), nil, &c); err != nil {
+		return err
+	}
+	renderStoredCapture(out, c)
+	return nil
+}
+
+// renderStoredCapture shows a capture as it is on record, with who proposed it and who decided it.
+func renderStoredCapture(out io.Writer, c audit.CapturedFault) {
+	res := &captureResult{Capture: c}
+	if c.BasedOn != "" {
+		res.Chosen = &captureCandidate{FaultID: c.BasedOn}
+	}
+	fmt.Fprintf(out, "%s: %s\n\n", c.CaptureID, strings.ToUpper(c.Status))
+	renderCapture(out, res)
+	by := blankOr(c.ProposedBy, "unknown")
+	if c.ProposedUnverified {
+		by += " (UNVERIFIED: no identity provider was enforcing)"
+	}
+	fmt.Fprintf(out, "\nProposed %s by %s\n", changeStamp(c.ProposedAt), by)
+	if c.ReviewedBy != "" {
+		fmt.Fprintf(out, "Decided %s by %s: %s\n", changeStamp(c.ReviewedAt), c.ReviewedBy, blankOr(c.ReviewNote, "no note"))
+	}
+	if c.AuditEventID != "" {
+		fmt.Fprintf(out, "Audit event: %s\n", c.AuditEventID)
+	}
+}
+
+func runCapturesDecide(out io.Writer, verb string, args []string) error {
+	fs := flag.NewFlagSet("vault captures "+verb, flag.ExitOnError)
+	var note string
+	fs.StringVar(&note, "note", "", "Why (required for a rejection)")
+	cfg := loadConfig(fs, args)
+	id, err := captureID(fs)
+	if err != nil {
+		return err
+	}
+	if err := requireOperator(cfg, "a decision on a capture"); err != nil {
+		return err
+	}
+	if verb == "reject" && strings.TrimSpace(note) == "" {
+		return fmt.Errorf("a rejection says why, so the next person to capture this incident does not repeat it: --note \"...\"")
+	}
+	var c audit.CapturedFault
+	if err := noteAPI(cfg, http.MethodPost, "/api/v1/captures/"+neturl.PathEscape(id)+"/"+verb, map[string]string{"note": note}, &c); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%s is now %s, decided by %s.\n", c.CaptureID, c.Status, c.ReviewedBy)
+	return nil
+}

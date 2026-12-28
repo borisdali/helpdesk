@@ -26,6 +26,7 @@ The Vault is the library where these Playbooks live. Tracked, versioned and cont
    - [vault drills](#vault-drills)
    - [vault learning](#vault-learning)
    - [vault postmortem](#vault-postmortem)
+   - [vault capture and vault captures](#vault-capture-and-vault-captures)
    - [vault chain](#vault-chain)
    - [vault journey](#vault-journey) — [`--detail`: reasoning interleaved with tool calls](#--detail-reasoning-interleaved-with-tool-calls), [TOOL CALL INTEGRITY: declared vs. confirmed tool calls](#tool-call-integrity-declared-vs-confirmed-tool-calls)
    - [vault status](#vault-status)
@@ -973,6 +974,40 @@ What turns the report into part of [institutional memory that compounds](CUSTOME
 A breach is one of three recorded comparisons: acknowledged at the gate, the incident longer than the rto or the recovery hop longer than its plan. The two durations are not interchangeable (the hop alone is set against the plan and the incident length, which includes the wait for approval, against the rto). See [POSTMORTEM.md](POSTMORTEM.md#4-what-counts-as-a-breach).
 
 What a postmortem is for is in [POSTMORTEM.md](POSTMORTEM.md#2-what-it-is-for) and an example of a report is at the end of [its worklist section](POSTMORTEM.md#7-the-worklist).
+
+### vault capture and vault captures
+
+```
+faulttest vault capture <run-id> [--not-reproducible "why"] [--dry-run] [--catalog file.yaml]... --operator WHO
+faulttest vault captures [list] [--status proposed|approved|rejected|no_match|not_reproducible] [--based-on FAULT]
+faulttest vault captures show <cf_id>
+faulttest vault captures approve <cf_id> [--note "..."] --operator WHO     # a dba_lead, with an identity provider enforcing
+faulttest vault captures reject  <cf_id> --note "why" --operator WHO
+```
+
+`vault capture` turns a **real incident into a proposed fault**, so that a customer can later replay the failure on a verified clone against a new playbook version. It **runs nothing and writes no script**. It points at the catalog fault whose shape the incident had and says what the record shows about it, so the code that would run is code that was already reviewed. The run is the incident's entry run (`plr_...`); `--dry-run` shows what would be proposed and sends nothing.
+
+**How the fault is chosen**   
+A catalog fault names the playbook series that diagnoses it (`diagnosis_playbook_series_id`) and that series is the key: the faults whose series is the one that handled the incident are the candidates.
+- **`series+class`**: the incident's root-cause class is also the class the fault's latest [cert](#vault-certify) says it produces. The strongest match.
+- **`series`**: the fault has no class on record (or the incident has none), so only the series could be compared. The output says so.
+- **Ruled out**: a fault certified to produce a *different* class than the incident had and, for a point-in-time recovery, a fault that restores to a different kind of target than the record shows (a fault that restores to an LSN cannot replay an incident recovered to a time). A ruled-out fault is listed with why and never chosen.
+
+Several faults can match equally: the built-in dropped-table fault has variants for a local container, Kubernetes and a VM and the incident record does not say where the database ran. One is taken (the first by id) and the others are listed and the note says the reviewer chooses.
+
+**What the capture holds**   
+(and nothing more) The incident, entry run, series, database key, class and origin; the matched fault, how it matched and that fault's `impact` class (`runtime`, `config`, `data` or `host`: whether a replay needs a verified clone); the recovery target the record shows, when there is one; quoted evidence; and for every run of the incident the model and agent build that ran it ([run usage](API.md#get-apiv1fleetplaybook-runsrunidusage)), because a replay cannot compare what it cannot say ran. It holds no connection string or credential and the store refuses a capture that does.
+
+**Evidence is verified evidence only**   
+A diagnosis quote the verification layers flagged as not found in any tool output is left out, as is any quote that looks like a connection string or a credential and each omission is said. At most 12 quotes of 400 characters.
+
+**Other outcomes are kept, not dropped**   
+With no catalog fault that fits, the capture is `no_match` with the reason (and the faults that were ruled out). `--not-reproducible "reason"` is *your* statement that the failure cannot be reproduced (a host that lost power, a network, a provider): it is recorded with your reason, never derived and never counted as a pass.
+
+**Who may do what**   
+Anyone who can read incidents may propose one and the name on it is the person the gateway verified (marked `UNVERIFIED` when no identity provider is enforcing). `approve` and `reject` take the `dba_lead` role *and* a verified identity: with the default `none` provider they are refused, since the name on the decision would be the caller's own word. A rejection needs a reason and frees the incident to be captured again; an incident that already has a capture that was not rejected cannot be captured twice. See [the API](API.md#captured-faults).
+
+A capture of an incident that a test run made (origin `faulttest`) is allowed and says so: it is how the matching is checked against the faults that produced those incidents.
 
 ### vault chain
 

@@ -260,6 +260,10 @@ func looksLikeConnectionString(v string) bool {
 	return len(dsnKeyRe.FindAllStringIndex(v, -1)) >= 2
 }
 
+// LooksLikeConnectionString is looksLikeConnectionString for the code that BUILDS a capture (the vault), so that it can leave out a
+// quoted fact the store would refuse, and say so, instead of failing the whole capture on it.
+func LooksLikeConnectionString(v string) bool { return looksLikeConnectionString(v) }
+
 // noSecrets refuses a free-text field that looks like it carries a connection string or a credential: a capture is a pointer and
 // quoted facts, never a way into the customer's database.
 func noSecrets(field, v string) error {
