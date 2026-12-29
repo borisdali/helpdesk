@@ -1000,6 +1000,38 @@ func TestTriggerIncidentBundle_NoIncidentFound_NoCall(t *testing.T) {
 	}
 }
 
+func TestTriggerIncidentBundle_NamesTheDatabaseOfTheIncident(t *testing.T) {
+	for _, tc := range []struct{ name, target, want string }{
+		{"with a target key", "pgbackrest-db", "pgbackrest-db"},
+		{"without one nothing is invented", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agentMock := &mockIncidentDirectAgent{}
+			agentSrv := agentMock.start(t)
+			auditMock := &mockRunStartAuditd{incidentByRun: &audit.Incident{IncidentID: "inc_k1", TraceID: "tr_k1", TargetKey: tc.target}}
+			auditSrv := auditMock.start(t)
+			gw := &Gateway{
+				auditURL:           auditSrv.URL,
+				autoIncidentBundle: true,
+				agents:             map[string]*discovery.Agent{agentNameIncident: {InvokeURL: agentSrv.URL + "/invoke"}},
+			}
+			gw.triggerIncidentBundle(context.Background(), "plr_x", audit.OutcomeResolved, "findings")
+			calls := agentMock.calls()
+			if len(calls) != 1 {
+				t.Fatalf("direct tool calls = %d, want 1", len(calls))
+			}
+			var req directToolReq
+			if err := json.Unmarshal([]byte(calls[0].body), &req); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := req.Args["infra_key"].(string)
+			if got != tc.want {
+				t.Errorf("infra_key = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTriggerIncidentBundle_TransitionedOutcome_NormalizedToEscalated(t *testing.T) {
 	agentMock := &mockIncidentDirectAgent{}
 	agentSrv := agentMock.start(t)

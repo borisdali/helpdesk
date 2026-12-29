@@ -22,6 +22,7 @@ import (
 const captureUsage = `Usage: faulttest vault capture <run-id> [--not-reproducible "why"] [--criterion "..."]... [--dry-run] [--catalog file.yaml]... --operator <you>
        faulttest vault capture list [--status proposed|approved|rejected|no_match|not_reproducible] [--based-on fault-id]
        faulttest vault capture show <cf_id>
+       faulttest vault capture fidelity <cf_id>   (what is on record about the clone a replay would run on, and what is not)
        faulttest vault capture approve <cf_id> [--note "..."] [--criterion "..."]... --operator <you>   (a dba_lead, with an identity provider enforcing)
        faulttest vault capture reject <cf_id> --note "why" --operator <you>
        faulttest vault capture export <cf_id> [--out file.yaml] [--catalog file.yaml]...   (an approved capture, as a catalog entry with its own fault id)
@@ -287,7 +288,7 @@ func runCapture(out io.Writer, c *captureCLI, now time.Time) (*audit.CapturedFau
 func captureSubcommand(args []string) (sub string, rest []string, ok bool) {
 	if len(args) > 0 {
 		switch args[0] {
-		case "list", "show", "approve", "reject", "export":
+		case "list", "show", "fidelity", "approve", "reject", "export":
 			return args[0], args[1:], true
 		}
 	}
@@ -320,6 +321,8 @@ func vaultCaptureSub(sub string, args []string) {
 		err = runCapturesList(os.Stdout, args)
 	case "show":
 		err = runCapturesShow(os.Stdout, args)
+	case "fidelity":
+		err = runCapturesFidelity(os.Stdout, args)
 	case "approve", "reject":
 		err = runCapturesDecide(os.Stdout, sub, args)
 	case "export":

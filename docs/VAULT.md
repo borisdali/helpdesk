@@ -981,6 +981,7 @@ What a postmortem is for is in [POSTMORTEM.md](POSTMORTEM.md#2-what-it-is-for) a
 faulttest vault capture <run-id> [--not-reproducible "why"] [--criterion "..."]... [--dry-run] [--catalog file.yaml]... --operator WHO
 faulttest vault capture list [--status proposed|approved|rejected|no_match|not_reproducible] [--based-on FAULT]
 faulttest vault capture show <cf_id>
+faulttest vault capture fidelity <cf_id>
 faulttest vault capture approve <cf_id> [--note "..."] [--criterion "..."]... --operator WHO     # a dba_lead, with an identity provider enforcing
 faulttest vault capture reject  <cf_id> --note "why" --operator WHO
 faulttest vault capture export  <cf_id> [--out file.yaml] [--catalog file.yaml]...
@@ -1014,6 +1015,11 @@ Several faults can match equally: the built-in dropped-table fault has variants 
 
 **The incident's bundle and draft are pointers**   
 A capture records the incident's `bundle_path` and `draft_playbook_id` when the incident has them and shows them as `Diagnostic bundle:` and `Playbook draft from this incident:`. They are pointers only. The bundle is a tarball on the incident agent's host and its text (active connections, locks) can hold query text, so nothing from inside it enters a capture and `vault capture` never reads the file. With no bundle the capture says **none taken: the source's own facts (version, size, settings) are not on record**. Set `HELPDESK_AUTO_INCIDENT_BUNDLE=true` on the gateway to have one taken when an incident is diagnosed. One requested later shows the recovered state, not the failing one. The draft is the candidate version a replay would set against the active one. Recording it does not choose it: the replay's own grant names what runs.
+
+**The clone a replay would run on: `vault capture fidelity <cf_id>`**   
+A read-only report of what is on record about the clone, never a verdict that it is "close enough".   
+
+It reads the capture's database, the **counted** restore drills of that database (a drill that did not verify is not shown as a clone, only counted) and the exercises on its system. For each verified clone it shows the drill, the endpoint, when it was verified and how long ago, whether its system id matches the source's, what was restored, how long that took and who timed it and the **runs since the drill that change what they run on** (data, configuration or host faults under that drill). A clone such a run used is "as they left it, not as the drill verified it". A target tagged `lab` is shown as a fixture, not a customer's clone and a runtime fault is shown as needing no clone. With no counted drill it says so, since the license refuses a fault that changes data there. It always ends with what is **not on record**: the source's size now, its hardware, load and configuration and how closely the clone's data matches today. A failed read of the exercises is said, not hidden.
 
 **What a replay is judged by is fixed at the proposal**   
 A capture carries its **success criteria**, chosen from the record before any replay runs, so that "better" is not decided after the result is seen. A proposal carries at least one and they come from three places:

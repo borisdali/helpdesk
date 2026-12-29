@@ -3541,6 +3541,11 @@ func (g *Gateway) triggerIncidentBundle(ctx context.Context, runID, outcome, fin
 		"description": description,
 		"outcome":     bundleOutcome,
 	}
+	if inc.TargetKey != "" {
+		// The bundle names the database it is about (its infra_key was always "unknown" for an automatic bundle), which is also the
+		// key the incident agent's policy check is made against.
+		args["infra_key"] = inc.TargetKey
+	}
 	if inc.SeriesID != "" {
 		// Improvement-mode parity with faulttest's own from-trace call (see
 		// agentutil.RequestPlaybookDraft): pin the auto-synthesized draft to
