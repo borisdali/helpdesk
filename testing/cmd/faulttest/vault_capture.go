@@ -27,6 +27,7 @@ type captureCandidate struct {
 	CertClass                          string                   // the class the fault is certified to produce, "" when no cert says
 	FaultRemediation                   string                   // the playbook the fault declares as its remediation, "" when it declares none
 	Criteria                           []audit.CaptureCriterion // what the fault itself says a replay is judged by
+	Captured                           bool                     // the fault is itself made from a capture (a copy), and so is never preferred to the original
 	Conflict                           bool                     // the fault cannot be a replay of this incident: Why says why
 	Why                                string                   // for a conflict: what rules the fault out
 }
@@ -125,7 +126,7 @@ func candidatesFor(series, attribution, recoveryTarget string, cat *faultlib.Cat
 			continue
 		}
 		cand := captureCandidate{FaultID: f.ID, FaultName: f.Name, Impact: f.EffectiveImpact(), Source: f.Source, FaultRemediation: f.Remediation.PlaybookID,
-			Criteria: faultCriteria(f)}
+			Criteria: faultCriteria(f), Captured: f.Captured != nil}
 		if compareClass {
 			cand.CertClass = classes[f.ID]
 		}
@@ -165,6 +166,11 @@ func sortCandidates(out []captureCandidate) {
 	sort.SliceStable(out, func(i, j int) bool {
 		if ri, rj := rank(out[i]), rank(out[j]); ri != rj {
 			return ri < rj
+		}
+		// Among equals the original comes before a copy made from a capture (whose id would otherwise sort ahead of it), and the id
+		// settles the rest.
+		if out[i].Captured != out[j].Captured {
+			return !out[i].Captured
 		}
 		return out[i].FaultID < out[j].FaultID // a stable choice among equals
 	})

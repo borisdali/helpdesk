@@ -7,10 +7,14 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"helpdesk/testing/faultlib"
 )
 
 // The real faulttest client, the real gateway and the real auditd, for the commands that capture an incident and decide the capture.
@@ -200,6 +204,15 @@ func TestIntegration_CaptureCommands_RealClientProposesAndListsAndTheDefaultStac
 		t.Errorf("show: exit %d\n%s\n%s", code, out, errs)
 	}
 
+	// Only a decided capture is exported: a proposal says who has to decide it first, and nothing is written.
+	exportPath := filepath.Join(t.TempDir(), "proposed.yaml")
+	if code, _, errs := faulttestVault(t, append([]string{"capture", "export", id, "--out", exportPath}, gw...)...); code != 1 || !strings.Contains(errs, "dba_lead decides it first") {
+		t.Errorf("exporting a proposal: exit %d, stderr %q", code, errs)
+	}
+	if _, err := os.Stat(exportPath); err == nil {
+		t.Error("a file was written for a capture that is only proposed")
+	}
+
 	// The same incident cannot be captured twice, and the refusal comes back in words.
 	if code, _, errs := faulttestVault(t, append([]string{"capture", entry, "--operator", "dana@example.com"}, gw...)...); code != 1 || !strings.Contains(errs, "already has a capture") {
 		t.Errorf("a second capture: exit %d, stderr %q", code, errs)
@@ -288,6 +301,47 @@ func TestIntegration_CaptureCommands_UnderEnforcedIdentityADbaLeadDecidesAndADev
 	}
 	if code, _, errs := faulttestVault(t, append([]string{"capture", "reject", id, "--note", "changed my mind", "--operator", "alice@example.com"}, gw...)...); code != 1 || errs == "" {
 		t.Errorf("deciding twice: exit %d, stderr %q, want a refusal", code, errs)
+	}
+
+	// An approved capture is exported with its own fault id and the approval's provenance, as a catalog the harness loads.
+	code, out, errs = faulttestVault(t, append([]string{"capture", "export", id}, gw...)...)
+	if code != 0 {
+		t.Fatalf("export: exit %d\n%s\n%s", code, out, errs)
+	}
+	loaded, err := faultlib.LoadCatalogFromBytes([]byte(out), "custom")
+	if err != nil || len(loaded.Failures) != 1 {
+		t.Fatalf("the export is not a catalog the harness loads: %v\n%.400s", err, out)
+	}
+	f := loaded.Failures[0]
+	if f.ID != "captured-"+id || f.Captured == nil || f.Captured.CaptureID != id || f.Captured.ApprovedBy != "alice@example.com" ||
+		f.Captured.BasedOn != "db-pitr-dropped-table" || f.Captured.AuditEventID == "" || f.Captured.EntryRunID != entry || f.Impact != "data" {
+		t.Errorf("exported fault = %+v / %+v", f, f.Captured)
+	}
+	var kinds []string
+	for _, c := range f.Captured.Criteria {
+		kinds = append(kinds, c.Source+":"+c.Kind)
+	}
+	if got := strings.Join(kinds, " "); !strings.Contains(got, "fault:diagnosis") || !strings.HasSuffix(got, "person:diagnosis") {
+		t.Errorf("criteria = %s, want the fault's first and the approver's last", got)
+	}
+	// Written to a file, it merges with the built-in catalog the way a customer's own file does, and is never written over.
+	path := filepath.Join(t.TempDir(), "captured.yaml")
+	if code, outp, errs := faulttestVault(t, append([]string{"capture", "export", id, "--out", path}, gw...)...); code != 0 || !strings.Contains(outp, "--ids captured-"+id) {
+		t.Fatalf("export --out: exit %d\n%s\n%s", code, outp, errs)
+	}
+	if merged, err := faultlib.LoadAndMergeCatalogs([]string{path}); err != nil {
+		t.Errorf("the file does not merge with the built-in catalog: %v", err)
+	} else {
+		found := false
+		for _, mf := range merged.Failures {
+			found = found || (mf.ID == "captured-"+id && mf.Source == "custom")
+		}
+		if !found {
+			t.Errorf("the exported fault is not in the merged catalog")
+		}
+	}
+	if code, _, errs := faulttestVault(t, append([]string{"capture", "export", id, "--out", path}, gw...)...); code != 1 || !strings.Contains(errs, "not overwritten") {
+		t.Errorf("exporting over an existing file: exit %d, stderr %q", code, errs)
 	}
 
 	// The chain, with the proposal and the approval in it, verifies on the real auditd.

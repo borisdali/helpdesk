@@ -24,6 +24,7 @@ const captureUsage = `Usage: faulttest vault capture <run-id> [--not-reproducibl
        faulttest vault capture show <cf_id>
        faulttest vault capture approve <cf_id> [--note "..."] [--criterion "..."]... --operator <you>   (a dba_lead, with an identity provider enforcing)
        faulttest vault capture reject <cf_id> --note "why" --operator <you>
+       faulttest vault capture export <cf_id> [--out file.yaml] [--catalog file.yaml]...   (an approved capture, as a catalog entry with its own fault id)
   <run-id>            the incident's entry run (plr_...), as ` + "`vault incidents`" + ` lists it
   --not-reproducible  you say the failure cannot be reproduced (a host, a network, a provider) and why; it is kept, never counted as a pass
   --criterion         something a replay is judged by, besides the matched fault's checks and what the incident missed: "text", "state: text" or "diagnosis: text" (repeatable)
@@ -264,7 +265,7 @@ func runCapture(out io.Writer, c *captureCLI, now time.Time) (*audit.CapturedFau
 func captureSubcommand(args []string) (sub string, rest []string, ok bool) {
 	if len(args) > 0 {
 		switch args[0] {
-		case "list", "show", "approve", "reject":
+		case "list", "show", "approve", "reject", "export":
 			return args[0], args[1:], true
 		}
 	}
@@ -299,6 +300,8 @@ func vaultCaptureSub(sub string, args []string) {
 		err = runCapturesShow(os.Stdout, args)
 	case "approve", "reject":
 		err = runCapturesDecide(os.Stdout, sub, args)
+	case "export":
+		err = runCapturesExport(os.Stdout, os.Stderr, args)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -358,6 +361,57 @@ func runCapturesShow(out io.Writer, args []string) error {
 		return err
 	}
 	renderStoredCapture(out, c)
+	return nil
+}
+
+// runCapturesExport writes an approved capture as a catalog file with its own fault id. The file goes to out (or to --out, which it
+// refuses to overwrite, since a catalog file may be the customer's own) and what was done goes to info, so that the YAML on stdout
+// can be piped as it is.
+func runCapturesExport(out, info io.Writer, args []string) error {
+	fs := flag.NewFlagSet("vault capture export", flag.ExitOnError)
+	var path string
+	fs.StringVar(&path, "out", "", "Write the catalog file here (it must not exist), instead of to the standard output")
+	cfg := loadConfig(fs, args)
+	id, err := captureID(fs)
+	if err != nil {
+		return err
+	}
+	var c audit.CapturedFault
+	if err := noteAPI(cfg, http.MethodGet, "/api/v1/captures/"+neturl.PathEscape(id), nil, &c); err != nil {
+		return err
+	}
+	cat, err := loadActiveCatalog(cfg)
+	if err != nil {
+		return fmt.Errorf("could not load the fault catalog: %w", err)
+	}
+	f, data, err := exportCaptured(c, cat)
+	if err != nil {
+		return err
+	}
+	summary := fmt.Sprintf("Exported %s as the fault %s, a copy of %s approved by %s. Its results are its own; it runs exactly as %s does, so on a verified clone.",
+		c.CaptureID, f.ID, c.BasedOn, blankOr(c.ReviewedBy, "(unrecorded)"), c.BasedOn)
+	if path == "" {
+		if _, err := out.Write(data); err != nil {
+			return err
+		}
+		fmt.Fprintln(info, summary)
+		return nil
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		if os.IsExist(err) {
+			return fmt.Errorf("%s exists: not overwritten (a catalog file may be yours). Give a new file, or write to the standard output and add it by hand", path)
+		}
+		return err
+	}
+	_, werr := file.Write(data)
+	if cerr := file.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return fmt.Errorf("could not write %s: %w", path, werr)
+	}
+	fmt.Fprintf(out, "%s\nWritten to %s. Run it with: faulttest run --catalog %s --ids %s\n", summary, path, path, f.ID)
 	return nil
 }
 

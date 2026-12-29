@@ -983,6 +983,7 @@ faulttest vault capture list [--status proposed|approved|rejected|no_match|not_r
 faulttest vault capture show <cf_id>
 faulttest vault capture approve <cf_id> [--note "..."] [--criterion "..."]... --operator WHO     # a dba_lead, with an identity provider enforcing
 faulttest vault capture reject  <cf_id> --note "why" --operator WHO
+faulttest vault capture export  <cf_id> [--out file.yaml] [--catalog file.yaml]...
 ```
 
 A run (`plr_...`) is proposed; the four words are subcommands on the captures on record. `captures` is an alias, as `notes` is for `note`.
@@ -1035,6 +1036,15 @@ Anyone who can read incidents may propose one and the name on it is the person t
 - **Six faults can never be matched** because they name no diagnosis series: `db-not-exist`, `db-terminate-direct-command`, `db-config-bad-param`, `db-wal-disk-full`, `compound-db-pod-crash`, `compound-db-no-endpoints`.
 - **The clone licence is about databases.** A replay of a capture needs a verified clone of a Postgres instance; nothing defines a verified clone of a Kubernetes namespace or a VM, so the Kubernetes and host faults have no replay story yet.
 - **Matching can still be wrong.** [How a chain is read](#vault-capture) catches a wrong entry triage when the incident reached a remediation run and the fault declares one; with no remediation run or for faults that declare none, it cannot. A person approves every capture before anything uses it and sees the path and the other faults considered.
+
+**Exporting an approved capture**   
+`vault capture export <cf_id>` writes it as a catalog file for [`faulttest run --catalog`](FAULTTEST.md#a-fault-made-from-a-real-incident-captured), with its **own fault id** (`captured-cf_…`).
+- *Why its own id.* Certs and every other result are keyed by fault id; a replay that ran under the catalog fault's id would write into that fault's history and mix with it.
+- *What is exported* is a copy of the catalog fault the capture is based on, with a name and description that say where it came from and a `captured:` block holding the provenance (who approved it, the audit event of the approval) and the criteria. Only an **approved** capture is exported: a proposal says who has to decide it first and a rejected, `no_match` or `not_reproducible` one has nothing to run.
+- *Nothing about how it runs changes.* Its inject and teardown scripts, recovery check and prompt are the original's byte for byte and the export **checks that before it writes anything** by reading the file back against the original: a copy that differs (a quote, a template, a list lost in the YAML) is refused with nothing written, since these run against infrastructure.
+- *The incident's timing is recorded, not applied.* The catalog fault is fully scripted and sets its own recovery target, so the exported copy reproduces the catalog's version of the failure; the target the record showed is in `captured:` for the reader.
+- *Output.* The catalog goes to the standard output (the gateway banner goes to the standard error so that it can be piped or saved as it is) or, with `--out`, to a new file; an existing file is never overwritten, since a catalog file may be yours. `--catalog` supplies the base fault when it is in your own catalog and not the built-in one.
+- *Once it is in your catalog,* a new capture of the same shape is matched to the **original** in preference to the copy and the copy is listed beside it.
 
 A capture of an incident that a test run made (origin `faulttest`) is allowed and says so: it is how the matching is checked against the faults that produced those incidents.
 

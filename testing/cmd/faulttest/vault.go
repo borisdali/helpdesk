@@ -171,7 +171,11 @@ func cmdVault(args []string) {
 	// port look identical without this).
 	gwURL := scanFlag(args[1:], "gateway", os.Getenv("FAULTTEST_GATEWAY_URL"))
 	gwKey := scanFlag(args[1:], "api-key", os.Getenv("HELPDESK_CLIENT_API_KEY"))
-	printGatewayBanner(gwURL, gwKey)
+	if vaultWritesADocument(args) {
+		printGatewayBannerTo(os.Stderr, gwURL, gwKey) // the document on stdout is for a pipe or a file, and starts with nothing else
+	} else {
+		printGatewayBanner(gwURL, gwKey)
+	}
 
 	switch args[0] {
 	case "list":
@@ -722,12 +726,31 @@ func fetchGatewayIdentity(gatewayURL, apiKey string) (version, hostname string) 
 // printGatewayBanner prints a one-line "Connected to:" header to stdout so
 // operators always know which gateway instance their vault command is reading.
 func printGatewayBanner(gatewayURL, apiKey string) {
+	printGatewayBannerTo(os.Stdout, gatewayURL, apiKey)
+}
+
+// vaultWritesADocument says whether a vault command writes a document to the standard output that is meant to be piped or saved as it
+// is: `capture export` without --out writes a catalog file there. Such a command must not have the banner above it.
+func vaultWritesADocument(args []string) bool {
+	if len(args) < 2 || (args[0] != "capture" && args[0] != "captures") || args[1] != "export" {
+		return false
+	}
+	for _, a := range args[2:] {
+		if a == "--out" || a == "-out" || strings.HasPrefix(a, "--out=") || strings.HasPrefix(a, "-out=") {
+			return false
+		}
+	}
+	return true
+}
+
+// printGatewayBannerTo is printGatewayBanner to a chosen stream.
+func printGatewayBannerTo(w io.Writer, gatewayURL, apiKey string) {
 	if gatewayURL == "" {
 		return
 	}
 	version, hostname := fetchGatewayIdentity(gatewayURL, apiKey)
 	if version == "" && hostname == "" {
-		fmt.Printf("Gateway: %s\n\n", gatewayURL)
+		fmt.Fprintf(w, "Gateway: %s\n\n", gatewayURL)
 		return
 	}
 	parts := []string{gatewayURL}
@@ -737,7 +760,7 @@ func printGatewayBanner(gatewayURL, apiKey string) {
 	if hostname != "" {
 		parts = append(parts, "host: "+hostname)
 	}
-	fmt.Printf("Gateway: %s\n\n", strings.Join(parts, "  ·  "))
+	fmt.Fprintf(w, "Gateway: %s\n\n", strings.Join(parts, "  ·  "))
 }
 
 // probeGateway does a lightweight health-check against the gateway and returns

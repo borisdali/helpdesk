@@ -112,9 +112,43 @@ type Failure struct {
 	// trigger a playbook or agent and verify the database recovers.
 	Remediation RemediationSpec `yaml:"remediation,omitempty"`
 
+	// Captured is set on a fault made from a real incident (`faulttest vault capture ... export`): where it came from and who
+	// approved it. It does not change how the fault runs, which is exactly how the fault it was copied from runs; it is what lets a
+	// result be attributed to the capture and not to the catalog fault, and what a replay is judged by.
+	Captured *CapturedFrom `yaml:"captured,omitempty"`
+
 	// Source is set programmatically to "builtin" or "custom". It is never
 	// read from or written to YAML — the yaml:"-" tag ensures that.
 	Source string `yaml:"-"`
+}
+
+// CapturedFrom is the provenance of a fault made from a real incident. It holds metadata and pointers, never the customer's data,
+// a connection string or a credential.
+type CapturedFrom struct {
+	CaptureID   string `yaml:"capture_id"`
+	IncidentID  string `yaml:"incident_id,omitempty"`
+	EntryRunID  string `yaml:"entry_run_id"`
+	BasedOn     string `yaml:"based_on"` // the catalog fault this is a copy of
+	MatchBasis  string `yaml:"match_basis,omitempty"`
+	TargetKey   string `yaml:"target_key,omitempty"`
+	Attribution string `yaml:"attribution,omitempty"`
+	ApprovedBy  string `yaml:"approved_by"`
+	ApprovedAt  string `yaml:"approved_at"` // RFC 3339
+	ReviewNote  string `yaml:"review_note,omitempty"`
+	// AuditEventID is the hash-covered event of the approval: the authority for the rest of this block.
+	AuditEventID string `yaml:"audit_event_id,omitempty"`
+	// Parameters are what the incident's record showed (a recovery target). They are RECORDED, not applied: the catalog fault is
+	// fully scripted and sets its own, so a replay reproduces the catalog's version of the failure.
+	Parameters map[string]string `yaml:"parameters,omitempty"`
+	// Criteria are what a replay is judged by, in the order they were fixed at the proposal and added to at the approval.
+	Criteria []CapturedCriterion `yaml:"criteria"`
+}
+
+// CapturedCriterion is one thing a replay of a captured fault is judged by.
+type CapturedCriterion struct {
+	Kind   string `yaml:"kind"`
+	Source string `yaml:"source"`
+	Text   string `yaml:"text"`
 }
 
 // RemediationSpec describes how to remediate a fault and verify recovery.

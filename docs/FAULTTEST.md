@@ -611,9 +611,9 @@ flowchart TB
 **What counts and what never does:**
 
 - A hop counts only if it is a **restore** (by series), ended **resolved**, is within the **90-day window** and its size, which is the licensing drill's, is within **20%** of the restore being planned.
-- An exercise counts only while the **drill that licensed it is still current and counted** for this server. The drill can be of any age: it vouches that the target is a clone, and like the license itself it does not expire, so only the hop is held to the 90 days. A re-verification that fails supersedes that drill and the exercises it licensed stop counting with it.
-- The exercises are read **per licensing drill** (up to 200 each, for the newest 50 drills). If a read reaches that limit the estimate says so (`truncated`, and a note in its basis): older exercises may be missing.
-- An exercise can carry several restore hops: each is a sample, and the exercise is named once in the plan's `exercise_ids`.
+- An exercise counts only while the **drill that licensed it is still current and counted** for this server. The drill can be of any age: it vouches that the target is a clone and like the license itself it does not expire, so only the hop is held to the 90 days. A re-verification that fails supersedes that drill and the exercises it licensed stop counting with it.
+- The exercises are read **per licensing drill** (up to 200 each, for the newest 50 drills). If a read reaches that limit the estimate says so (`truncated` and a note in its basis): older exercises may be missing.
+- An exercise can carry several restore hops: each is a sample and the exercise is named once in the plan's `exercise_ids`.
 - An **`exempt` exercise is never counted.** The lab tag is your own statement and no drill vouches for it, so the run stays on record and out of the estimate. That is right for the lab; to get exercises that can feed an estimate, run on a drill-licensed clone as above.
 - It is **never used for the RTO check** of the exposure assessment. A drill that took longer than the `rto` raises `RTO CHECK (!)`; an exercise can be shown there but cannot be what says an `rto` was met.
 
@@ -1717,6 +1717,27 @@ faulttest list --catalog my-faults.yaml --source custom --categories database
 # Validate the built-in catalog passes all checks (should always be true)
 faulttest list --source builtin
 ```
+
+#### A fault made from a real incident (`captured:`)
+
+`faulttest vault capture export <cf_id>` writes an **approved capture** of a real incident as an entry for a catalog file like the ones above ([VAULT.md](VAULT.md#vault-capture)). It is a **copy of a catalog fault with its own id** (`captured-cf_…`) so that its results, its certs among them, are its own and do not mix into the original's history. How it runs is unchanged: its scripts, checks and prompt are the original's, byte for byte (the export refuses to write a copy that does not read back the same) and a `script:` is found the same way, as a path under the testing directory. It adds one optional block:
+
+```yaml
+captured:
+  capture_id: cf_1a2b3c4d
+  incident_id: inc_c1
+  entry_run_id: plr_c1
+  based_on: db-pitr-dropped-table      # the catalog fault this is a copy of
+  match_basis: series                  # series | series+class | chain
+  approved_by: lead@example.com
+  approved_at: "2026-12-01T04:00:00Z"
+  audit_event_id: evt_9                # the hash-covered approval: the authority for this block
+  parameters: {recovery_target: "time=2026-12-01T02:57:00Z"}   # recorded, NOT applied: the fault sets its own
+  criteria:                            # what a replay is judged by, fixed at the proposal
+    - {kind: diagnosis, source: fault, text: "the diagnosis names the category dropped_table"}
+```
+
+The block changes nothing about running the fault. It is what lets a result be attributed to the capture and what a replay is judged by. It holds metadata and pointers, never the customer's data, a connection string or a credential. Because it is a copy it runs against infrastructure exactly as the original does: a `data`, `config` or `host` fault needs a verified clone, as always.
 
 ### 9.6 Running a custom catalog from Helm
 
