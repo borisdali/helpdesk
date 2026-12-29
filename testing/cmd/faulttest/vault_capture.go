@@ -551,7 +551,17 @@ func buildCaptureWith(n *incidentNarrative, cat *faultlib.Catalog, certs []audit
 	c.Fidelity = captureFidelity
 	// What a replay is judged by is fixed now, before any replay: the fault's own checks, what the original missed, and what the
 	// person says. The person's always fit; the derived ones give way if there are too many.
-	derived := append(append([]audit.CaptureCriterion(nil), best.Criteria...), incidentCriteria(n)...)
+	derived := append([]audit.CaptureCriterion(nil), best.Criteria...)
+	if c.Origin == audit.IncidentOriginFaulttest {
+		// What a TEST run "missed" is the harness's own setting: the objectives of a test database are set tight on purpose so that
+		// the gate has something to acknowledge, and its approver is the harness. Carried as criteria they would say a replay must
+		// resolve "within the rto of 1s". Only an incident of a real failure missed anything.
+		if len(recoveryBreaches(n.RecoveryDecisions)) > 0 {
+			res.Notes = append(res.Notes, "the objectives this test run missed (and the gate the harness acknowledged) are the harness's own settings, not a failure's: they are not carried as criteria")
+		}
+	} else {
+		derived = append(derived, incidentCriteria(n)...)
+	}
 	room := audit.MaxCaptureCriteria - len(person)
 	if room < 0 {
 		return nil, fmt.Errorf("%d --criterion given: a capture takes at most %d criteria in all", len(person), audit.MaxCaptureCriteria)

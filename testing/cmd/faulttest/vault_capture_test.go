@@ -345,6 +345,8 @@ type fakeGateway struct {
 	users    []string
 	certCode int // 0 means 200
 	saved    audit.CapturedFault
+	// capturesMissing makes the captures routes answer 404, as a gateway built before this release does.
+	capturesMissing bool
 }
 
 func (g *fakeGateway) record(r *http.Request, body string) {
@@ -368,6 +370,10 @@ func newFakeGateway(t *testing.T) (*fakeGateway, *httptest.Server) {
 		b, _ := io.ReadAll(r.Body)
 		g.record(r, string(b))
 		w.Header().Set("Content-Type", "application/json")
+		if g.capturesMissing && strings.HasPrefix(r.URL.Path, "/api/v1/captures") {
+			http.NotFound(w, r)
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/incidents/"):
 			w.Write([]byte(pitrNarrative)) //nolint:errcheck
@@ -440,6 +446,41 @@ func TestRunCapture_ProposesWithTheOperatorAndSaysWhatItDid(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
+	}
+}
+
+// The live run will meet a gateway that has not been rebuilt: the routes are not there, and "gateway returned 404" alone says nothing.
+func TestCaptureCommands_AGatewayThatPredatesTheCapturesAPISaysSoAndAnIdNobodyHasStaysAPlain404(t *testing.T) {
+	g, srv := newFakeGateway(t)
+	g.capturesMissing = true
+
+	c, err := parseCaptureArgs(captureArgs(srv, "plr_c1", "--operator", "dana@example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCapture(&strings.Builder{}, c, time.Now()); err == nil ||
+		!strings.Contains(err.Error(), "does not have the captures API") || !strings.Contains(err.Error(), "Rebuild and restart the gateway and the audit service") {
+		t.Errorf("proposing to an older gateway: %v", err)
+	}
+	if err := runCapturesList(&strings.Builder{}, captureArgs(srv)); err == nil || !strings.Contains(err.Error(), "does not have the captures API") {
+		t.Errorf("listing on an older gateway: %v", err)
+	}
+	// A dry run reads the incident and the certs, which an older gateway has: it still works, and says nothing about the API.
+	d, _ := parseCaptureArgs(captureArgs(srv, "plr_c1", "--dry-run"))
+	if _, err := runCapture(&strings.Builder{}, d, time.Now()); err != nil {
+		t.Errorf("a dry run on an older gateway: %v", err)
+	}
+	// For one capture a 404 is the ordinary answer for an id nobody has, and is shown as it is.
+	if err := runCapturesShow(&strings.Builder{}, captureArgs(srv, "cf_nobody00")); err == nil || strings.Contains(err.Error(), "does not have the captures API") ||
+		!strings.Contains(err.Error(), "404") {
+		t.Errorf("show of an unknown id: %v, want the plain 404", err)
+	}
+	// And any other failure is left as it is.
+	if err := capturesAPIMissing(nil); err != nil {
+		t.Error("no error must stay no error")
+	}
+	if err := capturesAPIMissing(http.ErrServerClosed); err != http.ErrServerClosed {
+		t.Errorf("an unrelated error was rewritten: %v", err)
 	}
 }
 

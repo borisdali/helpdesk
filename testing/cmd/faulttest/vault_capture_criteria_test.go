@@ -116,6 +116,55 @@ func TestIncidentCriteria_WhatTheOriginalMissedAndNothingWhenItMissedNothing(t *
 	}
 }
 
+// Found on the real recorded PITR incidents of the dev stack: its database is configured with an rto and rpo of ONE SECOND so that a
+// test run breaches them and the gate has something to acknowledge, and the approver is "faulttest harness". Carried as criteria,
+// that made a capture say a replay must resolve "within the rto of 1s". What a test run missed is the harness's setting, not a failure's.
+func TestBuildCapture_WhatATestRunMissedIsNotCarriedAsCriteriaAndWhatARealFailureMissedIs(t *testing.T) {
+	at := time.Date(2026, 12, 25, 20, 0, 0, 0, time.UTC)
+	f := cat(fault("f", "pbs_triage", "data"))
+
+	test := restoreNarrative(at) // an rpo acknowledged at the gate, an rto and a plan overrun
+	test.IncidentRecord.Origin = audit.IncidentOriginFaulttest
+	res, err := buildCapture(test, f, nil, "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range res.Capture.Criteria {
+		if c.Source == audit.CriterionFromIncident {
+			t.Errorf("a test run's breach was carried as a criterion: %+v", c)
+		}
+	}
+	if len(res.Capture.Criteria) != 1 || res.Capture.Criteria[0].Source != audit.CriterionFromFault {
+		t.Errorf("criteria = %+v, want only the fault's own", res.Capture.Criteria)
+	}
+	if all := strings.Join(res.Notes, "\n"); !strings.Contains(all, "the harness's own settings, not a failure's") {
+		t.Errorf("leaving them out must be said: %v", res.Notes)
+	}
+
+	real := restoreNarrative(at)
+	real.IncidentRecord.Origin = audit.IncidentOriginReal
+	res, err = buildCapture(real, f, nil, "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromIncident := 0
+	for _, c := range res.Capture.Criteria {
+		if c.Source == audit.CriterionFromIncident {
+			fromIncident++
+		}
+	}
+	if fromIncident != 3 || strings.Contains(strings.Join(res.Notes, "\n"), "harness's own settings") {
+		t.Errorf("a real failure's three misses must be carried and not excused: %d incident criteria, notes %v", fromIncident, res.Notes)
+	}
+
+	// A test run that breached nothing has nothing to say about it.
+	clean := narr(t, strings.Replace(pitrNarrative, `"origin":"real"`, `"origin":"faulttest"`, 1))
+	res, err = buildCapture(clean, cat(fault("f", "pbs_pgbackrest_pitr_triage", "data")), nil, "", time.Now())
+	if err != nil || strings.Contains(strings.Join(res.Notes, "\n"), "harness's own settings") {
+		t.Errorf("a test run with no breach: %v, notes %v", err, res.Notes)
+	}
+}
+
 func TestParseCriterion_APersonsWordsWithAnOptionalKind(t *testing.T) {
 	for in, want := range map[string]audit.CaptureCriterion{
 		"the restore finishes within the rto":         {Kind: audit.CriterionObjective, Source: audit.CriterionFromPerson, Text: "the restore finishes within the rto"},

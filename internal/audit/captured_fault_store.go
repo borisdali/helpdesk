@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 	"time"
@@ -349,10 +350,83 @@ type CaptureStore struct {
 // NewCaptureStore creates the captured_faults table (if absent).
 func NewCaptureStore(db *rebindDB, isPostgres bool) (*CaptureStore, error) {
 	s := &CaptureStore{db: db, isPostgres: isPostgres}
+	if err := s.reconcileSchema(); err != nil {
+		return nil, fmt.Errorf("captured_faults schema: %w", err)
+	}
 	if err := s.createSchema(); err != nil {
 		return nil, fmt.Errorf("create captured_faults schema: %w", err)
 	}
 	return s, nil
+}
+
+// tableColumns lists the columns the captured_faults table has now: none when there is no table.
+func (s *CaptureStore) tableColumns() ([]string, error) {
+	var rows *sql.Rows
+	var err error
+	if s.isPostgres {
+		rows, err = s.db.Query(`SELECT column_name FROM information_schema.columns WHERE table_name = 'captured_faults' AND table_schema = current_schema()`)
+	} else {
+		rows, err = s.db.Query(`SELECT name FROM pragma_table_info('captured_faults')`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var cols []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			return nil, err
+		}
+		cols = append(cols, c)
+	}
+	return cols, rows.Err()
+}
+
+// reconcileSchema deals with a captured_faults table made by an EARLIER BUILD of this feature, whose columns are not today's (CREATE
+// TABLE IF NOT EXISTS leaves such a table as it is, and the first capture would then fail with a raw SQL error). A table with no
+// captures in it is recreated, since nothing is lost; one that holds captures is not touched, and the error says what to do.
+func (s *CaptureStore) reconcileSchema() error {
+	have, err := s.tableColumns()
+	if err != nil {
+		return err
+	}
+	if len(have) == 0 {
+		return nil // no table yet
+	}
+	got := map[string]bool{}
+	for _, c := range have {
+		got[c] = true
+	}
+	want := map[string]bool{}
+	var missing, extra []string
+	for _, c := range strings.Fields(strings.ReplaceAll(captureCols, ",", " ")) {
+		want[c] = true
+		if !got[c] {
+			missing = append(missing, c)
+		}
+	}
+	for _, c := range have {
+		if !want[c] {
+			extra = append(extra, c)
+		}
+	}
+	if len(missing) == 0 && len(extra) == 0 {
+		return nil
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM captured_faults`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return fmt.Errorf("the table has the shape of an earlier build of this feature (it lacks %v, and has %v that are gone) and holds %d capture(s), so it is not changed: "+
+			"export what you need, then run `DROP TABLE captured_faults` and restart", missing, extra, n)
+	}
+	if _, err := s.db.Exec(`DROP TABLE captured_faults`); err != nil {
+		return err
+	}
+	slog.Warn("recreated the empty captured_faults table: it had the shape of an earlier build of this feature", "lacked", missing, "had_extra", extra)
+	return nil
 }
 
 func (s *CaptureStore) createSchema() error {

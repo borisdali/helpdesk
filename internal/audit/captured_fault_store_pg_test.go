@@ -19,4 +19,5 @@ func TestCaptureStore_PostgreSQLSuite(t *testing.T) {
 	}
 	captureSuite(t, cs)
 	criteriaSuite(t, cs)
+	staleShapeSuite(t, store)
 }

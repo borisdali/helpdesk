@@ -84,6 +84,20 @@ func parseCaptureArgs(args []string) (*captureCLI, error) {
 	return c, nil
 }
 
+// capturesAPIMissing says what a 404 or 405 from the route that PROPOSES or LISTS captures means: a gateway (or an audit service behind
+// it) that predates this release has no such route, and the bare "gateway returned 404" would leave a person guessing. It is not used
+// for a single capture, where a 404 is the ordinary answer for an id nobody has.
+func capturesAPIMissing(err error) error {
+	if err == nil {
+		return nil
+	}
+	if m := err.Error(); strings.Contains(m, "gateway returned 404") || strings.Contains(m, "gateway returned 405") {
+		return fmt.Errorf("the gateway does not have the captures API (%s): it, or the audit service behind it, predates this release. "+
+			"Rebuild and restart the gateway and the audit service, then try again", strings.TrimSpace(m))
+	}
+	return err
+}
+
 // gatherCapture reads what a capture is built from and builds it. The certs are context: when they cannot be read the capture is
 // still built, on the series alone, and says so.
 func gatherCapture(cfg *HarnessConfig, runID, notReproducible string, now time.Time) (*captureResult, error) {
@@ -246,7 +260,7 @@ func runCapture(out io.Writer, c *captureCLI, now time.Time) (*audit.CapturedFau
 	}
 	var saved audit.CapturedFault
 	if err := noteAPI(c.cfg, http.MethodPost, "/api/v1/captures", res.Capture, &saved); err != nil {
-		return nil, err
+		return nil, capturesAPIMissing(err)
 	}
 	fmt.Fprintf(out, "\nProposed as %s by %s", saved.CaptureID, saved.ProposedBy)
 	if saved.ProposedUnverified {
@@ -328,7 +342,7 @@ func runCapturesList(out io.Writer, args []string) error {
 	}
 	var list []audit.CapturedFault
 	if err := noteAPI(cfg, http.MethodGet, "/api/v1/captures?"+q.Encode(), nil, &list); err != nil {
-		return err
+		return capturesAPIMissing(err)
 	}
 	if len(list) == 0 {
 		fmt.Fprintln(out, "No captures.")

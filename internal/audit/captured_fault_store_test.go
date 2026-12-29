@@ -242,6 +242,108 @@ func captureSuite(t *testing.T, cs *CaptureStore) {
 
 func TestCaptureStore_SQLiteSuite(t *testing.T) { captureSuite(t, newCaptureTestStore(t)) }
 
+func TestCaptureStore_SQLiteStaleTable(t *testing.T) {
+	store, err := NewStore(StoreConfig{DBPath: filepath.Join(t.TempDir(), "t.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	staleShapeSuite(t, store)
+}
+
+// staleShapeSuite: a captured_faults table made by an earlier build of this feature must not make the first capture fail with a raw
+// SQL error. An empty one is recreated, one that holds captures is left alone and says what to do, and a current one is never touched.
+func staleShapeSuite(t *testing.T, store *Store) {
+	t.Helper()
+	db, pg := store.DB(), store.IsPostgres()
+	reset := func() {
+		if _, err := db.Exec(`DROP TABLE IF EXISTS captured_faults`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The shape of the first build: a `kind` that is gone, and no fault_impact or criteria.
+	oldDDL := `CREATE TABLE captured_faults (capture_id TEXT PRIMARY KEY, entry_run_id TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, proposed_at TEXT NOT NULL)`
+
+	// An empty stale table is recreated, and then works.
+	reset()
+	if _, err := db.Exec(oldDDL); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := NewCaptureStore(db, pg)
+	if err != nil {
+		t.Fatalf("an empty stale table must be recreated, not refused: %v", err)
+	}
+	if _, err := cs.Save(proposal("plr_stale1")); err != nil {
+		t.Errorf("a capture after the recreation: %v", err)
+	}
+
+	// One that holds a capture is left exactly as it is, and the refusal says what to do.
+	reset()
+	if _, err := db.Exec(oldDDL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO captured_faults (capture_id, entry_run_id, kind, status, proposed_at) VALUES ('cf_old00001', 'plr_old', 'persistent', 'proposed', '2026-12-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = NewCaptureStore(db, pg)
+	for _, want := range []string{"earlier build", "holds 1 capture", "DROP TABLE captured_faults", "kind", "criteria_json"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("a stale table with a capture: %v, want it to say %q", err, want)
+		}
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM captured_faults`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("the stale table's capture was lost: %d, %v", n, err)
+	}
+
+	// A table with every column but one is stale too (a column added since).
+	reset()
+	cols := strings.Fields(strings.ReplaceAll(captureCols, ",", " "))
+	var parts []string
+	for _, c := range cols {
+		if c == "criteria_json" {
+			continue
+		}
+		def := c + " TEXT"
+		if c == "capture_id" {
+			def += " PRIMARY KEY"
+		}
+		if c == "proposed_unverified" {
+			def = c + " INTEGER NOT NULL DEFAULT 0"
+		}
+		parts = append(parts, def)
+	}
+	if _, err := db.Exec(`CREATE TABLE captured_faults (` + strings.Join(parts, ", ") + `)`); err != nil {
+		t.Fatal(err)
+	}
+	if cs, err := NewCaptureStore(db, pg); err != nil {
+		t.Errorf("a table missing one column, and empty: %v", err)
+	} else if _, err := cs.Save(proposal("plr_stale2")); err != nil {
+		t.Errorf("a capture after that recreation: %v", err)
+	}
+
+	// A current table is never touched: what it holds is still there after the store is opened again, and again.
+	reset()
+	cs, err = NewCaptureStore(db, pg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := cs.Save(proposal("plr_stale3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		again, err := NewCaptureStore(db, pg)
+		if err != nil {
+			t.Fatalf("reopening a current table: %v", err)
+		}
+		if got, err := again.Get(saved.CaptureID); err != nil || got.EntryRunID != "plr_stale3" {
+			t.Errorf("reopening lost or changed a capture: %+v, %v", got, err)
+		}
+	}
+	reset()
+}
+
 func TestCaptureStore_SQLiteCriteria(t *testing.T) { criteriaSuite(t, newCaptureTestStore(t)) }
 
 func criterion(kind, text string) CaptureCriterion {
