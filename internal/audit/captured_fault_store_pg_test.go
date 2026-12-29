@@ -18,4 +18,5 @@ func TestCaptureStore_PostgreSQLSuite(t *testing.T) {
 		t.Fatal(err)
 	}
 	captureSuite(t, cs)
+	criteriaSuite(t, cs)
 }

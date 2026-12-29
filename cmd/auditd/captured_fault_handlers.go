@@ -107,6 +107,12 @@ func (s *capturedFaultServer) handleProposeCapture(w http.ResponseWriter, r *htt
 
 type reviewCaptureRequest struct {
 	Note string `json:"note"`
+	// Criteria are added by an approval to what the capture is judged by. Only kind and text are taken: the source is the person's,
+	// set by the store, never by the caller.
+	Criteria []struct {
+		Kind string `json:"kind"`
+		Text string `json:"text"`
+	} `json:"criteria,omitempty"`
 }
 
 func (s *capturedFaultServer) review(decision string) http.HandlerFunc {
@@ -136,7 +142,11 @@ func (s *capturedFaultServer) review(decision string) http.HandlerFunc {
 			return
 		}
 		id := r.PathValue("captureID")
-		rec, err := s.store.Review(id, decision, who, note)
+		var extra []audit.CaptureCriterion
+		for _, cr := range body.Criteria {
+			extra = append(extra, audit.CaptureCriterion{Kind: cr.Kind, Text: cr.Text})
+		}
+		rec, err := s.store.ReviewWith(id, decision, who, note, extra)
 		switch {
 		case errors.Is(err, audit.ErrCaptureNotFound):
 			http.Error(w, "captured fault not found", http.StatusNotFound)

@@ -65,6 +65,7 @@ func run(h http.HandlerFunc, req *http.Request) *httptest.ResponseRecorder {
 const goodProposal = `{"entry_run_id":"plr_h1","incident_id":"inc_h1","series_id":"pbs_pgbackrest_pitr_triage","target_key":"prod",
 "attribution":"dropped-table","origin":"real","status":"proposed","based_on":"db-pitr-dropped-table","match_basis":"series+class","fault_impact":"data",
 "parameters":{"recovery_target":"2026-12-01 02:57:00+00"},"evidence":["relation \"orders\" does not exist"],
+"criteria":[{"kind":"diagnosis","source":"fault","text":"the diagnosis names the category dropped_table"},{"kind":"state","source":"fault","text":"the recovery check passes"}],
 "hops":[{"run_id":"plr_h1","series_id":"pbs_pgbackrest_pitr_triage","model_name":"claude-haiku-4-5","agent_build":"v0.37.0-a","usage_reported":true}]}`
 
 func propose(t *testing.T, rig *captureRig, body string, p identity.ResolvedPrincipal) (*httptest.ResponseRecorder, audit.CapturedFault) {
@@ -325,6 +326,61 @@ func TestListCaptures_ALimitThatIsNotUsableDoesNotFailTheList(t *testing.T) {
 		if w.Code != http.StatusOK || len(out) != 1 {
 			t.Errorf("%s: %d, %d captures, want 200 and 1", q, w.Code, len(out))
 		}
+	}
+}
+
+// What a replay is judged by is fixed at the proposal; an approval may add to it, as the person's, and the event of the approval
+// carries the whole list.
+func TestReviewCapture_AnApprovalAddsCriteriaAsThePersonsAndTheEventCarriesThem(t *testing.T) {
+	rig := newCaptureRig(t)
+	_, c := propose(t, rig, goodProposal, verifiedDana)
+	if len(c.Criteria) != 2 || c.Criteria[0].Source != audit.CriterionFromFault {
+		t.Fatalf("the criteria sent with the proposal were not kept: %+v", c.Criteria)
+	}
+	// Source in the body is not believed: an added criterion is the person's.
+	body := `{"note":"ok","criteria":[{"kind":"objective","source":"fault","text":"the recovery is within the rto of one hour"}]}`
+	w := decide(t, rig, "approve", c.CaptureID, body, verifiedLead)
+	var rec audit.CapturedFault
+	_ = json.Unmarshal(w.Body.Bytes(), &rec)
+	if w.Code != http.StatusOK || len(rec.Criteria) != 3 || rec.Criteria[2].Source != audit.CriterionFromPerson || rec.Criteria[2].Kind != audit.CriterionObjective ||
+		rec.Criteria[0] != c.Criteria[0] || rec.Criteria[1] != c.Criteria[1] {
+		t.Fatalf("approve: %d %+v", w.Code, rec.Criteria)
+	}
+	evs := captureEvents(t, rig.store)
+	if len(evs) != 2 || len(evs[0].Criteria) != 2 || len(evs[1].Criteria) != 3 || evs[1].Criteria[2].Source != audit.CriterionFromPerson {
+		t.Errorf("events = %+v: the proposal's event has its two, the approval's has the three", evs)
+	}
+}
+
+func TestReviewCapture_CriteriaThatCannotBeAddedAreRefusedWithNothingChanged(t *testing.T) {
+	rig := newCaptureRig(t)
+	_, c := propose(t, rig, goodProposal, verifiedDana)
+	for name, tc := range map[string]struct{ verb, body string }{
+		"a rejection with criteria":  {"reject", `{"note":"no","criteria":[{"kind":"objective","text":"x"}]}`},
+		"an unknown kind":            {"approve", `{"criteria":[{"kind":"weird","text":"x"}]}`},
+		"no text":                    {"approve", `{"criteria":[{"kind":"objective","text":""}]}`},
+		"a connection string in one": {"approve", `{"criteria":[{"kind":"state","text":"connect as postgres://app:s3cret@db1/orders"}]}`},
+	} {
+		if w := decide(t, rig, tc.verb, c.CaptureID, tc.body, verifiedLead); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s, want 400 (the caller's to fix, not a 500)", name, w.Code, w.Body.String())
+		}
+	}
+	if got, _ := rig.srv.store.Get(c.CaptureID); got.Status != audit.CaptureProposed || len(got.Criteria) != 2 {
+		t.Errorf("refused reviews changed the capture: %+v", got)
+	}
+	if evs := captureEvents(t, rig.store); len(evs) != 1 {
+		t.Errorf("%d events, want only the proposal's", len(evs))
+	}
+}
+
+func TestProposeCapture_AProposalNeedsSomethingToBeJudgedBy(t *testing.T) {
+	rig := newCaptureRig(t)
+	none := strings.Replace(goodProposal, `"criteria":[{"kind":"diagnosis","source":"fault","text":"the diagnosis names the category dropped_table"},{"kind":"state","source":"fault","text":"the recovery check passes"}],`, ``, 1)
+	if w, _ := propose(t, rig, none, verifiedDana); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "criteria") {
+		t.Errorf("a proposal with no criteria: %d %s, want 400 about criteria", w.Code, w.Body.String())
+	}
+	if evs := captureEvents(t, rig.store); len(evs) != 0 {
+		t.Errorf("%d event(s) left by a refused proposal", len(evs))
 	}
 }
 

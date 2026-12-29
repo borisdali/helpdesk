@@ -278,7 +278,8 @@ func TestHopPath_ShowsOnlyAChainAndRepeatsNothing(t *testing.T) {
 }
 
 func TestCapturedFault_TheChainMatchBasisIsAcceptedAndAnUnknownOneIsNot(t *testing.T) {
-	c := audit.CapturedFault{EntryRunID: "plr_x", Status: audit.CaptureProposed, BasedOn: "f", FaultImpact: "data", MatchBasis: audit.CaptureMatchChain}
+	c := audit.CapturedFault{EntryRunID: "plr_x", Status: audit.CaptureProposed, BasedOn: "f", FaultImpact: "data", MatchBasis: audit.CaptureMatchChain,
+		Criteria: []audit.CaptureCriterion{{Kind: audit.CriterionDiagnosis, Source: audit.CriterionFromFault, Text: "the diagnosis names the category c"}}}
 	if err := c.Validate(); err != nil {
 		t.Errorf("a chain-basis proposal: %v", err)
 	}

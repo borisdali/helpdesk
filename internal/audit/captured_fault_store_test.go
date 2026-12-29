@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -33,6 +34,10 @@ func proposal(run string) CapturedFault {
 		Parameters: map[string]string{"recovery_target": "2026-12-01 02:57:00+00"}, Evidence: []string{"relation \"orders\" does not exist"},
 		Hops:       []CaptureHop{{RunID: run, SeriesID: "pbs_pgbackrest_pitr_triage", ModelName: "claude-haiku-4-5", AgentBuild: "v0.37.0-a", UsageReported: true}},
 		ProposedBy: "dana@example.com", ProposedUnverified: true,
+		Criteria: []CaptureCriterion{
+			{Kind: CriterionDiagnosis, Source: CriterionFromFault, Text: "the diagnosis names the category dropped_table"},
+			{Kind: CriterionState, Source: CriterionFromFault, Text: "the recovery check passes: the dropped table is back with its rows"},
+		},
 	}
 }
 
@@ -237,6 +242,108 @@ func captureSuite(t *testing.T, cs *CaptureStore) {
 
 func TestCaptureStore_SQLiteSuite(t *testing.T) { captureSuite(t, newCaptureTestStore(t)) }
 
+func TestCaptureStore_SQLiteCriteria(t *testing.T) { criteriaSuite(t, newCaptureTestStore(t)) }
+
+func criterion(kind, text string) CaptureCriterion {
+	return CaptureCriterion{Kind: kind, Source: CriterionFromPerson, Text: text}
+}
+
+// criteriaSuite is what the criteria of a capture must do on any database: they are fixed at the proposal, an approval may add to
+// them in the same step as the decision, and nothing else changes them.
+func criteriaSuite(t *testing.T, cs *CaptureStore) {
+	t.Helper()
+	saved, err := cs.Save(proposal("plr_k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := saved.Criteria
+	if got, _ := cs.Get(saved.CaptureID); len(got.Criteria) != 2 || got.Criteria[0] != original[0] || got.Criteria[1] != original[1] ||
+		got.Criteria[0].Kind != CriterionDiagnosis || got.Criteria[1].Kind != CriterionState {
+		t.Fatalf("criteria did not round trip, in order: %+v", got.Criteria)
+	}
+
+	// Things that are refused leave the capture exactly as it was, still proposed.
+	for name, tc := range map[string]struct {
+		decision string
+		extra    []CaptureCriterion
+	}{
+		"a rejection with criteria": {CaptureRejected, []CaptureCriterion{criterion(CriterionObjective, "x")}},
+		"an unknown kind":           {CaptureApproved, []CaptureCriterion{criterion("weird", "x")}},
+		"no text":                   {CaptureApproved, []CaptureCriterion{criterion(CriterionObjective, "  ")}},
+		"a text that is a document": {CaptureApproved, []CaptureCriterion{criterion(CriterionObjective, strings.Repeat("x", MaxCriterionLen+1))}},
+		"a connection string":       {CaptureApproved, []CaptureCriterion{criterion(CriterionState, "check on postgres://app:s3cret@db1/orders")}},
+		"one bad among good":        {CaptureApproved, []CaptureCriterion{criterion(CriterionObjective, "fine"), criterion("weird", "x")}},
+		"too many in all":           {CaptureApproved, manyCriteria(MaxCaptureCriteria)},
+	} {
+		if _, err := cs.ReviewWith(saved.CaptureID, tc.decision, "lead", "n", tc.extra); !errors.Is(err, ErrCaptureInvalid) {
+			t.Errorf("%s: %v, want ErrCaptureInvalid", name, err)
+		}
+		if got, _ := cs.Get(saved.CaptureID); got.Status != CaptureProposed || len(got.Criteria) != 2 || got.ReviewedBy != "" {
+			t.Errorf("%s: a refused review changed the capture: %+v", name, got)
+		}
+	}
+	if _, err := cs.ReviewWith("cf_nope", CaptureApproved, "lead", "", []CaptureCriterion{criterion(CriterionObjective, "x")}); !errors.Is(err, ErrCaptureNotFound) {
+		t.Errorf("an unknown capture: %v, want ErrCaptureNotFound", err)
+	}
+
+	// An approval adds criteria in the same step as the decision. Whatever Source the caller sent is replaced: they are the person's.
+	spoof := CaptureCriterion{Kind: CriterionObjective, Source: CriterionFromFault, Text: "the recovery is within the rto of one hour"}
+	rev, err := cs.ReviewWith(saved.CaptureID, CaptureApproved, "lead", "ok", []CaptureCriterion{spoof, criterion(CriterionState, "the row count matches")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rev.Status != CaptureApproved || len(rev.Criteria) != 4 || rev.Criteria[0] != original[0] || rev.Criteria[1] != original[1] {
+		t.Fatalf("approval = %+v: the fixed criteria must come first and unchanged, then the person's", rev.Criteria)
+	}
+	if rev.Criteria[2].Source != CriterionFromPerson || rev.Criteria[2].Text != spoof.Text || rev.Criteria[3].Source != CriterionFromPerson {
+		t.Errorf("added criteria = %+v: they are the person's whatever the caller said", rev.Criteria[2:])
+	}
+	// A decided capture takes nothing more, and its criteria stay as approved.
+	if _, err := cs.ReviewWith(saved.CaptureID, CaptureApproved, "lead2", "", []CaptureCriterion{criterion(CriterionObjective, "late")}); !errors.Is(err, ErrCaptureNotReviewable) {
+		t.Errorf("a decided capture: %v, want ErrCaptureNotReviewable", err)
+	}
+	if got, _ := cs.Get(saved.CaptureID); len(got.Criteria) != 4 {
+		t.Errorf("a late review changed the criteria: %+v", got.Criteria)
+	}
+
+	// Approvals with no criteria leave the fixed ones alone, and the plain Review is that.
+	plain, _ := cs.Save(proposal("plr_k2"))
+	if got, err := cs.Review(plain.CaptureID, CaptureApproved, "lead", ""); err != nil || len(got.Criteria) != 2 {
+		t.Errorf("a plain approval: %+v, %v", got, err)
+	}
+
+	// Many approvers at once, each adding a different criterion: one decision, and only that approver's additions.
+	racy, _ := cs.Save(proposal("plr_k3"))
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var winners []string
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			text := fmt.Sprintf("added by approver %d", i)
+			if _, err := cs.ReviewWith(racy.CaptureID, CaptureApproved, "lead", "", []CaptureCriterion{criterion(CriterionObjective, text)}); err == nil {
+				mu.Lock()
+				winners = append(winners, text)
+				mu.Unlock()
+			}
+		}(i)
+	}
+	wg.Wait()
+	got, _ := cs.Get(racy.CaptureID)
+	if len(winners) != 1 || len(got.Criteria) != 3 || got.Criteria[2].Text != winners[0] {
+		t.Errorf("concurrent approvals: winners %v, criteria %+v: want one winner whose criterion is the only addition", winners, got.Criteria)
+	}
+}
+
+func manyCriteria(n int) []CaptureCriterion {
+	out := make([]CaptureCriterion, n)
+	for i := range out {
+		out[i] = criterion(CriterionObjective, fmt.Sprintf("criterion %d", i))
+	}
+	return out
+}
+
 func TestCapturedFault_ValidateRefusesWhatACaptureMustNotBe(t *testing.T) {
 	ok := proposal("plr_v")
 	if err := ok.Validate(); err != nil {
@@ -262,7 +369,16 @@ func TestCapturedFault_ValidateRefusesWhatACaptureMustNotBe(t *testing.T) {
 		"too many evidence entries":           func(c *CapturedFault) { c.Evidence = make([]string, MaxCaptureEvidence+1) },
 		"evidence that is a log":              func(c *CapturedFault) { c.Evidence = []string{strings.Repeat("x", MaxCaptureEvidenceLen+1)} },
 		"a hop with no run":                   func(c *CapturedFault) { c.Hops = []CaptureHop{{}} },
-		"a parameter that is a document":      func(c *CapturedFault) { c.Parameters["note"] = strings.Repeat("x", 201) },
+		"a proposal with no criteria":         func(c *CapturedFault) { c.Criteria = nil },
+		"a criterion of an unknown kind":      func(c *CapturedFault) { c.Criteria[0].Kind = "weird" },
+		"a criterion of an unknown source":    func(c *CapturedFault) { c.Criteria[0].Source = "guess" },
+		"a criterion with no text":            func(c *CapturedFault) { c.Criteria[0].Text = "" },
+		"a criterion that is a document":      func(c *CapturedFault) { c.Criteria[0].Text = strings.Repeat("x", MaxCriterionLen+1) },
+		"more criteria than allowed":          func(c *CapturedFault) { c.Criteria = manyCriteria(MaxCaptureCriteria + 1) },
+		"not_reproducible that has criteria": func(c *CapturedFault) {
+			c.Status, c.Reason, c.BasedOn, c.MatchBasis, c.FaultImpact = CaptureNotReproducible, "the host lost power", "", "", ""
+		},
+		"a parameter that is a document": func(c *CapturedFault) { c.Parameters["note"] = strings.Repeat("x", 201) },
 	}
 	for name, mutate := range cases {
 		c := proposal("plr_v")
@@ -310,9 +426,10 @@ func TestCapturedFault_NoFieldMayCarryAConnectionString(t *testing.T) {
 		"parameter": func(c *CapturedFault) { c.Parameters["target"] = dsn },
 		"evidence":  func(c *CapturedFault) { c.Evidence = []string{"the app logged: " + dsn} },
 		"reason": func(c *CapturedFault) {
-			c.Status, c.BasedOn, c.MatchBasis, c.FaultImpact, c.Reason = CaptureNoMatch, "", "", "", "tried "+dsn
+			c.Status, c.BasedOn, c.MatchBasis, c.FaultImpact, c.Reason, c.Criteria = CaptureNoMatch, "", "", "", "tried "+dsn, nil
 		},
-		"fidelity": func(c *CapturedFault) { c.Fidelity = "against " + dsn },
+		"criterion": func(c *CapturedFault) { c.Criteria[0].Text = "the check connects with " + dsn },
+		"fidelity":  func(c *CapturedFault) { c.Fidelity = "against " + dsn },
 	}
 	for name, set := range fields {
 		c := proposal("plr_s")

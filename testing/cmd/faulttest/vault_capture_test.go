@@ -41,7 +41,9 @@ const pitrNarrative = `{
 func cat(fs ...faultlib.Failure) *faultlib.Catalog { return &faultlib.Catalog{Failures: fs} }
 
 func fault(id, series, impact string) faultlib.Failure {
-	return faultlib.Failure{ID: id, Name: id + " name", Impact: impact, DiagnosisPlaybookSeriesID: series, Source: "builtin"}
+	// Like every fault in the real catalog, it says what diagnosis it expects: that is what a replay of a capture is judged by.
+	return faultlib.Failure{ID: id, Name: id + " name", Impact: impact, DiagnosisPlaybookSeriesID: series, Source: "builtin",
+		Evaluation: faultlib.EvalSpec{ExpectedDiagnosis: faultlib.DiagnosisSpec{Category: "cat_" + id}}}
 }
 
 func certOf(fault, class string, at time.Time) audit.FaultStabilityCert {

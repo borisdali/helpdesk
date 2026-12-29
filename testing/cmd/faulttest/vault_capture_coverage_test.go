@@ -104,6 +104,9 @@ failures:
     severity: high
     impact: data
     diagnosis_playbook_series_id: pbs_pgbackrest_pitr_triage
+    evaluation:
+      expected_diagnosis:
+        category: acme_orders_dropped
 `)
 	c, err := parseCaptureArgs(captureArgs(srv, "plr_c1", "--dry-run", "--catalog", path))
 	if err != nil {

@@ -73,15 +73,26 @@ func TestIntegration_CaptureCommands_RealClientProposesAndListsAndTheDefaultStac
 	}
 
 	// Proposed by a named person. No identity provider is enforcing here, so the name is the caller's word, and it says so.
-	code, out, errs = faulttestVault(t, append([]string{"capture", entry, "--operator", "dana@example.com"}, gw...)...)
+	code, out, errs = faulttestVault(t, append([]string{"capture", entry, "--operator", "dana@example.com", "--criterion", "state: the orders table has its five rows"}, gw...)...)
 	id := captureID.FindString(out)
-	if code != 0 || id == "" || !strings.Contains(out, "UNVERIFIED") {
+	if code != 0 || id == "" || !strings.Contains(out, "UNVERIFIED") || !strings.Contains(out, "A replay is judged by") {
 		t.Fatalf("capture: exit %d\n%s\n%s", code, out, errs)
 	}
 	got := get(t, gatewayAddr, "/api/v1/captures/"+id)
 	if got["status"] != "proposed" || got["based_on"] != "db-pitr-dropped-table" || got["fault_impact"] != "data" || got["proposed_by"] != "dana@example.com" ||
 		got["proposed_unverified"] != true || got["entry_run_id"] != entry {
 		t.Errorf("stored capture = %v", got)
+	}
+	// What a replay is judged by: the fault's own diagnosis first, then the person's, as the real client sent them.
+	crit, _ := got["criteria"].([]any)
+	if len(crit) < 2 {
+		t.Fatalf("criteria = %v, want the fault's and the person's", got["criteria"])
+	}
+	first, _ := crit[0].(map[string]any)
+	last, _ := crit[len(crit)-1].(map[string]any)
+	if first["kind"] != "diagnosis" || first["source"] != "fault" || last["kind"] != "state" || last["source"] != "person" ||
+		last["text"] != "the orders table has its five rows" {
+		t.Errorf("criteria = %v", crit)
 	}
 	hops, _ := got["hops"].([]any)
 	if len(hops) != 2 {
@@ -175,12 +186,18 @@ func TestIntegration_CaptureCommands_UnderEnforcedIdentityADbaLeadDecidesAndADev
 	}
 
 	// A dba_lead decides it, by name.
-	code, out, errs = faulttestVault(t, append([]string{"capture", "approve", id, "--note", "same shape as the drill", "--operator", "alice@example.com"}, gw...)...)
+	// A rejection takes no criterion, and says so before anything is sent.
+	if code, _, errs := faulttestVault(t, append([]string{"capture", "reject", id, "--note", "x", "--criterion", "y", "--operator", "alice@example.com"}, gw...)...); code != 1 || !strings.Contains(errs, "added by an approval") {
+		t.Errorf("a rejection with a criterion: exit %d, stderr %q", code, errs)
+	}
+	code, out, errs = faulttestVault(t, append([]string{"capture", "approve", id, "--note", "same shape as the drill", "--criterion", "diagnosis: names a dropped table",
+		"--operator", "alice@example.com"}, gw...)...)
 	if code != 0 || !strings.Contains(out, id+" is now approved, decided by alice@example.com.") {
 		t.Fatalf("a dba_lead approving: exit %d\n%s\n%s", code, out, errs)
 	}
 	code, out, errs = faulttestVault(t, append([]string{"capture", "show", id}, gw...)...)
-	if code != 0 || !strings.Contains(out, id+": APPROVED") || !strings.Contains(out, "by alice@example.com: same shape as the drill") {
+	if code != 0 || !strings.Contains(out, id+": APPROVED") || !strings.Contains(out, "by alice@example.com: same shape as the drill") ||
+		!strings.Contains(out, "[person] diagnosis: names a dropped table") || !strings.Contains(out, "[fault] diagnosis:") {
 		t.Errorf("show after approval: exit %d\n%s\n%s", code, out, errs)
 	}
 	if code, _, errs := faulttestVault(t, append([]string{"capture", "reject", id, "--note", "changed my mind", "--operator", "alice@example.com"}, gw...)...); code != 1 || errs == "" {

@@ -580,6 +580,7 @@ Proposes a capture. Open to any authenticated user.
 | `status` (required) | What it is born as: `proposed`, `no_match` or `not_reproducible`. Never `approved` or `rejected`: those are decisions. |
 | `based_on`, `match_basis`, `fault_impact` | A `proposed` capture names the catalog fault (`based_on`), how it matched (`series`; `series+class` when the incident's class is also the one the fault is certified to produce; or `chain` when its diagnosis playbook is a later hop of the incident's chain, the weakest) and that fault's own `impact` class (`runtime`, `config`, `data` or `host`), copied from the catalog: it says whether a replay needs a verified clone. A `no_match` or `not_reproducible` capture carries none of the three. |
 | `reason` | Required for `no_match` (why no catalog fault fits) and `not_reproducible` (because what: declared by a person, never derived; a host, network or provider failure is the usual case). |
+| `criteria` | What a replay of the capture is judged by: `[{kind, source, text}]` with `kind` one of `diagnosis` (the expected diagnosis category), `state` (a check that passes after recovery) or `objective` (an objective the original missed) and `source` one of `fault` (the matched catalog fault's own checks), `incident` (derived from the original's record) or `person`. **Required, at least one, for a `proposed` capture**: without one nothing can be better or worse. None on `no_match` or `not_reproducible`. At most 8, each at most 300 characters and never a connection string. They are fixed with the proposal (and so in its hash-covered event); an approval may add the person's and nothing edits or removes one, so that "better" is not chosen after the result is seen. |
 | `parameters`, `evidence`, `fidelity` | Short values from the record (a recovery target), quoted facts the capture rests on (at most 12 of 400 characters) and what a replay will not reproduce. |
 | `hops` | The runs the capture rests on, each `{run_id, series_id, model_name, agent_build, mixed_models, usage_reported}` ([run usage](#get-apiv1fleetplaybook-runsrunidusage)). This is provenance: what handled the **original** incident. It does not gate a replay: it is the replay's *own* runs that must name the model, the same for both versions, so that they can be compared. |
 
@@ -610,8 +611,11 @@ Filters: `status`, `based_on`, `series_id`, `incident_id`, `limit` (default 100)
 
 Decides a `proposed` capture. **Requires the `dba_lead` role** (or `admin`), on the gateway and on the audit service and
 **a verified identity**: with no provider enforcing (`HELPDESK_IDENTITY_PROVIDER=static` or `jwt` is needed), the name on a
-decision would be the caller's own word, so it is refused (`403`) and never recorded as unverified. Body `{"note": "..."}`:
-required for a rejection (a rejection says why, so the next person does not repeat it), optional for an approval.
+decision would be the caller's own word, so it is refused (`403`) and never recorded as unverified. Body `{"note": "...", "criteria": [{"kind": "...", "text": "..."}]}`:
+`note` is required for a rejection (a rejection says why, so the next person does not repeat it) and optional for an approval.
+`criteria` is for an **approval** only: they are added, in the same step as the decision, to what the capture is judged by (below),
+and are recorded as the person's whatever `source` the body carries. A rejection with criteria, a criterion of an unknown kind or
+with no text or that looks like a connection string or more than eight in all, is a `400` and changes nothing.
 
 Answers `200` with the decided capture and the id of a new `captured_fault` event that carries it as it then stood. Only a
 proposal can be decided: a second decision, of either kind, is a `409`; an unknown capture is a `404`. Two reviewers deciding

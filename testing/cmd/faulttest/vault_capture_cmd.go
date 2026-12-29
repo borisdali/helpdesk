@@ -19,13 +19,14 @@ import (
 	"helpdesk/internal/audit"
 )
 
-const captureUsage = `Usage: faulttest vault capture <run-id> [--not-reproducible "why"] [--dry-run] [--catalog file.yaml]... --operator <you>
+const captureUsage = `Usage: faulttest vault capture <run-id> [--not-reproducible "why"] [--criterion "..."]... [--dry-run] [--catalog file.yaml]... --operator <you>
        faulttest vault capture list [--status proposed|approved|rejected|no_match|not_reproducible] [--based-on fault-id]
        faulttest vault capture show <cf_id>
-       faulttest vault capture approve <cf_id> [--note "..."] --operator <you>   (a dba_lead, with an identity provider enforcing)
+       faulttest vault capture approve <cf_id> [--note "..."] [--criterion "..."]... --operator <you>   (a dba_lead, with an identity provider enforcing)
        faulttest vault capture reject <cf_id> --note "why" --operator <you>
   <run-id>            the incident's entry run (plr_...), as ` + "`vault incidents`" + ` lists it
   --not-reproducible  you say the failure cannot be reproduced (a host, a network, a provider) and why; it is kept, never counted as a pass
+  --criterion         something a replay is judged by, besides the matched fault's checks and what the incident missed: "text", "state: text" or "diagnosis: text" (repeatable)
   --dry-run           show what would be proposed and send nothing
   --catalog           a customer catalog file to match against, besides the built-in one (repeatable)`
 
@@ -34,6 +35,20 @@ type captureCLI struct {
 	runID           string
 	notReproducible string
 	dryRun          bool
+	criteria        []audit.CaptureCriterion // what the person says a replay is judged by, besides what the record gives
+}
+
+// parseCriteria reads the --criterion values of a command.
+func parseCriteria(raw []string) ([]audit.CaptureCriterion, error) {
+	var out []audit.CaptureCriterion
+	for _, r := range raw {
+		c, err := parseCriterion(r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 // parseCaptureArgs reads the arguments of `vault capture`, returning an error for a bad one instead of exiting so that a test can
@@ -43,6 +58,8 @@ func parseCaptureArgs(args []string) (*captureCLI, error) {
 	c := &captureCLI{}
 	fs.StringVar(&c.notReproducible, "not-reproducible", "", "You say the failure cannot be reproduced, and why: kept as not_reproducible, never derived")
 	fs.BoolVar(&c.dryRun, "dry-run", false, "Show what would be proposed and send nothing")
+	var rawCriteria stringSliceFlag
+	fs.Var(&rawCriteria, "criterion", "Something a replay is judged by, besides what the matched fault and the incident give (repeatable): \"text\", or \"state: text\", \"diagnosis: text\"")
 	c.cfg = loadConfig(fs, args)
 	if c.cfg.GatewayURL == "" {
 		return nil, fmt.Errorf("--gateway URL is required for vault capture")
@@ -56,12 +73,24 @@ func parseCaptureArgs(args []string) (*captureCLI, error) {
 	if given && strings.TrimSpace(c.notReproducible) == "" {
 		return nil, fmt.Errorf("--not-reproducible is empty: say why the failure cannot be reproduced")
 	}
+	var err error
+	if c.criteria, err = parseCriteria(rawCriteria); err != nil {
+		return nil, err
+	}
+	if len(c.criteria) > 0 && strings.TrimSpace(c.notReproducible) != "" {
+		return nil, fmt.Errorf("--criterion says what a replay is judged by, and a failure that cannot be reproduced is not replayed: use one or the other")
+	}
 	return c, nil
 }
 
 // gatherCapture reads what a capture is built from and builds it. The certs are context: when they cannot be read the capture is
 // still built, on the series alone, and says so.
 func gatherCapture(cfg *HarnessConfig, runID, notReproducible string, now time.Time) (*captureResult, error) {
+	return gatherCaptureWith(cfg, runID, notReproducible, nil, now)
+}
+
+// gatherCaptureWith is gatherCapture with the criteria a person gave on the command line.
+func gatherCaptureWith(cfg *HarnessConfig, runID, notReproducible string, person []audit.CaptureCriterion, now time.Time) (*captureResult, error) {
 	n, err := fetchIncidentNarrative(cfg.GatewayURL, cfg.GatewayAPIKey, runID)
 	if err != nil {
 		return nil, err
@@ -71,7 +100,7 @@ func gatherCapture(cfg *HarnessConfig, runID, notReproducible string, now time.T
 		return nil, fmt.Errorf("could not load the fault catalog: %w", err)
 	}
 	certs, cerr := fetchAllCerts(cfg.GatewayURL, cfg.GatewayAPIKey)
-	res, err := buildCapture(n, cat, certs, notReproducible, now)
+	res, err := buildCaptureWith(n, cat, certs, notReproducible, person, now)
 	if err != nil {
 		return nil, err
 	}
@@ -144,6 +173,12 @@ func renderCapture(w io.Writer, res *captureResult) {
 			fmt.Fprintf(w, "  - %s\n", e)
 		}
 	}
+	if len(c.Criteria) > 0 {
+		fmt.Fprintln(w, "\nA replay is judged by (fixed when this was proposed; an approval may add, nothing removes):")
+		for _, cr := range c.Criteria {
+			fmt.Fprintf(w, "  - [%s] %s: %s\n", cr.Source, cr.Kind, cr.Text)
+		}
+	}
 	fmt.Fprintln(w, "\nRuns, and what ran them:")
 	for _, h := range c.Hops {
 		model := "no model on record"
@@ -199,7 +234,7 @@ func runCapture(out io.Writer, c *captureCLI, now time.Time) (*audit.CapturedFau
 			return nil, err
 		}
 	}
-	res, err := gatherCapture(c.cfg, c.runID, c.notReproducible, now)
+	res, err := gatherCaptureWith(c.cfg, c.runID, c.notReproducible, c.criteria, now)
 	if err != nil {
 		return nil, err
 	}
@@ -351,6 +386,8 @@ func runCapturesDecide(out io.Writer, verb string, args []string) error {
 	fs := flag.NewFlagSet("vault capture "+verb, flag.ExitOnError)
 	var note string
 	fs.StringVar(&note, "note", "", "Why (required for a rejection)")
+	var rawCriteria stringSliceFlag
+	fs.Var(&rawCriteria, "criterion", "Approve only: something a replay is judged by, added to what was fixed at the proposal (repeatable)")
 	cfg := loadConfig(fs, args)
 	id, err := captureID(fs)
 	if err != nil {
@@ -362,8 +399,26 @@ func runCapturesDecide(out io.Writer, verb string, args []string) error {
 	if verb == "reject" && strings.TrimSpace(note) == "" {
 		return fmt.Errorf("a rejection says why, so the next person to capture this incident does not repeat it: --note \"...\"")
 	}
+	extra, err := parseCriteria(rawCriteria)
+	if err != nil {
+		return err
+	}
+	if verb == "reject" && len(extra) > 0 {
+		return fmt.Errorf("--criterion is added by an approval: a rejected capture is not replayed, so it is judged by nothing")
+	}
+	type criterionBody struct {
+		Kind string `json:"kind"`
+		Text string `json:"text"`
+	}
+	body := struct {
+		Note     string          `json:"note"`
+		Criteria []criterionBody `json:"criteria,omitempty"`
+	}{Note: note}
+	for _, cr := range extra {
+		body.Criteria = append(body.Criteria, criterionBody{Kind: cr.Kind, Text: cr.Text})
+	}
 	var c audit.CapturedFault
-	if err := noteAPI(cfg, http.MethodPost, "/api/v1/captures/"+neturl.PathEscape(id)+"/"+verb, map[string]string{"note": note}, &c); err != nil {
+	if err := noteAPI(cfg, http.MethodPost, "/api/v1/captures/"+neturl.PathEscape(id)+"/"+verb, body, &c); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "%s is now %s, decided by %s.\n", c.CaptureID, c.Status, c.ReviewedBy)

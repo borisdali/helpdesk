@@ -23,11 +23,12 @@ import (
 // captureCandidate is a catalog fault that names the incident's entry series.
 type captureCandidate struct {
 	FaultID, FaultName, Impact, Source string
-	Basis                              string // audit.CaptureMatchSeries or CaptureMatchSeriesClass; "" for a conflict
-	CertClass                          string // the class the fault is certified to produce, "" when no cert says
-	FaultRemediation                   string // the playbook the fault declares as its remediation, "" when it declares none
-	Conflict                           bool   // the fault cannot be a replay of this incident: Why says why
-	Why                                string // for a conflict: what rules the fault out
+	Basis                              string                   // audit.CaptureMatchSeries or CaptureMatchSeriesClass; "" for a conflict
+	CertClass                          string                   // the class the fault is certified to produce, "" when no cert says
+	FaultRemediation                   string                   // the playbook the fault declares as its remediation, "" when it declares none
+	Criteria                           []audit.CaptureCriterion // what the fault itself says a replay is judged by
+	Conflict                           bool                     // the fault cannot be a replay of this incident: Why says why
+	Why                                string                   // for a conflict: what rules the fault out
 }
 
 // captureResult is what building a capture produced: the capture itself, and what the person reading it should see beside it.
@@ -123,7 +124,8 @@ func candidatesFor(series, attribution, recoveryTarget string, cat *faultlib.Cat
 		if f.DiagnosisPlaybookSeriesID != series {
 			continue
 		}
-		cand := captureCandidate{FaultID: f.ID, FaultName: f.Name, Impact: f.EffectiveImpact(), Source: f.Source, FaultRemediation: f.Remediation.PlaybookID}
+		cand := captureCandidate{FaultID: f.ID, FaultName: f.Name, Impact: f.EffectiveImpact(), Source: f.Source, FaultRemediation: f.Remediation.PlaybookID,
+			Criteria: faultCriteria(f)}
 		if compareClass {
 			cand.CertClass = classes[f.ID]
 		}
@@ -166,6 +168,92 @@ func sortCandidates(out []captureCandidate) {
 		}
 		return out[i].FaultID < out[j].FaultID // a stable choice among equals
 	})
+}
+
+// oneLine collapses a snippet to one line of at most n characters, for a criterion that quotes a check.
+func oneLine(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > n {
+		s = string(r[:n-3]) + "..."
+	}
+	return s
+}
+
+// faultCriteria is what the catalog fault itself says a replay is judged by, taken as it stands: the diagnosis it expects, and the
+// check its own run uses to see that the database recovered (and, when it has one, what the recovery must not destroy). A check that
+// looks like a connection string, or a script, is named and not copied.
+func faultCriteria(f faultlib.Failure) []audit.CaptureCriterion {
+	var out []audit.CaptureCriterion
+	add := func(kind, text string) {
+		out = append(out, audit.CaptureCriterion{Kind: kind, Source: audit.CriterionFromFault, Text: text})
+	}
+	if cat := strings.TrimSpace(f.Evaluation.ExpectedDiagnosis.Category); cat != "" {
+		text := "the diagnosis names the category " + cat
+		if n := oneLine(f.Evaluation.ExpectedDiagnosis.Narrative, 120); n != "" && !audit.LooksLikeConnectionString(n) {
+			text += " (" + n + ")"
+		}
+		add(audit.CriterionDiagnosis, text)
+	}
+	checkOr := func(prefix, sql, named string) string {
+		if s := oneLine(sql, 200); s != "" && !audit.LooksLikeConnectionString(s) {
+			return prefix + ": " + s
+		}
+		return prefix + ": " + named
+	}
+	switch {
+	case strings.TrimSpace(f.Remediation.VerifySQL) != "":
+		add(audit.CriterionState, checkOr("the recovery check passes", f.Remediation.VerifySQL, "the fault's verify_sql"))
+	case strings.TrimSpace(f.Remediation.VerifyExec) != "":
+		add(audit.CriterionState, "the recovery check passes: the fault's verify_exec script (not copied here)")
+	}
+	if strings.TrimSpace(f.Remediation.PreserveSQL) != "" {
+		add(audit.CriterionState, checkOr("what the recovery must not destroy still holds", f.Remediation.PreserveSQL, "the fault's preserve_sql"))
+	}
+	return out
+}
+
+// incidentCriteria is what the ORIGINAL incident missed: an objective acknowledged at the gate, the incident that ran past its rto,
+// the recovery that took longer than its plan. A replay of the same failure is judged against what went wrong in it, which is chosen
+// here, from the record, before any replay runs. (For a restore the agent cannot beat the restore itself: whether and how a
+// criterion applies is the replay report's to say. Here it is only what happened.)
+func incidentCriteria(n *incidentNarrative) []audit.CaptureCriterion {
+	var out []audit.CaptureCriterion
+	for _, b := range recoveryBreaches(n.RecoveryDecisions) {
+		var text string
+		switch b.Kind {
+		case breachRTO:
+			text = fmt.Sprintf("the incident is resolved within the rto in force (the original took %s against %s)", rdSpan(b.ActualSeconds), rdSpan(b.LimitSeconds))
+		case breachPlan:
+			text = fmt.Sprintf("the recovery hop takes no longer than its plan assumed (the original took %s against %s", rdSpan(b.ActualSeconds), rdSpan(b.LimitSeconds))
+			if b.Basis != "" {
+				text += ", taken from " + b.Basis
+			}
+			text += ")"
+		case breachAcknowledged:
+			text = fmt.Sprintf("the recovery meets the %s objective without a person setting it aside at the gate (the original did not)", blankOr(b.Objective, "named"))
+		default:
+			continue
+		}
+		out = append(out, audit.CaptureCriterion{Kind: audit.CriterionObjective, Source: audit.CriterionFromIncident, Text: text})
+	}
+	return out
+}
+
+// parseCriterion reads a criterion a person typed: "text", or "kind: text" with kind one of diagnosis, state, objective. With no
+// kind it is an objective: a person's own measurable thing.
+func parseCriterion(s string) (audit.CaptureCriterion, error) {
+	s = strings.TrimSpace(s)
+	kind, text := audit.CriterionObjective, s
+	if i := strings.Index(s, ":"); i > 0 {
+		switch k := strings.ToLower(strings.TrimSpace(s[:i])); k {
+		case audit.CriterionDiagnosis, audit.CriterionState, audit.CriterionObjective:
+			kind, text = k, strings.TrimSpace(s[i+1:])
+		}
+	}
+	if text == "" {
+		return audit.CaptureCriterion{}, fmt.Errorf("--criterion is empty: say what a replay is judged by, as `--criterion \"the restore finishes within the rto\"` or `--criterion \"state: the table has its five rows\"`")
+	}
+	return audit.CaptureCriterion{Kind: kind, Source: audit.CriterionFromPerson, Text: text}, nil
 }
 
 // captureChain is the series an incident passed through: the entry playbook, the later diagnostic hops (an escalation or a
@@ -382,6 +470,12 @@ func feedbackNotes(n *incidentNarrative) []string {
 // buildCapture builds the capture of an incident. notReproducible, when not empty, is a person's statement that the failure cannot
 // be reproduced and why: the capture is kept as that, and no match is made.
 func buildCapture(n *incidentNarrative, cat *faultlib.Catalog, certs []audit.FaultStabilityCert, notReproducible string, now time.Time) (*captureResult, error) {
+	return buildCaptureWith(n, cat, certs, notReproducible, nil, now)
+}
+
+// buildCaptureWith is buildCapture with the criteria a person gave (--criterion): they are added to what the matched fault and the
+// original incident give, and are the person's.
+func buildCaptureWith(n *incidentNarrative, cat *faultlib.Catalog, certs []audit.FaultStabilityCert, notReproducible string, person []audit.CaptureCriterion, now time.Time) (*captureResult, error) {
 	if n == nil || strings.TrimSpace(n.Triage.RunID) == "" {
 		return nil, fmt.Errorf("the incident has no entry run: nothing to capture")
 	}
@@ -449,6 +543,22 @@ func buildCapture(n *incidentNarrative, cat *faultlib.Catalog, certs []audit.Fau
 	c.Status, c.BasedOn, c.MatchBasis, c.FaultImpact = audit.CaptureProposed, best.FaultID, best.Basis, best.Impact
 	c.Parameters = params
 	c.Fidelity = captureFidelity
+	// What a replay is judged by is fixed now, before any replay: the fault's own checks, what the original missed, and what the
+	// person says. The person's always fit; the derived ones give way if there are too many.
+	derived := append(append([]audit.CaptureCriterion(nil), best.Criteria...), incidentCriteria(n)...)
+	room := audit.MaxCaptureCriteria - len(person)
+	if room < 0 {
+		return nil, fmt.Errorf("%d --criterion given: a capture takes at most %d criteria in all", len(person), audit.MaxCaptureCriteria)
+	}
+	if len(derived) > room {
+		res.Notes = append(res.Notes, fmt.Sprintf("kept the first %d of %d derived criteria: a capture takes at most %d in all", room, len(derived), audit.MaxCaptureCriteria))
+		derived = derived[:room]
+	}
+	c.Criteria = append(derived, person...)
+	if len(c.Criteria) == 0 {
+		return nil, fmt.Errorf("nothing to judge a replay of this capture by: %s declares no expected diagnosis or recovery check and the incident missed no objective. "+
+			"Say what a replay is judged by with --criterion \"...\" (or \"state: ...\", \"diagnosis: ...\"), or, if the failure cannot be reproduced, with --not-reproducible", best.FaultID)
+	}
 	if best.Basis == audit.CaptureMatchSeries {
 		switch {
 		case c.Attribution == "" || strings.EqualFold(c.Attribution, "UNKNOWN"):

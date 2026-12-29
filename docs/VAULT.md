@@ -978,10 +978,10 @@ What a postmortem is for is in [POSTMORTEM.md](POSTMORTEM.md#2-what-it-is-for) a
 ### vault capture
 
 ```
-faulttest vault capture <run-id> [--not-reproducible "why"] [--dry-run] [--catalog file.yaml]... --operator WHO
+faulttest vault capture <run-id> [--not-reproducible "why"] [--criterion "..."]... [--dry-run] [--catalog file.yaml]... --operator WHO
 faulttest vault capture list [--status proposed|approved|rejected|no_match|not_reproducible] [--based-on FAULT]
 faulttest vault capture show <cf_id>
-faulttest vault capture approve <cf_id> [--note "..."] --operator WHO     # a dba_lead, with an identity provider enforcing
+faulttest vault capture approve <cf_id> [--note "..."] [--criterion "..."]... --operator WHO     # a dba_lead, with an identity provider enforcing
 faulttest vault capture reject  <cf_id> --note "why" --operator WHO
 ```
 
@@ -1010,6 +1010,14 @@ Several faults can match equally: the built-in dropped-table fault has variants 
 
 **What the capture holds**   
 (and nothing more) The incident, entry run, series, database key, class and origin; the matched fault, how it matched and that fault's `impact` class (`runtime`, `config`, `data` or `host`: whether a replay needs a verified clone); the recovery target the record shows, when there is one; quoted evidence; and for every run of the incident the model and agent build that ran it ([run usage](API.md#get-apiv1fleetplaybook-runsrunidusage)), as provenance: what handled the original incident. (A replay's *own* runs are what must name their model, the same for both versions; the original's hops do not gate it.) It holds no connection string or credential and the store refuses a capture that does.
+
+**What a replay is judged by is fixed at the proposal**   
+A capture carries its **success criteria**, chosen from the record before any replay runs, so that "better" is not decided after the result is seen. A proposal carries at least one and they come from three places:
+- *the matched fault's own checks* (`[fault]`): the diagnosis it expects, the check its own run uses to see the database recovered (`verify_sql` or a note that it uses a `verify_exec` script, which is never copied) and, when it has one, what the recovery must not destroy;
+- *what the original incident missed* (`[incident]`): an objective acknowledged at the gate, an incident that ran past its rto, a recovery hop longer than its plan, as the postmortem finds them;
+- *what a person says* (`[person]`): `--criterion "text"` or `"state: text"` / `"diagnosis: text"` to say which kind. An approval may add more the same way, in the same step as the decision and the approval's event carries the whole list.
+
+Nothing edits or removes a criterion once it is on the capture. If the matched fault names nothing to judge by and the incident missed nothing, the capture is refused until you say what with `--criterion` (or declare the failure not reproducible). A restore cannot be sped up by the agent, so whether a criterion such as "within the plan" applies to a particular replay is for the replay report to say; the capture only records what happened.
 
 **Evidence is verified evidence only**   
 A diagnosis quote the verification layers flagged as not found in any tool output is left out, as is any quote that looks like a connection string or a credential and each omission is said. At most 12 quotes of 400 characters.

@@ -64,7 +64,52 @@ const (
 	MaxCaptureHops        = 20
 	MaxCaptureParams      = 16
 	MaxCaptureTextLen     = 2000
+	MaxCaptureCriteria    = 8
+	MaxCriterionLen       = 300
 )
+
+// What a replay of a capture is judged by. A criterion is FIXED when the capture is proposed, before any replay runs (the
+// pre-registration rule): it is taken from what went wrong in the original incident, so that "better" is not chosen after the
+// result is seen. The approver may ADD criteria at approval and nothing removes or edits one.
+const (
+	CriterionDiagnosis = "diagnosis" // the diagnosis names a category (the matched fault's expected diagnosis)
+	CriterionState     = "state"     // a state check passes after recovery (the matched fault's own recovery check)
+	CriterionObjective = "objective" // an objective the original incident missed is met (its rto, its plan, an objective set aside)
+)
+
+// Where a criterion came from.
+const (
+	CriterionFromFault    = "fault"    // copied from the matched catalog fault
+	CriterionFromIncident = "incident" // derived from the original incident's own record
+	CriterionFromPerson   = "person"   // written by the person who proposed or approved the capture
+)
+
+// CaptureCriterion is one thing a replay is judged by.
+type CaptureCriterion struct {
+	Kind   string `json:"kind"`
+	Source string `json:"source"`
+	Text   string `json:"text"`
+}
+
+func (c CaptureCriterion) validate() error {
+	switch c.Kind {
+	case CriterionDiagnosis, CriterionState, CriterionObjective:
+	default:
+		return fmt.Errorf("kind %q is not one of diagnosis, state, objective", c.Kind)
+	}
+	switch c.Source {
+	case CriterionFromFault, CriterionFromIncident, CriterionFromPerson:
+	default:
+		return fmt.Errorf("source %q is not one of fault, incident, person", c.Source)
+	}
+	if strings.TrimSpace(c.Text) == "" {
+		return fmt.Errorf("text is required: say what a replay is judged by")
+	}
+	if n := len([]rune(c.Text)); n > MaxCriterionLen {
+		return fmt.Errorf("text is %d characters, the limit is %d: a criterion is one measurable thing", n, MaxCriterionLen)
+	}
+	return noSecrets("text", c.Text)
+}
 
 // CaptureHop is one run of the incident the capture rests on, with what item 3 recorded about what ran it. A replay refuses a hop
 // with no model on record, or a mixed one: it could not say what it compared.
@@ -103,6 +148,9 @@ type CapturedFault struct {
 	Parameters map[string]string `json:"parameters,omitempty"`
 	// Evidence is quoted facts the capture rests on, clipped. It is provenance for the reviewer, not the incident's data.
 	Evidence []string `json:"evidence,omitempty"`
+	// Criteria are what a replay of this capture is judged by: fixed at the proposal, and added to (never changed) at approval. A
+	// proposal carries at least one: a replay with nothing to measure against cannot say better or worse.
+	Criteria []CaptureCriterion `json:"criteria,omitempty"`
 	// Fidelity says what a replay of this capture will not reproduce (data volume, schema, workload, timing).
 	Fidelity string `json:"fidelity,omitempty"`
 
@@ -169,23 +217,34 @@ func (c CapturedFault) Validate() error {
 		if !validCaptureFaultImpact(c.FaultImpact) {
 			return fmt.Errorf("fault_impact %q is not one of %s: it is the matched fault's own impact class, copied from the catalog", c.FaultImpact, strings.Join(captureFaultImpacts, ", "))
 		}
+		if len(c.Criteria) == 0 {
+			return fmt.Errorf("a proposed capture says what a replay is judged by (criteria): without one nothing can be better or worse")
+		}
 	case CaptureNoMatch:
 		if strings.TrimSpace(c.Reason) == "" {
 			return fmt.Errorf("a no_match capture says why no catalog fault fits (reason)")
 		}
-		if c.BasedOn != "" || c.FaultImpact != "" || c.MatchBasis != "" {
-			return fmt.Errorf("a no_match capture is based on nothing: it has no based_on, match_basis or fault_impact")
+		if c.BasedOn != "" || c.FaultImpact != "" || c.MatchBasis != "" || len(c.Criteria) > 0 {
+			return fmt.Errorf("a no_match capture is based on nothing: it has no based_on, match_basis, fault_impact or criteria")
 		}
 	case CaptureNotReproducible:
 		// Declared by a person, with a reason: nothing is derived. A failure of a host, a network or a provider is the usual case.
 		if strings.TrimSpace(c.Reason) == "" {
 			return fmt.Errorf("a not_reproducible capture says because what (reason)")
 		}
-		if c.BasedOn != "" || c.FaultImpact != "" || c.MatchBasis != "" {
-			return fmt.Errorf("a not_reproducible capture is based on nothing: there is nothing to replay")
+		if c.BasedOn != "" || c.FaultImpact != "" || c.MatchBasis != "" || len(c.Criteria) > 0 {
+			return fmt.Errorf("a not_reproducible capture is based on nothing: there is nothing to replay, and so nothing to judge it by")
 		}
 	default:
 		return fmt.Errorf("status %q: a capture is born proposed, no_match or not_reproducible", c.Status)
+	}
+	if len(c.Criteria) > MaxCaptureCriteria {
+		return fmt.Errorf("%d criteria: at most %d", len(c.Criteria), MaxCaptureCriteria)
+	}
+	for i, cr := range c.Criteria {
+		if err := cr.validate(); err != nil {
+			return fmt.Errorf("criteria[%d]: %v", i, err)
+		}
 	}
 	if len(c.Evidence) > MaxCaptureEvidence {
 		return fmt.Errorf("%d evidence entries: at most %d", len(c.Evidence), MaxCaptureEvidence)
@@ -314,6 +373,7 @@ func (s *CaptureStore) createSchema() error {
     fault_impact    TEXT,
     params_json     TEXT,
     evidence_json   TEXT,
+    criteria_json   TEXT,
     fidelity        TEXT,
     proposed_by     TEXT,
     proposed_unverified INTEGER NOT NULL DEFAULT 0,
@@ -354,13 +414,14 @@ func (s *CaptureStore) Save(c CapturedFault) (CapturedFault, error) {
 	hops, _ := json.Marshal(c.Hops)
 	params, _ := json.Marshal(c.Parameters)
 	ev, _ := json.Marshal(c.Evidence)
+	crit, _ := json.Marshal(c.Criteria)
 	q := rebind(s.isPostgres, `INSERT INTO captured_faults
 		(capture_id, incident_id, entry_run_id, series_id, target_key, attribution, origin, hops_json, status, reason,
-		 based_on, match_basis, fault_impact, params_json, evidence_json, fidelity, proposed_by, proposed_unverified, proposed_at, audit_event_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		 based_on, match_basis, fault_impact, params_json, evidence_json, criteria_json, fidelity, proposed_by, proposed_unverified, proposed_at, audit_event_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	_, err := s.db.Exec(q,
 		c.CaptureID, c.IncidentID, c.EntryRunID, c.SeriesID, c.TargetKey, c.Attribution, c.Origin, string(hops), c.Status, c.Reason,
-		c.BasedOn, c.MatchBasis, c.FaultImpact, string(params), string(ev), c.Fidelity, c.ProposedBy, b2i(c.ProposedUnverified),
+		c.BasedOn, c.MatchBasis, c.FaultImpact, string(params), string(ev), string(crit), c.Fidelity, c.ProposedBy, b2i(c.ProposedUnverified),
 		c.ProposedAt.UTC().Format(time.RFC3339), c.AuditEventID,
 	)
 	if err != nil {
@@ -386,16 +447,16 @@ func isUniqueViolation(err error) bool {
 }
 
 const captureCols = `capture_id, incident_id, entry_run_id, series_id, target_key, attribution, origin, hops_json, status, reason,
-	based_on, match_basis, fault_impact, params_json, evidence_json, fidelity, proposed_by, proposed_unverified, proposed_at, reviewed_by, reviewed_at,
-	review_note, audit_event_id`
+	based_on, match_basis, fault_impact, params_json, evidence_json, criteria_json, fidelity, proposed_by, proposed_unverified, proposed_at,
+	reviewed_by, reviewed_at, review_note, audit_event_id`
 
 func scanCapture(sc drillScanner) (CapturedFault, error) {
 	var c CapturedFault
-	var incident, series, target, attr, origin, hops, reason, basedOn, basis, impact, params, ev, fid, by, revBy, revAt, revNote, evID sql.NullString
+	var incident, series, target, attr, origin, hops, reason, basedOn, basis, impact, params, ev, crit, fid, by, revBy, revAt, revNote, evID sql.NullString
 	var proposed string
 	var unverified int
 	if err := sc.Scan(&c.CaptureID, &incident, &c.EntryRunID, &series, &target, &attr, &origin, &hops, &c.Status, &reason,
-		&basedOn, &basis, &impact, &params, &ev, &fid, &by, &unverified, &proposed, &revBy, &revAt, &revNote, &evID); err != nil {
+		&basedOn, &basis, &impact, &params, &ev, &crit, &fid, &by, &unverified, &proposed, &revBy, &revAt, &revNote, &evID); err != nil {
 		return CapturedFault{}, err
 	}
 	c.ProposedUnverified = unverified != 0
@@ -410,6 +471,9 @@ func scanCapture(sc drillScanner) (CapturedFault, error) {
 	}
 	if params.String != "" {
 		_ = json.Unmarshal([]byte(params.String), &c.Parameters)
+	}
+	if crit.String != "" {
+		_ = json.Unmarshal([]byte(crit.String), &c.Criteria)
 	}
 	if ev.String != "" {
 		_ = json.Unmarshal([]byte(ev.String), &c.Evidence)
@@ -464,6 +528,13 @@ func (s *CaptureStore) List(q CaptureQuery) ([]CapturedFault, error) {
 // Review approves or rejects a proposed capture. The step is one conditional update, so two reviewers deciding at once cannot
 // both win: the second finds it no longer proposed.
 func (s *CaptureStore) Review(captureID, decision, by, note string) (CapturedFault, error) {
+	return s.ReviewWith(captureID, decision, by, note, nil)
+}
+
+// ReviewWith is Review, and an approval may ADD criteria in the same update as the decision, so that a capture is never approved
+// with the criteria half-written. They are appended after the ones fixed at the proposal and are the person's (Source is set here,
+// never taken from the caller); nothing edits or removes a criterion that was already there. A rejection takes none.
+func (s *CaptureStore) ReviewWith(captureID, decision, by, note string, extra []CaptureCriterion) (CapturedFault, error) {
 	if decision != CaptureApproved && decision != CaptureRejected {
 		return CapturedFault{}, fmt.Errorf("%w: decision %q is not approved or rejected", ErrCaptureInvalid, decision)
 	}
@@ -479,8 +550,37 @@ func (s *CaptureStore) Review(captureID, decision, by, note string) (CapturedFau
 	if n := len([]rune(by)); n > maxCaptureIDLen {
 		return CapturedFault{}, fmt.Errorf("%w: reviewer name is %d characters, the limit is %d", ErrCaptureInvalid, n, maxCaptureIDLen)
 	}
-	res, err := s.db.Exec(rebind(s.isPostgres, `UPDATE captured_faults SET status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ?
-		WHERE capture_id = ? AND status = ?`), decision, by, time.Now().UTC().Format(time.RFC3339), note, captureID, CaptureProposed)
+	var res sql.Result
+	var err error
+	if len(extra) == 0 {
+		res, err = s.db.Exec(rebind(s.isPostgres, `UPDATE captured_faults SET status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ?
+			WHERE capture_id = ? AND status = ?`), decision, by, time.Now().UTC().Format(time.RFC3339), note, captureID, CaptureProposed)
+	} else {
+		if decision != CaptureApproved {
+			return CapturedFault{}, fmt.Errorf("%w: criteria are added by an approval; a rejection has nothing to be judged by", ErrCaptureInvalid)
+		}
+		cur, gerr := s.Get(captureID)
+		if gerr != nil {
+			return CapturedFault{}, gerr // not found
+		}
+		if cur.Status != CaptureProposed {
+			return CapturedFault{}, ErrCaptureNotReviewable
+		}
+		merged := append([]CaptureCriterion(nil), cur.Criteria...)
+		for i, cr := range extra {
+			cr.Source = CriterionFromPerson
+			if verr := cr.validate(); verr != nil {
+				return CapturedFault{}, fmt.Errorf("%w: criteria[%d]: %v", ErrCaptureInvalid, i, verr)
+			}
+			merged = append(merged, cr)
+		}
+		if len(merged) > MaxCaptureCriteria {
+			return CapturedFault{}, fmt.Errorf("%w: %d criteria would be on the capture, at most %d", ErrCaptureInvalid, len(merged), MaxCaptureCriteria)
+		}
+		blob, _ := json.Marshal(merged)
+		res, err = s.db.Exec(rebind(s.isPostgres, `UPDATE captured_faults SET status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ?, criteria_json = ?
+			WHERE capture_id = ? AND status = ?`), decision, by, time.Now().UTC().Format(time.RFC3339), note, string(blob), captureID, CaptureProposed)
+	}
 	if err != nil {
 		return CapturedFault{}, fmt.Errorf("review captured fault: %w", err)
 	}

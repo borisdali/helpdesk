@@ -18,6 +18,7 @@ func captureBody(run string) map[string]any {
 		"entry_run_id": run, "incident_id": "inc_" + run, "series_id": "pbs_pgbackrest_pitr_triage", "target_key": "prod",
 		"attribution": "dropped-table", "origin": "real", "status": "proposed",
 		"based_on": "db-pitr-dropped-table", "match_basis": "series+class", "fault_impact": "data",
+		"criteria":   []map[string]string{{"kind": "diagnosis", "source": "fault", "text": "the diagnosis names the category dropped_table"}},
 		"parameters": map[string]string{"recovery_target": "2026-12-01 02:57:00+00"},
 		"evidence":   []string{"relation \"orders\" does not exist"},
 		"hops":       []map[string]any{{"run_id": run, "model_name": "claude-haiku-4-5", "agent_build": "v0.37.0-it", "usage_reported": true}},
