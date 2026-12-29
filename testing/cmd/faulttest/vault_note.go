@@ -115,7 +115,7 @@ func noteAPI(cfg *HarnessConfig, method, path string, body, into any) error {
 func requireOperator(cfg *HarnessConfig, what string) error {
 	op := strings.TrimSpace(cfg.OperatorID)
 	if op == "" {
-		return fmt.Errorf("%s needs --operator (or HELPDESK_OPERATOR): a note has a named author, and the role check is made against that person", what)
+		return fmt.Errorf("%s needs --operator (or HELPDESK_OPERATOR): it is done by a named person, and the role check is made against that person", what)
 	}
 	if strings.HasSuffix(op, "@") || strings.ContainsAny(op, " \t") {
 		return fmt.Errorf("--operator %q does not look like a whole identity (an address cut after the @, or split by a space?): %s needs a person the service knows", cfg.OperatorID, what)

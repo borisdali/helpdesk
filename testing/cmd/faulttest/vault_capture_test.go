@@ -484,6 +484,26 @@ func TestCaptureCommands_AGatewayThatPredatesTheCapturesAPISaysSoAndAnIdNobodyHa
 	}
 }
 
+// Found on the live run: a capture with no --operator was told "a note has a named author". The helper is shared by notes, captures
+// and postmortem follow-ups, so what it says must be true of each.
+func TestRequireOperator_SaysWhatNeedsAPersonAndNeverAnotherActsWords(t *testing.T) {
+	for _, what := range []string{"a capture", "a decision on a capture", "recording a note", "filing a follow-up"} {
+		err := requireOperator(&HarnessConfig{}, what)
+		if err == nil || !strings.HasPrefix(err.Error(), what+" needs --operator (or HELPDESK_OPERATOR)") {
+			t.Errorf("%s: %v, want it to name the act and the flag", what, err)
+			continue
+		}
+		if !strings.Contains(what, "note") && strings.Contains(err.Error(), "note") {
+			t.Errorf("%s: the message talks about a note: %v", what, err)
+		}
+	}
+	whole := &HarnessConfig{}
+	whole.OperatorID = "dana@example.com"
+	if err := requireOperator(whole, "a capture"); err != nil {
+		t.Errorf("a whole operator: %v", err)
+	}
+}
+
 func TestRunCapture_ADryRunSendsNothingAndNeedsNoOperator(t *testing.T) {
 	g, srv := newFakeGateway(t)
 	c, err := parseCaptureArgs(captureArgs(srv, "plr_c1", "--dry-run"))
