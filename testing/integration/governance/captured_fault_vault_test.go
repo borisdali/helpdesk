@@ -49,6 +49,92 @@ func seedPitrIncident(t *testing.T, doPost func(path string, body map[string]any
 	return entry
 }
 
+// seedWrongTriageChain records an incident whose ENTRY triage was the wrong playbook: connection triage escalated to point-in-time
+// triage, which handed on to its remediation (when remediate is true) or stopped at a diagnosis (when it is false). The real
+// gateway classifies the runs into the chapters of the narrative, and that classification is what the capture reads.
+func seedWrongTriageChain(t *testing.T, remediate bool) (entry string) {
+	t.Helper()
+	suffix := randHex(t)
+	now := time.Now().UTC().Format(time.RFC3339)
+	entry = recordRun(t, "pbs_connection_triage", map[string]any{"outcome": "escalated", "escalated_to": "pbs_pgbackrest_pitr_triage",
+		"trace_id": "trace-wt-" + suffix, "completed_at": now})
+	mid := map[string]any{"prior_run_id": entry, "outcome": "diagnosed", "trace_id": "trace-wt-" + suffix + "-m", "completed_at": now}
+	if remediate {
+		mid["outcome"], mid["transitioned_to"] = "transitioned", "pbs_pgbackrest_pitr_remediate"
+	}
+	midRun := recordRun(t, "pbs_pgbackrest_pitr_triage", mid)
+	runs := map[string]string{entry: "claude-haiku-4-5", midRun: "claude-haiku-4-5"}
+	if remediate {
+		rem := recordRun(t, "pbs_pgbackrest_pitr_remediate", map[string]any{"prior_run_id": midRun, "outcome": "resolved",
+			"trace_id": "trace-wt-" + suffix + "-r", "completed_at": now})
+		runs[rem] = "claude-sonnet-5-5"
+	}
+	for run, model := range runs {
+		post(t, auditdAddr, "/v1/fleet/playbook-runs/"+run+"/usage", map[string]any{"model_vendor": "anthropic", "model_name": model,
+			"agent_build": "v0.37.0-it", "llm_calls": 2, "input_tokens": 900, "output_tokens": 100, "usage_reported": true})
+	}
+	post(t, auditdAddr, "/v1/incidents", map[string]any{"trace_id": "trace-wt-" + suffix, "entry_run_id": entry, "series_id": "pbs_connection_triage",
+		"origin": "real", "status": "resolved", "target_key": "prod-wt-" + suffix, "detected_at": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)})
+	return entry
+}
+
+// The chain-aware matching against the REAL gateway's reading of a chain: an entry triage that was the wrong playbook proposes the
+// fault of the playbook that found it, when what remediated the incident says so, and the entry's own faults are shown as ruled out.
+func TestIntegration_CaptureCommands_AWrongEntryTriageIsReadThroughTheRealGatewaysChain(t *testing.T) {
+	entry := seedWrongTriageChain(t, true)
+	gw := []string{"--gateway", gatewayAddr}
+
+	code, out, errs := faulttestVault(t, append([]string{"capture", entry, "--dry-run"}, gw...)...)
+	if code != 0 {
+		t.Fatalf("dry run: exit %d\n%s\n%s", code, out, errs)
+	}
+	for _, want := range []string{
+		"Path:       pbs_connection_triage → pbs_pgbackrest_pitr_triage → pbs_pgbackrest_pitr_remediate",
+		"PROPOSED as a replay of the catalog fault db-pitr-dropped-table",
+		"chain: the fault's diagnosis playbook is a LATER hop of the chain",
+		"db-max-connections: ruled out, it is remediated by pbs_connection_remediate, which is nowhere in this incident's chain",
+		"[fault] diagnosis: the diagnosis names the category",
+		"claude-sonnet-5-5", // the remediation hop, from the real usage records
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry run lacks %q:\n%s", want, out)
+		}
+	}
+
+	// Proposed for real, it is stored as a chain-basis capture of the later hop's fault, with every hop of the chain.
+	code, out, errs = faulttestVault(t, append([]string{"capture", entry, "--operator", "dana@example.com"}, gw...)...)
+	id := captureID.FindString(out)
+	if code != 0 || id == "" {
+		t.Fatalf("capture: exit %d\n%s\n%s", code, out, errs)
+	}
+	got := get(t, gatewayAddr, "/api/v1/captures/"+id)
+	if got["match_basis"] != "chain" || got["based_on"] != "db-pitr-dropped-table" || got["series_id"] != "pbs_connection_triage" || got["status"] != "proposed" {
+		t.Errorf("stored capture = %v", got)
+	}
+	if hops, _ := got["hops"].([]any); len(hops) != 3 {
+		t.Errorf("hops = %v, want the three runs of the chain", got["hops"])
+	}
+}
+
+// With no remediation run there is nothing to check the entry's faults against, so they stand, and the output says so and lists
+// the later hop's faults for the reviewer.
+func TestIntegration_CaptureCommands_AChainThatNeverRemediatedCannotRuleTheEntrysFaultsOut(t *testing.T) {
+	entry := seedWrongTriageChain(t, false)
+	code, out, errs := faulttestVault(t, "capture", entry, "--dry-run", "--gateway", gatewayAddr)
+	if code != 0 {
+		t.Fatalf("dry run: exit %d\n%s\n%s", code, out, errs)
+	}
+	for _, want := range []string{"Path:       pbs_connection_triage → pbs_pgbackrest_pitr_triage", "series: the fault's diagnosis playbook is the series that handled the incident",
+		"never reached a remediation run", "went on past the entry triage", "db-pitr-dropped-table: matched as well (chain), not chosen"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry run lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "ruled out, it is remediated by") {
+		t.Errorf("nothing may be ruled out by a remediation that did not run:\n%s", out)
+	}
+}
+
 func TestIntegration_CaptureCommands_RealClientProposesAndListsAndTheDefaultStackRefusesADecision(t *testing.T) {
 	entry := seedPitrIncident(t, func(path string, body map[string]any) map[string]any { return post(t, auditdAddr, path, body) })
 	gw := []string{"--gateway", gatewayAddr}

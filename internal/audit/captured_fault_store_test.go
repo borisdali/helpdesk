@@ -334,6 +334,85 @@ func criteriaSuite(t *testing.T, cs *CaptureStore) {
 	if len(winners) != 1 || len(got.Criteria) != 3 || got.Criteria[2].Text != winners[0] {
 		t.Errorf("concurrent approvals: winners %v, criteria %+v: want one winner whose criterion is the only addition", winners, got.Criteria)
 	}
+
+	// The limit is exact: eight criteria in all are accepted, nine are not, at the proposal and when an approval adds to it.
+	withN := func(run string, n int) CapturedFault {
+		c := proposal(run)
+		c.Criteria = manyCriteria(n)
+		for i := range c.Criteria {
+			c.Criteria[i].Source = CriterionFromFault
+		}
+		return c
+	}
+	if _, err := cs.Save(withN("plr_k8", MaxCaptureCriteria)); err != nil {
+		t.Errorf("exactly %d criteria at the proposal: %v", MaxCaptureCriteria, err)
+	}
+	if _, err := cs.Save(withN("plr_k9", MaxCaptureCriteria+1)); err == nil {
+		t.Errorf("%d criteria at the proposal were accepted", MaxCaptureCriteria+1)
+	}
+	six, _ := cs.Save(withN("plr_k6", MaxCaptureCriteria-2))
+	if got, err := cs.ReviewWith(six.CaptureID, CaptureApproved, "lead", "", manyCriteria(2)); err != nil || len(got.Criteria) != MaxCaptureCriteria {
+		t.Errorf("an approval that makes exactly %d: %+v, %v", MaxCaptureCriteria, got.Criteria, err)
+	}
+	six2, _ := cs.Save(withN("plr_k7", MaxCaptureCriteria-2))
+	if _, err := cs.ReviewWith(six2.CaptureID, CaptureApproved, "lead", "", manyCriteria(3)); !errors.Is(err, ErrCaptureInvalid) {
+		t.Errorf("an approval that would make %d: %v, want ErrCaptureInvalid", MaxCaptureCriteria+1, err)
+	}
+	if got, _ := cs.Get(six2.CaptureID); got.Status != CaptureProposed || len(got.Criteria) != MaxCaptureCriteria-2 {
+		t.Errorf("the refused approval changed the capture: %+v", got)
+	}
+
+	// The length is counted in characters, not bytes: 300 two-byte characters are 600 bytes and are fine, 301 are not.
+	okText := strings.Repeat("é", MaxCriterionLen)
+	multi := proposal("plr_ku")
+	multi.Criteria = []CaptureCriterion{{Kind: CriterionObjective, Source: CriterionFromFault, Text: okText}}
+	if saved, err := cs.Save(multi); err != nil {
+		t.Errorf("%d multi-byte characters: %v", MaxCriterionLen, err)
+	} else if got, _ := cs.Get(saved.CaptureID); got.Criteria[0].Text != okText {
+		t.Errorf("multi-byte text did not round trip")
+	}
+	multi2 := proposal("plr_ku2")
+	multi2.Criteria = []CaptureCriterion{{Kind: CriterionObjective, Source: CriterionFromFault, Text: okText + "é"}}
+	if _, err := cs.Save(multi2); err == nil {
+		t.Errorf("%d characters were accepted", MaxCriterionLen+1)
+	}
+
+	// A list carries the criteria, in order, as a single read does.
+	l, err := cs.List(CaptureQuery{IncidentID: "inc_plr_k1"})
+	if err != nil || len(l) != 1 || len(l[0].Criteria) != 4 || l[0].Criteria[0] != original[0] || l[0].Criteria[1] != original[1] || l[0].Criteria[3].Source != CriterionFromPerson {
+		t.Errorf("list = %+v, %v: want the capture with its four criteria, the fixed ones first", l, err)
+	}
+}
+
+// What Validate refuses, Save and the review refuse for themselves: the handler checks first, but the store is the last word and
+// other callers exist.
+func TestCaptureStore_SaveAndReviewRefuseForThemselvesWhatTheCheckerRefuses(t *testing.T) {
+	cs := newCaptureTestStore(t)
+	bad := proposal("plr_s1")
+	bad.BasedOn = ""
+	if _, err := cs.Save(bad); err == nil {
+		t.Error("Save accepted a proposal that names no fault")
+	}
+	if l, _ := cs.List(CaptureQuery{}); len(l) != 0 {
+		t.Errorf("a refused Save left %d row(s)", len(l))
+	}
+	saved, err := cs.Save(proposal("plr_s2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ by, note string }{
+		"a note that is a connection string": {"lead", "checked on postgres://app:s3cret@db1/orders"},
+		"a note that is too long":            {"lead", strings.Repeat("x", MaxCaptureTextLen+1)},
+		"a reviewer name that is too long":   {strings.Repeat("x", maxCaptureIDLen+1), "ok"},
+		"no reviewer":                        {"  ", "ok"},
+	} {
+		if _, err := cs.ReviewWith(saved.CaptureID, CaptureApproved, tc.by, tc.note, nil); !errors.Is(err, ErrCaptureInvalid) {
+			t.Errorf("%s: %v, want ErrCaptureInvalid", name, err)
+		}
+	}
+	if got, _ := cs.Get(saved.CaptureID); got.Status != CaptureProposed || got.ReviewedBy != "" {
+		t.Errorf("refused reviews changed the capture: %+v", got)
+	}
 }
 
 func manyCriteria(n int) []CaptureCriterion {
@@ -369,12 +448,21 @@ func TestCapturedFault_ValidateRefusesWhatACaptureMustNotBe(t *testing.T) {
 		"too many evidence entries":           func(c *CapturedFault) { c.Evidence = make([]string, MaxCaptureEvidence+1) },
 		"evidence that is a log":              func(c *CapturedFault) { c.Evidence = []string{strings.Repeat("x", MaxCaptureEvidenceLen+1)} },
 		"a hop with no run":                   func(c *CapturedFault) { c.Hops = []CaptureHop{{}} },
-		"a proposal with no criteria":         func(c *CapturedFault) { c.Criteria = nil },
-		"a criterion of an unknown kind":      func(c *CapturedFault) { c.Criteria[0].Kind = "weird" },
-		"a criterion of an unknown source":    func(c *CapturedFault) { c.Criteria[0].Source = "guess" },
-		"a criterion with no text":            func(c *CapturedFault) { c.Criteria[0].Text = "" },
-		"a criterion that is a document":      func(c *CapturedFault) { c.Criteria[0].Text = strings.Repeat("x", MaxCriterionLen+1) },
-		"more criteria than allowed":          func(c *CapturedFault) { c.Criteria = manyCriteria(MaxCaptureCriteria + 1) },
+		"more hops than allowed":              func(c *CapturedFault) { c.Hops = make([]CaptureHop, MaxCaptureHops+1) },
+		"more parameters than allowed": func(c *CapturedFault) {
+			c.Parameters = map[string]string{}
+			for i := 0; i <= MaxCaptureParams; i++ {
+				c.Parameters[fmt.Sprintf("p%d", i)] = "v"
+			}
+		},
+		"a parameter with no name":         func(c *CapturedFault) { c.Parameters[" "] = "v" },
+		"a fidelity that is a document":    func(c *CapturedFault) { c.Fidelity = strings.Repeat("x", MaxCaptureTextLen+1) },
+		"a proposal with no criteria":      func(c *CapturedFault) { c.Criteria = nil },
+		"a criterion of an unknown kind":   func(c *CapturedFault) { c.Criteria[0].Kind = "weird" },
+		"a criterion of an unknown source": func(c *CapturedFault) { c.Criteria[0].Source = "guess" },
+		"a criterion with no text":         func(c *CapturedFault) { c.Criteria[0].Text = "" },
+		"a criterion that is a document":   func(c *CapturedFault) { c.Criteria[0].Text = strings.Repeat("x", MaxCriterionLen+1) },
+		"more criteria than allowed":       func(c *CapturedFault) { c.Criteria = manyCriteria(MaxCaptureCriteria + 1) },
 		"not_reproducible that has criteria": func(c *CapturedFault) {
 			c.Status, c.Reason, c.BasedOn, c.MatchBasis, c.FaultImpact = CaptureNotReproducible, "the host lost power", "", "", ""
 		},
@@ -562,6 +650,13 @@ func TestComputeEventHash_CoversTheCapturedFault(t *testing.T) {
 		"a hop's model":                 func(c *CapturedFault) { c.Hops[0].ModelName = "claude-sonnet-5-5" },
 		"the proposer":                  func(c *CapturedFault) { c.ProposedBy = "someone@example.com" },
 		"whether the name was verified": func(c *CapturedFault) { c.ProposedUnverified = !c.ProposedUnverified },
+		// What a replay is judged by is pre-registered only if editing it afterwards breaks the chain.
+		"a criterion's text":   func(c *CapturedFault) { c.Criteria[0].Text = "the diagnosis names anything at all" },
+		"a criterion's source": func(c *CapturedFault) { c.Criteria[0].Source = CriterionFromPerson },
+		"a criterion's kind":   func(c *CapturedFault) { c.Criteria[1].Kind = CriterionObjective },
+		"an added criterion":   func(c *CapturedFault) { c.Criteria = append(c.Criteria, criterion(CriterionObjective, "added later")) },
+		"a removed criterion":  func(c *CapturedFault) { c.Criteria = c.Criteria[:1] },
+		"the criteria's order": func(c *CapturedFault) { c.Criteria[0], c.Criteria[1] = c.Criteria[1], c.Criteria[0] },
 	} {
 		if ComputeEventHash(mk(mutate)) == base {
 			t.Errorf("changing %s did not change the hash", name)
@@ -570,6 +665,49 @@ func TestComputeEventHash_CoversTheCapturedFault(t *testing.T) {
 	b, _ := json.Marshal(Event{EventType: EventTypeDelegation})
 	if strings.Contains(string(b), `"captured_fault"`) {
 		t.Errorf("an ordinary event carries a captured_fault key: %s", b)
+	}
+}
+
+// The point of fixing the criteria at the proposal: someone who edits the stored event to make a replay easier to pass is caught.
+func TestStoreChain_CatchesAnEditedCriterionAndARemovedOne(t *testing.T) {
+	for name, edit := range map[string]string{
+		"a criterion's text edited":   `REPLACE(raw_json, 'is back with its rows', 'is back with some rows')`,
+		"a criterion's source edited": `REPLACE(raw_json, '"source":"fault"', '"source":"person"')`,
+		"a criterion removed":         `REPLACE(raw_json, ',{"kind":"state","source":"fault","text":"the recovery check passes: the dropped table is back with its rows"}', '')`,
+	} {
+		store, err := NewStore(StoreConfig{DBPath: filepath.Join(t.TempDir(), "t.db")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		c := proposal("plr_crit")
+		c.CaptureID, c.ProposedAt = "cf_crit", time.Now().UTC()
+		if err := store.Record(ctx, &Event{EventType: EventTypeCapturedFault, TraceID: c.CaptureID, CapturedFault: &c}); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := store.VerifyIntegrity(ctx); err != nil || !st.Valid {
+			t.Fatalf("%s: chain before the edit: %+v (%v)", name, st, err)
+		}
+		res, err := store.DB().ExecContext(ctx, `UPDATE audit_events SET raw_json = `+edit+` WHERE event_type = 'captured_fault'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatalf("%s: the edit touched %d rows", name, n)
+		}
+		var edited string
+		if err := store.DB().QueryRowContext(ctx, `SELECT raw_json FROM audit_events WHERE event_type = 'captured_fault'`).Scan(&edited); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(edited, "is back with its rows") && name == "a criterion's text edited" {
+			t.Fatalf("%s: the edit changed nothing in %s", name, edited)
+		}
+		if st, err := store.VerifyIntegrity(ctx); err != nil {
+			t.Fatal(err)
+		} else if st.Valid {
+			t.Errorf("%s: the edit did not break the chain", name)
+		}
+		store.Close()
 	}
 }
 

@@ -398,8 +398,14 @@ func TestListCaptures_FiltersAndReturnsAnEmptyListNotNull(t *testing.T) {
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
 		return out
 	}
-	if n := len(list("")); n != 2 {
-		t.Errorf("all: %d, want 2", n)
+	if all := list(""); len(all) != 2 {
+		t.Errorf("all: %d, want 2", len(all))
+	} else {
+		for _, c := range all {
+			if len(c.Criteria) != 2 || c.Criteria[0].Kind != audit.CriterionDiagnosis || c.Criteria[1].Kind != audit.CriterionState {
+				t.Errorf("%s: a list must carry what a capture is judged by, in order: %+v", c.CaptureID, c.Criteria)
+			}
+		}
 	}
 	if l := list("based_on=db-other"); len(l) != 1 || l[0].EntryRunID != "plr_h2" {
 		t.Errorf("based_on filter: %+v", l)
