@@ -156,12 +156,58 @@ func TestBuildCapture_AProposalPointsAtTheFaultAndCarriesWhatTheRecordShows(t *t
 	if !strings.Contains(cp.Fidelity, "not reproduced") {
 		t.Errorf("a proposal says what a replay will not reproduce: %q", cp.Fidelity)
 	}
-	if res.Chosen == nil || res.Chosen.FaultID != "db-dropped" || len(res.Others) != 0 || len(res.Notes) != 0 {
+	// The one note is that no bundle was taken: the fixture has none, and saying so is the point.
+	if res.Chosen == nil || res.Chosen.FaultID != "db-dropped" || len(res.Others) != 0 ||
+		len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "no diagnostic bundle") || !strings.Contains(res.Notes[0], "HELPDESK_AUTO_INCIDENT_BUNDLE") {
 		t.Errorf("chosen %+v others %+v notes %v", res.Chosen, res.Others, res.Notes)
+	}
+	if cp.BundlePath != "" || cp.DraftPlaybookID != "" {
+		t.Errorf("pointers invented for an incident with none: %q %q", cp.BundlePath, cp.DraftPlaybookID)
 	}
 	// What the engine builds, the store accepts: the contract between the two.
 	if err := cp.Validate(); err != nil {
 		t.Errorf("the store would refuse what the engine built: %v", err)
+	}
+}
+
+func TestBuildCapture_CarriesTheBundleAndDraftPointersAndNothingFromInside(t *testing.T) {
+	c := cat(fault("db-dropped", "pbs_pgbackrest_pitr_triage", "data"))
+	certs := []audit.FaultStabilityCert{certOf("db-dropped", "dropped-table", time.Now())}
+	n := narr(t, pitrNarrative)
+	n.IncidentRecord.BundlePath = "/var/incidents/incident-x.tar.gz"
+	n.IncidentRecord.DraftPlaybookID = "pb_draft01"
+	res, err := buildCapture(n, c, certs, "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := res.Capture
+	if cp.BundlePath != "/var/incidents/incident-x.tar.gz" || cp.DraftPlaybookID != "pb_draft01" {
+		t.Errorf("pointers = %q %q", cp.BundlePath, cp.DraftPlaybookID)
+	}
+	for _, note := range res.Notes {
+		if strings.Contains(note, "no diagnostic bundle") {
+			t.Errorf("a capture with a bundle says there is none: %q", note)
+		}
+	}
+	if err := cp.Validate(); err != nil {
+		t.Errorf("the store would refuse it: %v", err)
+	}
+	var out strings.Builder
+	renderCapture(&out, res)
+	for _, want := range []string{"Diagnostic bundle: /var/incidents/incident-x.tar.gz", "its contents are not part of the capture", "Playbook draft from this incident: pb_draft01"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the render lacks %q:\n%s", want, out.String())
+		}
+	}
+	// Control: with none taken the render says so, and shows no draft line.
+	bare, err := buildCapture(narr(t, pitrNarrative), c, certs, "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	renderCapture(&out, bare)
+	if !strings.Contains(out.String(), "Diagnostic bundle: none taken") || strings.Contains(out.String(), "Playbook draft from") {
+		t.Errorf("the render for an incident with no bundle:\n%s", out.String())
 	}
 }
 

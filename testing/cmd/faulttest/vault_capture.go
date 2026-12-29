@@ -496,6 +496,13 @@ func buildCaptureWith(n *incidentNarrative, cat *faultlib.Catalog, certs []audit
 	}
 	res := &captureResult{}
 	c.Evidence, res.Notes = captureEvidence(n)
+	// Pointers only: a bundle's text can hold query text, so it is never copied into a capture, and nothing here reads the file.
+	if rec != nil {
+		c.BundlePath, c.DraftPlaybookID = strings.TrimSpace(rec.BundlePath), strings.TrimSpace(rec.DraftPlaybookID)
+	}
+	if c.BundlePath == "" {
+		res.Notes = append(res.Notes, "no diagnostic bundle was taken for this incident, so the source's own facts (version, size, settings) are not on record; set HELPDESK_AUTO_INCIDENT_BUNDLE=true on the gateway to have one taken when an incident is diagnosed (one asked for later shows the recovered state, not the failing one)")
+	}
 	if c.Origin == audit.IncidentOriginFaulttest {
 		res.Notes = append(res.Notes, "this incident was made by a test run (origin faulttest): it is a fault replaying itself, which is what a capture of a real incident is checked against")
 	}

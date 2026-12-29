@@ -154,6 +154,14 @@ type CapturedFault struct {
 	Criteria []CaptureCriterion `json:"criteria,omitempty"`
 	// Fidelity says what a replay of this capture will not reproduce (data volume, schema, workload, timing).
 	Fidelity string `json:"fidelity,omitempty"`
+	// BundlePath is where the incident's diagnostic bundle is, when one was taken at the time (HELPDESK_AUTO_INCIDENT_BUNDLE). It is a
+	// path on the INCIDENT AGENT'S host and only a pointer: the bundle's contents are never copied into a capture, since they can hold
+	// query text and so customer data. Empty when no bundle was taken, which says the source's own facts (version, size, settings) are
+	// not on record.
+	BundlePath string `json:"bundle_path,omitempty"`
+	// DraftPlaybookID is the playbook draft the incident's own trace produced (the Vault id), when there is one: the candidate version a
+	// replay would set against the active one. A pointer, not a decision: it is the replay's grant that names a version to run.
+	DraftPlaybookID string `json:"draft_playbook_id,omitempty"`
 
 	ProposedBy string `json:"proposed_by,omitempty"`
 	// ProposedUnverified is set by the server when no identity provider checked who proposed it: the name is the caller's own
@@ -287,10 +295,19 @@ func (c CapturedFault) Validate() error {
 	}
 	for name, v := range map[string]string{"capture_id": c.CaptureID, "incident_id": c.IncidentID, "entry_run_id": c.EntryRunID,
 		"series_id": c.SeriesID, "target_key": c.TargetKey, "attribution": c.Attribution, "based_on": c.BasedOn,
-		"proposed_by": c.ProposedBy, "reviewed_by": c.ReviewedBy} {
+		"proposed_by": c.ProposedBy, "reviewed_by": c.ReviewedBy, "draft_playbook_id": c.DraftPlaybookID} {
 		if len([]rune(v)) > maxCaptureIDLen {
 			return fmt.Errorf("%s is %d characters, the limit is %d", name, len([]rune(v)), maxCaptureIDLen)
 		}
+	}
+	if strings.ContainsAny(c.DraftPlaybookID, " \t\r\n;'\"") {
+		return fmt.Errorf("draft_playbook_id %q is not a playbook id", c.DraftPlaybookID)
+	}
+	if n := len([]rune(c.BundlePath)); n > maxCapturePathLen {
+		return fmt.Errorf("bundle_path is %d characters, the limit is %d", n, maxCapturePathLen)
+	}
+	if err := noSecrets("bundle_path", c.BundlePath); err != nil {
+		return err
 	}
 	for name, v := range map[string]string{"reason": c.Reason, "fidelity": c.Fidelity, "review_note": c.ReviewNote} {
 		if len([]rune(v)) > MaxCaptureTextLen {
@@ -339,6 +356,9 @@ func noSecrets(field, v string) error {
 // maxCaptureIDLen bounds the identifier-like fields: they are keys and names, never prose.
 const maxCaptureIDLen = 200
 
+// maxCapturePathLen bounds a path that is a pointer to something elsewhere.
+const maxCapturePathLen = 500
+
 func validCaptureOrigin(o string) bool { return o == "" || o == "real" || o == "faulttest" }
 
 // CaptureStore persists CapturedFaults. It shares the audit Store's connection.
@@ -383,6 +403,9 @@ func (s *CaptureStore) tableColumns() ([]string, error) {
 	return cols, rows.Err()
 }
 
+// additiveCaptureCols are columns added after the first shape shipped: nullable text, so a table without them is altered, not refused.
+var additiveCaptureCols = map[string]bool{"bundle_path": true, "draft_playbook_id": true}
+
 // reconcileSchema deals with a captured_faults table made by an EARLIER BUILD of this feature, whose columns are not today's (CREATE
 // TABLE IF NOT EXISTS leaves such a table as it is, and the first capture would then fail with a raw SQL error). A table with no
 // captures in it is recreated, since nothing is lost; one that holds captures is not touched, and the error says what to do.
@@ -413,6 +436,25 @@ func (s *CaptureStore) reconcileSchema() error {
 	}
 	if len(missing) == 0 && len(extra) == 0 {
 		return nil
+	}
+	// A column added since is ADDED in place, whatever the table holds: existing captures keep every value and read the new
+	// field as empty, which is what it says (not on record). Only a table that also differs otherwise falls through.
+	if len(extra) == 0 {
+		additive := true
+		for _, m := range missing {
+			if !additiveCaptureCols[m] {
+				additive = false
+			}
+		}
+		if additive {
+			for _, m := range missing {
+				if _, err := s.db.Exec(`ALTER TABLE captured_faults ADD COLUMN ` + m + ` TEXT`); err != nil {
+					return fmt.Errorf("add column %s to captured_faults: %w", m, err)
+				}
+			}
+			slog.Info("added columns to captured_faults", "columns", missing)
+			return nil
+		}
 	}
 	var n int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM captured_faults`).Scan(&n); err != nil {
@@ -449,6 +491,8 @@ func (s *CaptureStore) createSchema() error {
     evidence_json   TEXT,
     criteria_json   TEXT,
     fidelity        TEXT,
+    bundle_path     TEXT,
+    draft_playbook_id TEXT,
     proposed_by     TEXT,
     proposed_unverified INTEGER NOT NULL DEFAULT 0,
     proposed_at     TEXT NOT NULL,
@@ -491,12 +535,12 @@ func (s *CaptureStore) Save(c CapturedFault) (CapturedFault, error) {
 	crit, _ := json.Marshal(c.Criteria)
 	q := rebind(s.isPostgres, `INSERT INTO captured_faults
 		(capture_id, incident_id, entry_run_id, series_id, target_key, attribution, origin, hops_json, status, reason,
-		 based_on, match_basis, fault_impact, params_json, evidence_json, criteria_json, fidelity, proposed_by, proposed_unverified, proposed_at, audit_event_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		 based_on, match_basis, fault_impact, params_json, evidence_json, criteria_json, fidelity, proposed_by, proposed_unverified, proposed_at, audit_event_id, bundle_path, draft_playbook_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	_, err := s.db.Exec(q,
 		c.CaptureID, c.IncidentID, c.EntryRunID, c.SeriesID, c.TargetKey, c.Attribution, c.Origin, string(hops), c.Status, c.Reason,
 		c.BasedOn, c.MatchBasis, c.FaultImpact, string(params), string(ev), string(crit), c.Fidelity, c.ProposedBy, b2i(c.ProposedUnverified),
-		c.ProposedAt.UTC().Format(time.RFC3339), c.AuditEventID,
+		c.ProposedAt.UTC().Format(time.RFC3339), c.AuditEventID, c.BundlePath, c.DraftPlaybookID,
 	)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -522,17 +566,18 @@ func isUniqueViolation(err error) bool {
 
 const captureCols = `capture_id, incident_id, entry_run_id, series_id, target_key, attribution, origin, hops_json, status, reason,
 	based_on, match_basis, fault_impact, params_json, evidence_json, criteria_json, fidelity, proposed_by, proposed_unverified, proposed_at,
-	reviewed_by, reviewed_at, review_note, audit_event_id`
+	reviewed_by, reviewed_at, review_note, audit_event_id, bundle_path, draft_playbook_id`
 
 func scanCapture(sc drillScanner) (CapturedFault, error) {
 	var c CapturedFault
-	var incident, series, target, attr, origin, hops, reason, basedOn, basis, impact, params, ev, crit, fid, by, revBy, revAt, revNote, evID sql.NullString
+	var incident, series, target, attr, origin, hops, reason, basedOn, basis, impact, params, ev, crit, fid, by, revBy, revAt, revNote, evID, bundle, draft sql.NullString
 	var proposed string
 	var unverified int
 	if err := sc.Scan(&c.CaptureID, &incident, &c.EntryRunID, &series, &target, &attr, &origin, &hops, &c.Status, &reason,
-		&basedOn, &basis, &impact, &params, &ev, &crit, &fid, &by, &unverified, &proposed, &revBy, &revAt, &revNote, &evID); err != nil {
+		&basedOn, &basis, &impact, &params, &ev, &crit, &fid, &by, &unverified, &proposed, &revBy, &revAt, &revNote, &evID, &bundle, &draft); err != nil {
 		return CapturedFault{}, err
 	}
+	c.BundlePath, c.DraftPlaybookID = bundle.String, draft.String
 	c.ProposedUnverified = unverified != 0
 	c.FaultImpact = impact.String
 	c.IncidentID, c.SeriesID, c.TargetKey, c.Attribution, c.Origin = incident.String, series.String, target.String, attr.String, origin.String

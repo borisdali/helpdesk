@@ -194,6 +194,14 @@ func renderCapture(w io.Writer, res *captureResult) {
 			fmt.Fprintf(w, "  - [%s] %s: %s\n", cr.Source, cr.Kind, cr.Text)
 		}
 	}
+	if c.BundlePath != "" {
+		fmt.Fprintf(w, "\nDiagnostic bundle: %s (on the incident agent's host; its contents are not part of the capture)\n", c.BundlePath)
+	} else {
+		fmt.Fprintln(w, "\nDiagnostic bundle: none taken (the source's own facts are not on record)")
+	}
+	if c.DraftPlaybookID != "" {
+		fmt.Fprintf(w, "Playbook draft from this incident: %s (a candidate version for a replay to set against the active one)\n", c.DraftPlaybookID)
+	}
 	fmt.Fprintln(w, "\nRuns, and what ran them:")
 	for _, h := range c.Hops {
 		model := "no model on record"

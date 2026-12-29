@@ -322,6 +322,44 @@ func staleShapeSuite(t *testing.T, store *Store) {
 		t.Errorf("a capture after that recreation: %v", err)
 	}
 
+	// A table that lacks only the columns added since (bundle_path, draft_playbook_id) is ALTERED, and the capture it holds is kept:
+	// that is a real approved capture on a dev stack, which must not have to be dropped by hand.
+	reset()
+	var olderParts []string
+	for _, c := range cols {
+		if c == "bundle_path" || c == "draft_playbook_id" {
+			continue
+		}
+		def := c + " TEXT"
+		if c == "capture_id" {
+			def += " PRIMARY KEY"
+		}
+		if c == "proposed_unverified" {
+			def = c + " INTEGER NOT NULL DEFAULT 0"
+		}
+		olderParts = append(olderParts, def)
+	}
+	if _, err := db.Exec(`CREATE TABLE captured_faults (` + strings.Join(olderParts, ", ") + `)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO captured_faults (capture_id, entry_run_id, status, proposed_at) VALUES ('cf_older001', 'plr_older', 'proposed', '2026-12-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	cs, err = NewCaptureStore(db, pg)
+	if err != nil {
+		t.Fatalf("a table lacking only added columns must be altered, not refused: %v", err)
+	}
+	if got, err := cs.Get("cf_older001"); err != nil || got.EntryRunID != "plr_older" || got.BundlePath != "" || got.DraftPlaybookID != "" {
+		t.Errorf("the capture in the altered table: %+v, %v (it must be kept, with the new fields empty)", got, err)
+	}
+	withBundle := proposal("plr_newer")
+	withBundle.BundlePath, withBundle.DraftPlaybookID = "/var/incidents/incident-x.tar.gz", "pb_draft01"
+	if saved, err := cs.Save(withBundle); err != nil {
+		t.Errorf("a capture after the alteration: %v", err)
+	} else if got, _ := cs.Get(saved.CaptureID); got.BundlePath != withBundle.BundlePath || got.DraftPlaybookID != "pb_draft01" {
+		t.Errorf("the bundle pointers did not round-trip: %+v", got)
+	}
+
 	// A current table is never touched: what it holds is still there after the store is opened again, and again.
 	reset()
 	cs, err = NewCaptureStore(db, pg)
@@ -342,6 +380,25 @@ func staleShapeSuite(t *testing.T, store *Store) {
 		}
 	}
 	reset()
+}
+
+func TestCapturedFault_BundlePointersAreValidated(t *testing.T) {
+	ok := proposal("plr_b1")
+	ok.BundlePath = "/var/incidents/incident-x.tar.gz"
+	if err := ok.Validate(); err != nil {
+		t.Errorf("a plain path: %v", err)
+	}
+	long := ok
+	long.BundlePath = strings.Repeat("a", maxCapturePathLen+1)
+	secret := ok
+	secret.BundlePath = "postgres://u:hunter2@db/x"
+	badDraft := ok
+	badDraft.DraftPlaybookID = "pb draft; DROP"
+	for name, c := range map[string]CapturedFault{"too long": long, "a connection string": secret, "a draft id with spaces": badDraft} {
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
 }
 
 func TestCaptureStore_SQLiteCriteria(t *testing.T) { criteriaSuite(t, newCaptureTestStore(t)) }
