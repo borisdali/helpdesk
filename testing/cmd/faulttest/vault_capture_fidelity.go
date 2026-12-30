@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	neturl "net/url"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -37,6 +39,13 @@ type cloneFidelity struct {
 	Uncounted int          // drills on record that did not verify
 	Exempt    []audit.ExerciseRecord
 	Notes     []string
+
+	// Facts is the source's database facts set beside the clone's, when both were read. FactsNote says why not.
+	Facts     *factsComparison
+	FactsNote string
+	// ConnTie says whether the connection the clone was read through is a restore of the source: the system id it answers with, set
+	// against the one the drills recorded for the source ("matches", "differs", or "" when there was nothing to compare).
+	ConnTie string
 }
 
 // destructiveImpact says whether a fault of that impact changes what it runs against, so that a clone it ran on is no longer as the
@@ -140,10 +149,22 @@ func renderCloneFidelity(w io.Writer, f cloneFidelity) {
 	if f.Uncounted > 0 && len(f.Drills) > 0 {
 		fmt.Fprintf(w, "\n%d other drill(s) on record did not verify and are not counted.\n", f.Uncounted)
 	}
+	switch f.ConnTie {
+	case "matches":
+		fmt.Fprintln(w, "\nThe connection the clone was read through answers with the source's system id: it is a restore of the source.")
+	case "differs":
+		fmt.Fprintln(w, "\nTHE CONNECTION THE CLONE WAS READ THROUGH ANSWERS WITH A DIFFERENT SYSTEM ID THAN THE SOURCE'S: it is not a restore of the source, and what follows compares two unrelated databases.")
+	}
+	if f.Facts != nil {
+		renderFactsComparison(w, *f.Facts)
+	} else if f.FactsNote != "" {
+		fmt.Fprintf(w, "\nDatabase facts: %s\n", f.FactsNote)
+	}
 	fmt.Fprintln(w, "\nNot on record, so not claimed:")
 	for _, line := range []string{
-		"the source's size now (a drill records what was restored, not what the source has grown to since)",
-		"the source's hardware, its load, and its configuration beyond the version",
+		"the source's size now (the facts are as of the incident; a drill records what was restored, not what the source has grown to since)",
+		"the host the database runs on: its CPU, memory and disk, and any container or pod limits (a restore's duration depends on them)",
+		"the source's load, and its settings beyond the ones compared",
 		"how closely the data on the clone matches the source today",
 	} {
 		fmt.Fprintf(w, "  - %s\n", line)
@@ -156,6 +177,9 @@ func renderCloneFidelity(w io.Writer, f cloneFidelity) {
 // runCapturesFidelity is `vault capture fidelity <cf_id>`.
 func runCapturesFidelity(out io.Writer, args []string) error {
 	fs := flag.NewFlagSet("vault capture fidelity", flag.ExitOnError)
+	var cloneConn string
+	fs.StringVar(&cloneConn, "clone-conn", os.Getenv("HELPDESK_CLONE_CONN"),
+		"A connection string for the clone to compare with the source's facts (or HELPDESK_CLONE_CONN). It is used for read-only queries and never shown or stored")
 	cfg := loadConfig(fs, args)
 	id, err := captureID(fs)
 	if err != nil {
@@ -202,6 +226,40 @@ func runCapturesFidelity(out io.Writer, args []string) error {
 	if strings.TrimSpace(c.TargetKey) == "" {
 		f.Notes = append(f.Notes, "the capture has no target key: it predates the incident record or the record did not carry one")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	f.Facts, f.FactsNote, f.ConnTie = factsSection(ctx, cfg, c, cloneConn, systems)
 	renderCloneFidelity(out, f)
 	return nil
+}
+
+// factsSection reads the source's facts from the incident and the clone's through the connection given, and compares them. When it
+// cannot, it says why and compares nothing: a missing side is never read as a match.
+func factsSection(ctx context.Context, cfg *HarnessConfig, c audit.CapturedFault, cloneConn string, systems map[string]bool) (*factsComparison, string, string) {
+	n, err := fetchIncidentNarrative(cfg.GatewayURL, cfg.GatewayAPIKey, c.EntryRunID)
+	if err != nil {
+		return nil, fmt.Sprintf("the incident %s could not be read, so the source's facts are not known (%v)", c.EntryRunID, err), ""
+	}
+	if n.IncidentRecord == nil || n.IncidentRecord.SourceFacts == nil {
+		return nil, "the incident has no facts about its database: no bundle was taken with a connection to it. " +
+			"Set HELPDESK_AUTO_INCIDENT_BUNDLE=true on the gateway so that one is taken when an incident is diagnosed (an incident from before this release has none).", ""
+	}
+	if strings.TrimSpace(cloneConn) == "" {
+		return nil, "the clone was not read. Give --clone-conn (or HELPDESK_CLONE_CONN) to compare it with the source's facts.", ""
+	}
+	tie := ""
+	if id, err := readCloneSystemID(ctx, cloneConn); err != nil {
+		return nil, "the clone could not be read: " + scrub(err, cloneConn), ""
+	} else if len(systems) > 0 {
+		tie = "differs"
+		if systems[strings.TrimSpace(id)] {
+			tie = "matches"
+		}
+	}
+	clone, err := readCloneFacts(ctx, cloneConn)
+	if err != nil {
+		return nil, "the clone's facts could not be read: " + scrub(err, cloneConn), tie
+	}
+	cmp := compareFacts(n.IncidentRecord.SourceFacts, clone)
+	return &cmp, "", tie
 }
