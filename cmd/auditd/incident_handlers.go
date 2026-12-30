@@ -67,10 +67,18 @@ func (s *incidentServer) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		DraftPlaybookID       *string `json:"draft_playbook_id,omitempty"`
 		TraceID               *string `json:"trace_id,omitempty"`
 		ResolvedAt            *string `json:"resolved_at,omitempty"` // RFC3339; parsed below
+		// SourceFacts are what the incident's database looked like when its bundle was taken (audit.SourceFacts).
+		SourceFacts *audit.SourceFacts `json:"source_facts,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+	if body.SourceFacts != nil {
+		if err := body.SourceFacts.Validate(); err != nil {
+			http.Error(w, "invalid source_facts: "+err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 
 	update := audit.IncidentUpdate{
@@ -81,6 +89,7 @@ func (s *incidentServer) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		BundlePath:            body.BundlePath,
 		DraftPlaybookID:       body.DraftPlaybookID,
 		TraceID:               body.TraceID,
+		SourceFacts:           body.SourceFacts,
 	}
 	if body.ResolvedAt != nil {
 		t, err := time.Parse(time.RFC3339, *body.ResolvedAt)

@@ -982,6 +982,7 @@ faulttest vault capture <run-id> [--not-reproducible "why"] [--criterion "..."].
 faulttest vault capture list [--status proposed|approved|rejected|no_match|not_reproducible] [--based-on FAULT]
 faulttest vault capture show <cf_id>
 faulttest vault capture fidelity <cf_id>
+faulttest vault capture scenario <cf_id> <replay-run>
 faulttest vault capture approve <cf_id> [--note "..."] [--criterion "..."]... --operator WHO     # a dba_lead, with an identity provider enforcing
 faulttest vault capture reject  <cf_id> --note "why" --operator WHO
 faulttest vault capture export  <cf_id> [--out file.yaml] [--catalog file.yaml]...
@@ -1020,6 +1021,19 @@ A capture records the incident's `bundle_path` and `draft_playbook_id` when the 
 A read-only report of what is on record about the clone, never a verdict that it is "close enough".   
 
 It reads the capture's database, the **counted** restore drills of that database (a drill that did not verify is not shown as a clone, only counted) and the exercises on its system. For each verified clone it shows the drill, the endpoint, when it was verified and how long ago, whether its system id matches the source's, what was restored, how long that took and who timed it and the **runs since the drill that change what they run on** (data, configuration or host faults under that drill). A clone such a run used is "as they left it, not as the drill verified it". A target tagged `lab` is shown as a fixture, not a customer's clone and a runtime fault is shown as needing no clone. With no counted drill it says so, since the license refuses a fault that changes data there. It always ends with what is **not on record**: the source's size now, its hardware, load and configuration and how closely the clone's data matches today. A failed read of the exercises is said, not hidden.
+
+**Was the replay the same scenario: `vault capture scenario <cf_id> <replay-run>`**   
+Before a replay's result is read as better or worse than anything, this says whether the replay reproduced the original's scenario. The replay is named by its entry run (a replay is a different run from the one the capture was made from and that one is refused). Both incidents are read from the record the same way and five things are compared:
+
+| Compared | If it differs |
+|---|---|
+| The playbooks it went through (entry, later hops, remediation) | **void**: a different incident |
+| The class (kind of failure) | **void** |
+| The restore it went ahead with and the kind of target (time or LSN) | **void** |
+| The objectives in the way (kind and objective, not the figures) | close |
+| Whether the diagnosis rests on a verified quote (the wording is never compared: a model words it differently each time) | close |
+
+The verdict is **SAME**, **CLOSE** or **NOT THE SAME: the result is void**. A dimension one side did not record is "not comparable": it is never read as a match, so the best verdict then is CLOSE. A void replay says "do not read this result as better or worse than anything". The model and the origin of each incident are shown as context, not compared, since a different model is a different cause for a difference, not a different scenario. It compares what happened, not how well: a faster restore or a better diagnosis is not read here as a result. That comparison, A against B on the clone, is a separate report.
 
 **What a replay is judged by is fixed at the proposal**   
 A capture carries its **success criteria**, chosen from the record before any replay runs, so that "better" is not decided after the result is seen. A proposal carries at least one and they come from three places:

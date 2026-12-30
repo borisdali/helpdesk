@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -58,6 +59,9 @@ type Incident struct {
 	// TargetInput is the target as the caller sent it (a key, alias or
 	// connection string), credentials masked.
 	TargetInput string `json:"target_input,omitempty"`
+	// SourceFacts are what the incident's database looked like when its bundle was taken (version, size, a few settings), read by
+	// one allowlisted query: the other half of a comparison with a clone. Nil when no bundle was taken with a connection.
+	SourceFacts *SourceFacts `json:"source_facts,omitempty"`
 }
 
 // IncidentWithSeries is an incident listed with the playbook series of every run
@@ -95,6 +99,7 @@ type IncidentUpdate struct {
 	ExternalCorrelationID *string
 	BundlePath            *string
 	DraftPlaybookID       *string
+	SourceFacts           *SourceFacts
 	ResolvedAt            *time.Time
 	// TraceID backfills the trace_id column when it was empty at creation
 	// time — genuine for execution_mode="agent" entry playbooks, where the
@@ -175,6 +180,8 @@ func (s *IncidentStore) migrate() error {
 		// (see Incident.TargetKey). Incidents from before this column have ''.
 		{"target_key", `ALTER TABLE incidents ADD COLUMN target_key TEXT NOT NULL DEFAULT ''`},
 		{"target_input", `ALTER TABLE incidents ADD COLUMN target_input TEXT NOT NULL DEFAULT ''`},
+		// v0.37: the facts about the source database, as JSON (SourceFacts).
+		{"source_facts", `ALTER TABLE incidents ADD COLUMN source_facts TEXT NOT NULL DEFAULT ''`},
 	} {
 		if _, err := s.db.Exec(col.ddl); err != nil {
 			// SQLite says "duplicate column name: X"; Postgres says
@@ -260,6 +267,17 @@ func (s *IncidentStore) Update(ctx context.Context, incidentID string, u Inciden
 		sets = append(sets, "draft_playbook_id = ?")
 		args = append(args, *u.DraftPlaybookID)
 	}
+	if u.SourceFacts != nil {
+		if err := u.SourceFacts.Validate(); err != nil {
+			return fmt.Errorf("source facts: %w", err)
+		}
+		b, err := json.Marshal(u.SourceFacts)
+		if err != nil {
+			return err
+		}
+		sets = append(sets, "source_facts = ?")
+		args = append(args, string(b))
+	}
 	if u.ResolvedAt != nil {
 		sets = append(sets, "resolved_at = ?")
 		args = append(args, formatNullableTime(*u.ResolvedAt))
@@ -302,7 +320,7 @@ func (s *IncidentStore) GetByID(ctx context.Context, incidentID string) (*Incide
 	row := s.db.QueryRowContext(ctx, rebind(s.isPostgres, `
 		SELECT incident_id, trace_id, entry_run_id, series_id, origin, severity, status,
 		       attribution, external_correlation_id, bundle_path, draft_playbook_id,
-		       target_key, target_input,
+		       target_key, target_input, source_facts,
 		       detected_at, resolved_at, created_at, updated_at
 		FROM incidents
 		WHERE incident_id = ?`), incidentID)
@@ -317,7 +335,7 @@ func (s *IncidentStore) GetByEntryRunID(ctx context.Context, runID string) (*Inc
 	row := s.db.QueryRowContext(ctx, rebind(s.isPostgres, `
 		SELECT incident_id, trace_id, entry_run_id, series_id, origin, severity, status,
 		       attribution, external_correlation_id, bundle_path, draft_playbook_id,
-		       target_key, target_input,
+		       target_key, target_input, source_facts,
 		       detected_at, resolved_at, created_at, updated_at
 		FROM incidents
 		WHERE entry_run_id = ?`), runID)
@@ -333,7 +351,7 @@ func (s *IncidentStore) GetByTraceID(ctx context.Context, traceID string) (*Inci
 	row := s.db.QueryRowContext(ctx, rebind(s.isPostgres, `
 		SELECT incident_id, trace_id, entry_run_id, series_id, origin, severity, status,
 		       attribution, external_correlation_id, bundle_path, draft_playbook_id,
-		       target_key, target_input,
+		       target_key, target_input, source_facts,
 		       detected_at, resolved_at, created_at, updated_at
 		FROM incidents
 		WHERE trace_id = ?`), traceID)
@@ -383,7 +401,7 @@ func (s *IncidentStore) List(ctx context.Context, filter IncidentListFilter) ([]
 	query := `
 		SELECT incident_id, trace_id, entry_run_id, series_id, origin, severity, status,
 		       attribution, external_correlation_id, bundle_path, draft_playbook_id,
-		       target_key, target_input,
+		       target_key, target_input, source_facts,
 		       detected_at, resolved_at, created_at, updated_at
 		FROM incidents
 		WHERE 1=1`
@@ -442,14 +460,20 @@ type incidentScanner interface {
 
 func scanIncident(s incidentScanner) (*Incident, error) {
 	var inc Incident
-	var detectedStr, resolvedStr, createdStr, updatedStr string
+	var detectedStr, resolvedStr, createdStr, updatedStr, factsStr string
 	if err := s.Scan(
 		&inc.IncidentID, &inc.TraceID, &inc.EntryRunID, &inc.SeriesID, &inc.Origin, &inc.Severity, &inc.Status,
 		&inc.Attribution, &inc.ExternalCorrelationID, &inc.BundlePath, &inc.DraftPlaybookID,
-		&inc.TargetKey, &inc.TargetInput,
+		&inc.TargetKey, &inc.TargetInput, &factsStr,
 		&detectedStr, &resolvedStr, &createdStr, &updatedStr,
 	); err != nil {
 		return nil, err
+	}
+	if factsStr != "" {
+		var f SourceFacts
+		if json.Unmarshal([]byte(factsStr), &f) == nil {
+			inc.SourceFacts = &f
+		}
 	}
 	inc.DetectedAt = parseFlexTime(detectedStr)
 	inc.ResolvedAt = parseFlexTime(resolvedStr)

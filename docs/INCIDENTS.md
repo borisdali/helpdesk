@@ -111,6 +111,12 @@ The resulting bundle is linked to that run's internal audit-side incident record
 
 Default for that env var is off. That is, the manually-invoked path above is unaffected either way. Only the database, OS and storage layers are collected automatically (but K8s context isn't yet resolved for this path, so a K8s-relevant incident bundled this way will be missing that layer). Manually calling the tool with `k8s_context` set still works exactly as documented above.
 
+### Source facts
+
+When a bundle is taken with a database connection and linked to an incident (the automatic path always is), the incident agent also reads a few **facts about that database** and records them on the incident as `source_facts`: the PostgreSQL version (e.g. `16.14` and the major a replay must match), the size of the database, the extensions and a short allowlist of settings (memory, connections and WAL: `shared_buffers`, `effective_cache_size`, `work_mem`, `max_connections`, `max_wal_size`, `wal_level`, `block_size` and a few more). They are read by **one query that asks for exactly these**, never parsed from the bundle's text files, which can hold query text. The allowlist holds nothing that can carry a credential, a host name or a path and it is not configurable yet. The same query reads a clone, so a source and a clone are compared like for like. `bundle_sha256` ties the facts to the bundle file they were taken with. A facts failure (the query could not run) is listed in the bundle's errors and the bundle is still made.
+
+The facts are the *source's* side of "is this clone like the original": see `vault capture fidelity` ([VAULT.md](VAULT.md#vault-capture)). They are as of the moment the bundle was taken, which for the automatic path is the failing state. CPU, memory and disk of the host are not among them: PostgreSQL does not expose them and the bundle's OS and storage layers describe the incident agent's own machine.
+
 ### Injected Incidents (faulttest)
 
 A controlled fault injection run produces the same structured artifact through a different path. `faulttest` injects a known Fault, which is a specific, reproducible failure mode. Injecting a fault sends a diagnostic prompt to the agent, scores the response and optionally triggers the linked Playbook to verify recovery.

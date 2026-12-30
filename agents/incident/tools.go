@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -451,6 +452,17 @@ func createIncidentBundleImpl(ctx context.Context, args CreateIncidentBundleArgs
 		allErrors = append(allErrors, errs...)
 	}
 
+	// The facts about the database, read by the same allowlisted query that reads a clone. Never from the text files above.
+	var facts *audit.SourceFacts
+	if args.ConnectionString != "" {
+		f, err := collectSourceFacts(ctx, args.ConnectionString)
+		if err != nil {
+			allErrors = append(allErrors, fmt.Sprintf("source facts: %v", err))
+		} else {
+			facts = f
+		}
+	}
+
 	// Kubernetes layer
 	if args.K8sContext != "" {
 		slog.Info("collecting kubernetes layer", "incident_id", incidentID)
@@ -508,6 +520,15 @@ func createIncidentBundleImpl(ctx context.Context, args CreateIncidentBundleArgs
 		if err := patchIncidentBundlePath(ctx, args.IncidentID, bundlePath); err != nil {
 			slog.Warn("failed to record bundle_path on incidents table", "incident_id", args.IncidentID, "err", err)
 			// Non-fatal: the tarball was already written successfully.
+		}
+		if facts != nil {
+			if sum, err := fileSHA256(bundlePath); err == nil {
+				facts.BundleSHA256 = sum
+			}
+			if err := doPatchIncident(ctx, os.Getenv("HELPDESK_AUDIT_URL"), os.Getenv("HELPDESK_AUDIT_API_KEY"), args.IncidentID,
+				map[string]any{"source_facts": facts}); err != nil {
+				slog.Warn("failed to record source facts on incidents table", "incident_id", args.IncidentID, "err", err)
+			}
 		}
 	} else if err := appendToIndex(outputDir, manifest, bundlePath); err != nil {
 		slog.Warn("failed to update incidents.json index", "err", err)
@@ -685,10 +706,39 @@ func patchIncidentBundlePath(ctx context.Context, incidentID, bundlePath string)
 // testability (takes plain context.Context, explicit URL and API key) —
 // same pattern as doPlaybookDraftRequest above.
 func doPatchIncidentBundlePath(ctx context.Context, auditURL, apiKey, incidentID, bundlePath string) error {
+	return doPatchIncident(ctx, auditURL, apiKey, incidentID, map[string]any{"bundle_path": bundlePath})
+}
+
+// collectSourceFacts reads the facts about the database the bundle is about (audit.SourceFactsSQL, the same query that reads a
+// clone), so that a clone can later be compared with what the source looked like when the incident happened.
+func collectSourceFacts(ctx context.Context, connStr string) (*audit.SourceFacts, error) {
+	out, err := runPsql(ctx, connStr, audit.SourceFactsSQL())
+	if err != nil {
+		return nil, err
+	}
+	return audit.ParseSourceFacts(out, time.Now())
+}
+
+// fileSHA256 is the digest of a file, to tie the facts to the bundle they were taken with.
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// doPatchIncident sends a partial update of an incident to auditd.
+func doPatchIncident(ctx context.Context, auditURL, apiKey, incidentID string, fields map[string]any) error {
 	if auditURL == "" {
 		return fmt.Errorf("HELPDESK_AUDIT_URL not set")
 	}
-	body, err := json.Marshal(map[string]string{"bundle_path": bundlePath})
+	body, err := json.Marshal(fields)
 	if err != nil {
 		return fmt.Errorf("marshal request: %w", err)
 	}
