@@ -47,6 +47,8 @@ type cloneFidelity struct {
 	// LicenseSaid is what the license itself says about the connection the clone was read through: the injector's own drill check,
 	// run here, so that this report and the license cannot disagree. Empty when no connection was given.
 	LicenseSaid string
+	// LicenseOutcome is "licensed" or "refused" when the license was asked, "" when it was not (no connection given, or not readable).
+	LicenseOutcome string
 }
 
 // destructiveImpact says whether a fault of that impact changes what it runs against, so that a clone it ran on is no longer as the
@@ -173,11 +175,9 @@ func renderCloneFidelity(w io.Writer, f cloneFidelity) {
 }
 
 // runCapturesFidelity is `vault capture fidelity <cf_id>`.
-func runCapturesFidelity(out io.Writer, args []string) error {
-	fs := flag.NewFlagSet("vault capture fidelity", flag.ExitOnError)
-	var cloneConn string
-	fs.StringVar(&cloneConn, "clone-conn", os.Getenv("HELPDESK_CLONE_CONN"),
-		"A connection string for the clone to compare with the source's facts (or HELPDESK_CLONE_CONN). It is used for read-only queries and never shown or stored")
+func runCapturesFidelityClone(out io.Writer, args []string) error {
+	fs := flag.NewFlagSet("vault capture fidelity-clone", flag.ExitOnError)
+	cloneConn := registerCloneConnFlag(fs)
 	cfg := loadConfig(fs, args)
 	id, err := captureID(fs)
 	if err != nil {
@@ -187,6 +187,25 @@ func runCapturesFidelity(out io.Writer, args []string) error {
 	if err := noteAPI(cfg, http.MethodGet, "/api/v1/captures/"+neturl.PathEscape(id), nil, &c); err != nil {
 		return err
 	}
+	f, err := gatherCloneFidelity(cfg, c, *cloneConn)
+	if err != nil {
+		return err
+	}
+	renderCloneFidelity(out, f)
+	return nil
+}
+
+// registerCloneConnFlag adds --clone-conn, which the clone check and the umbrella share.
+func registerCloneConnFlag(fs *flag.FlagSet) *string {
+	var cloneConn string
+	fs.StringVar(&cloneConn, "clone-conn", os.Getenv("HELPDESK_CLONE_CONN"),
+		"A connection string for the clone to compare with the source's facts (or HELPDESK_CLONE_CONN). It is used for read-only queries and never shown or stored")
+	return &cloneConn
+}
+
+// gatherCloneFidelity reads everything the clone check reports on: the drills and exercises on record, the source's facts and the
+// clone's, and the license's answer for the connection. It prints nothing.
+func gatherCloneFidelity(cfg *HarnessConfig, c audit.CapturedFault, cloneConn string) (cloneFidelity, error) {
 	var drills []audit.DrillRecord
 	var exercises []audit.ExerciseRecord
 	var notes []string
@@ -196,7 +215,7 @@ func runCapturesFidelity(out io.Writer, args []string) error {
 		q.Set("current", "true")
 		q.Set("limit", "100")
 		if err := noteAPI(cfg, http.MethodGet, "/api/v1/drills?"+q.Encode(), nil, &drills); err != nil {
-			return fmt.Errorf("could not read the drills of %s: %w", c.TargetKey, err)
+			return cloneFidelity{}, fmt.Errorf("could not read the drills of %s: %w", c.TargetKey, err)
 		}
 	}
 	systems := map[string]bool{}
@@ -240,21 +259,20 @@ func runCapturesFidelity(out io.Writer, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	f.Facts, f.FactsNote = factsSection(ctx, cfg, c, cloneConn)
-	f.LicenseSaid = licenseSaid(ctx, cfg, cloneConn, systems)
-	renderCloneFidelity(out, f)
-	return nil
+	f.LicenseSaid, f.LicenseOutcome = licenseSaid(ctx, cfg, cloneConn, systems)
+	return f, nil
 }
 
 // licenseSaid asks the license's own drill check what it would say about the connection, and says so. Identity is the license's to
 // decide: this report prints its answer and decides nothing itself.
-func licenseSaid(ctx context.Context, cfg *HarnessConfig, cloneConn string, sourceSystems map[string]bool) string {
+func licenseSaid(ctx context.Context, cfg *HarnessConfig, cloneConn string, sourceSystems map[string]bool) (said, outcome string) {
 	if strings.TrimSpace(cloneConn) == "" {
-		return ""
+		return "", ""
 	}
 	live, err := readCloneSystemID(ctx, cloneConn)
 	live = strings.TrimSpace(live)
 	if err != nil || live == "" {
-		return "License: not checked, the connection's system id could not be read."
+		return "License: not checked, the connection's system id could not be read.", ""
 	}
 	var drills []audit.DrillRecord
 	q := neturl.Values{}
@@ -262,19 +280,21 @@ func licenseSaid(ctx context.Context, cfg *HarnessConfig, cloneConn string, sour
 	q.Set("current", "true")
 	q.Set("limit", "500")
 	if err := noteAPI(cfg, http.MethodGet, "/api/v1/drills?"+q.Encode(), nil, &drills); err != nil {
-		return fmt.Sprintf("License: not checked, the drill records could not be read (%v).", err)
+		return fmt.Sprintf("License: not checked, the drill records could not be read (%v).", err), ""
 	}
-	var said strings.Builder
+	var b strings.Builder
 	if len(sourceSystems) > 0 && !sourceSystems[live] {
-		said.WriteString("THE CONNECTION ANSWERS WITH A DIFFERENT SYSTEM ID THAN THE SOURCE'S DRILLS RECORDED: it is not a restore of the source, and the facts below compare two unrelated databases.\n")
+		b.WriteString("THE CONNECTION ANSWERS WITH A DIFFERENT SYSTEM ID THAN THE SOURCE'S DRILLS RECORDED: it is not a restore of the source, and the facts below compare two unrelated databases.\n")
 	}
 	if lic, why := faultlib.MatchLicense(drills, live, cloneConn, nil); lic != nil {
-		fmt.Fprintf(&said, "License: this connection WOULD BE LICENSED as a verified clone, under drill %s (clone %s, verified %s). This is the license's own check, the one faulttest makes before it injects.",
+		outcome = "licensed"
+		fmt.Fprintf(&b, "License: this connection WOULD BE LICENSED as a verified clone, under drill %s (clone %s, verified %s). This is the license's own check, the one faulttest makes before it injects.",
 			lic.DrillID, blankOr(lic.CloneKey, "(unnamed)"), lic.VerifiedAt.UTC().Format("2006-01-02 15:04 UTC"))
 	} else {
-		fmt.Fprintf(&said, "License: this connection WOULD BE REFUSED: %s. (A database tagged lab in infrastructure.json is exempt from the license; this report does not read that file.)", why)
+		outcome = "refused"
+		fmt.Fprintf(&b, "License: this connection WOULD BE REFUSED: %s. (A database tagged lab in infrastructure.json is exempt from the license; this report does not read that file.)", why)
 	}
-	return said.String()
+	return b.String(), outcome
 }
 
 // factsSection reads the source's facts from the incident and the clone's through the connection given, and compares them. When it

@@ -188,27 +188,31 @@ func TestRunCapturesScenario_ReadsTheCaptureAndBothIncidentsAndRefusesTheOrigina
 	}))
 	t.Cleanup(srv.Close)
 	var out strings.Builder
-	if err := runCapturesScenario(&out, captureArgs(srv, "cf_s1", "plr_repl")); err != nil {
+	if err := runCapturesFidelityScenario(&out, captureArgs(srv, "cf_s1", "plr_repl")); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "NOT THE SAME") || !strings.Contains(strings.Join(paths, " "), "/api/v1/incidents/plr_orig") {
 		t.Errorf("paths %v output:\n%s", paths, out.String())
 	}
-	if err := runCapturesScenario(io.Discard, captureArgs(srv, "cf_s1", "plr_orig")); err == nil || !strings.Contains(err.Error(), "a replay is a different run") {
+	if err := runCapturesFidelityScenario(io.Discard, captureArgs(srv, "cf_s1", "plr_orig")); err == nil || !strings.Contains(err.Error(), "a replay is a different run") {
 		t.Errorf("the original as its own replay: %v", err)
 	}
 	for _, bad := range [][]string{{"cf_s1"}, {"plr_orig", "plr_repl"}, {"cf_s1", "inc_x"}} {
-		if err := runCapturesScenario(io.Discard, captureArgs(srv, bad...)); err == nil || !strings.Contains(err.Error(), "usage") {
+		if err := runCapturesFidelityScenario(io.Discard, captureArgs(srv, bad...)); err == nil || !strings.Contains(err.Error(), "usage") {
 			t.Errorf("arguments %v: %v, want the usage", bad, err)
 		}
 	}
-	if err := runCapturesScenario(io.Discard, captureArgs(srv, "cf_s1", "plr_gone")); err == nil || !strings.Contains(err.Error(), "plr_gone") {
+	if err := runCapturesFidelityScenario(io.Discard, captureArgs(srv, "cf_s1", "plr_gone")); err == nil || !strings.Contains(err.Error(), "plr_gone") {
 		t.Errorf("a replay that cannot be read: %v", err)
 	}
 }
 
 func TestCaptureSubcommand_KnowsScenario(t *testing.T) {
-	if sub, _, ok := captureSubcommand([]string{"scenario", "cf_x", "plr_y"}); !ok || sub != "scenario" {
-		t.Errorf("scenario is not a subcommand: %q %v", sub, ok)
+	if sub, _, ok := captureSubcommand([]string{"fidelity-scenario", "cf_x", "plr_y"}); !ok || sub != "fidelity-scenario" {
+		t.Errorf("fidelity-scenario is not a subcommand: %q %v", sub, ok)
+	}
+	// The old name is gone: it was never released, and a word that is not a subcommand is read as a run id.
+	if _, _, ok := captureSubcommand([]string{"scenario", "cf_x", "plr_y"}); ok {
+		t.Error("the old name `scenario` is still a subcommand")
 	}
 }

@@ -115,7 +115,7 @@ const secretConn = "host=clone.internal dbname=prod user=app password=hunter2"
 func TestRunCapturesFidelity_ComparesTheCloneWithTheSourceFactsAndTiesItToTheSource(t *testing.T) {
 	stubClone(t, "sys1", factsOf("16.14", 16, 90<<20, map[string]string{"shared_buffers": "128MB", "max_connections": "20"}, "plpgsql"), nil)
 	var out strings.Builder
-	if err := runCapturesFidelity(&out, captureArgs(factsGateway(t, true), "--clone-conn", secretConn, "cf_f1")); err != nil {
+	if err := runCapturesFidelityClone(&out, captureArgs(factsGateway(t, true), "--clone-conn", secretConn, "cf_f1")); err != nil {
 		t.Fatal(err)
 	}
 	s := out.String()
@@ -138,7 +138,7 @@ func TestRunCapturesFidelity_TheSourceItselfAndAClonePointedAtElsewhereAreRefuse
 		"another database of the same system": "host=elsewhere.internal dbname=prod user=app password=hunter2",
 	} {
 		var out strings.Builder
-		if err := runCapturesFidelity(&out, captureArgs(factsGateway(t, true), "--clone-conn", conn, "cf_f1")); err != nil {
+		if err := runCapturesFidelityClone(&out, captureArgs(factsGateway(t, true), "--clone-conn", conn, "cf_f1")); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		s := out.String()
@@ -154,7 +154,7 @@ func TestRunCapturesFidelity_TheSourceItselfAndAClonePointedAtElsewhereAreRefuse
 func TestRunCapturesFidelity_ACloneThatIsNotARestoreOfTheSourceIsShoutedNotCompared(t *testing.T) {
 	stubClone(t, "some-other-system", factsOf("16.14", 16, 90<<20, nil), nil)
 	var out strings.Builder
-	if err := runCapturesFidelity(&out, captureArgs(factsGateway(t, true), "--clone-conn", secretConn, "cf_f1")); err != nil {
+	if err := runCapturesFidelityClone(&out, captureArgs(factsGateway(t, true), "--clone-conn", secretConn, "cf_f1")); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "DIFFERENT SYSTEM ID") || !strings.Contains(out.String(), "WOULD BE REFUSED") || strings.Contains(out.String(), "WOULD BE LICENSED") {
@@ -175,7 +175,7 @@ func TestRunCapturesFidelity_WhatCannotBeComparedIsSaidWhyAndNothingIsCompared(t
 	for name, tc := range cases {
 		t.Setenv("HELPDESK_CLONE_CONN", "")
 		var out strings.Builder
-		if err := runCapturesFidelity(&out, captureArgs(tc.srv, tc.args...)); err != nil {
+		if err := runCapturesFidelityClone(&out, captureArgs(tc.srv, tc.args...)); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if !strings.Contains(out.String(), tc.want) || strings.Contains(out.String(), "the same major version") {
@@ -187,7 +187,7 @@ func TestRunCapturesFidelity_WhatCannotBeComparedIsSaidWhyAndNothingIsCompared(t
 func TestRunCapturesFidelity_AnUnreadableCloneIsSaidWithoutTheConnectionString(t *testing.T) {
 	stubClone(t, "", nil, fmt.Errorf("psql: could not connect using %s: connection refused", secretConn))
 	var out strings.Builder
-	if err := runCapturesFidelity(&out, captureArgs(factsGateway(t, true), "--clone-conn", secretConn, "cf_f1")); err != nil {
+	if err := runCapturesFidelityClone(&out, captureArgs(factsGateway(t, true), "--clone-conn", secretConn, "cf_f1")); err != nil {
 		t.Fatalf("an unreadable clone must not fail the report: %v", err)
 	}
 	if !strings.Contains(out.String(), "could not be read") || !strings.Contains(out.String(), "connection refused") {
@@ -202,7 +202,7 @@ func TestRunCapturesFidelity_TheCloneConnectionComesFromTheEnvironmentToo(t *tes
 	stubClone(t, "sys1", factsOf("16.14", 16, 90<<20, map[string]string{"shared_buffers": "128MB"}, "plpgsql"), nil)
 	t.Setenv("HELPDESK_CLONE_CONN", secretConn)
 	var out strings.Builder
-	if err := runCapturesFidelity(&out, captureArgs(factsGateway(t, true), "cf_f1")); err != nil {
+	if err := runCapturesFidelityClone(&out, captureArgs(factsGateway(t, true), "cf_f1")); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "the same major version") {

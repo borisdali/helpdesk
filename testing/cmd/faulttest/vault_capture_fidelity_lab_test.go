@@ -43,7 +43,7 @@ func TestRunCapturesFidelity_TheConnectionsSystemIdFindsTheRunsOnATestDatabaseNo
 	stubClone(t, "sys-lab", factsOf("16.14", 16, 1, nil), nil)
 	t.Setenv("HELPDESK_CLONE_CONN", "")
 	var out strings.Builder
-	if err := runCapturesFidelity(&out, captureArgs(srv, "--clone-conn", secretConn, "cf_lab")); err != nil {
+	if err := runCapturesFidelityClone(&out, captureArgs(srv, "--clone-conn", secretConn, "cf_lab")); err != nil {
 		t.Fatal(err)
 	}
 	s := out.String()
@@ -62,7 +62,7 @@ func TestRunCapturesFidelity_WithoutAConnectionTheSameDatabaseHasNoRunsToShowAnd
 	srv, asked := labGateway(t)
 	t.Setenv("HELPDESK_CLONE_CONN", "")
 	var out strings.Builder
-	if err := runCapturesFidelity(&out, captureArgs(srv, "cf_lab")); err != nil {
+	if err := runCapturesFidelityClone(&out, captureArgs(srv, "cf_lab")); err != nil {
 		t.Fatal(err)
 	}
 	s := out.String()

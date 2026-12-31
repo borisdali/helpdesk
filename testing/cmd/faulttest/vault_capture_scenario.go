@@ -217,28 +217,37 @@ func renderScenarioFidelity(w io.Writer, f scenarioFidelity) {
 }
 
 // runCapturesScenario is `vault capture scenario <cf_id> <replay-run>`.
-func runCapturesScenario(out io.Writer, args []string) error {
-	fs := flag.NewFlagSet("vault capture scenario", flag.ExitOnError)
+func runCapturesFidelityScenario(out io.Writer, args []string) error {
+	fs := flag.NewFlagSet("vault capture fidelity-scenario", flag.ExitOnError)
 	cfg := loadConfig(fs, args)
 	if len(fs.Args()) != 2 || !strings.HasPrefix(fs.Args()[0], "cf_") || !strings.HasPrefix(fs.Args()[1], "plr_") {
-		return fmt.Errorf("usage: faulttest vault capture scenario <cf_id> <replay entry run, plr_...>")
+		return fmt.Errorf("usage: faulttest vault capture fidelity-scenario <cf_id> <replay entry run, plr_...>")
 	}
 	id, replayRun := fs.Args()[0], fs.Args()[1]
 	var c audit.CapturedFault
 	if err := noteAPI(cfg, http.MethodGet, "/api/v1/captures/"+neturl.PathEscape(id), nil, &c); err != nil {
 		return err
 	}
+	f, err := gatherScenarioFidelity(cfg, c, replayRun)
+	if err != nil {
+		return err
+	}
+	renderScenarioFidelity(out, f)
+	return nil
+}
+
+// gatherScenarioFidelity reads the original incident and the replay's and compares them. It prints nothing.
+func gatherScenarioFidelity(cfg *HarnessConfig, c audit.CapturedFault, replayRun string) (scenarioFidelity, error) {
 	if replayRun == c.EntryRunID {
-		return fmt.Errorf("%s is the run the capture was made from: a replay is a different run", replayRun)
+		return scenarioFidelity{}, fmt.Errorf("%s is the run the capture was made from: a replay is a different run", replayRun)
 	}
 	orig, err := fetchIncidentNarrative(cfg.GatewayURL, cfg.GatewayAPIKey, c.EntryRunID)
 	if err != nil {
-		return fmt.Errorf("could not read the original incident %s: %w", c.EntryRunID, err)
+		return scenarioFidelity{}, fmt.Errorf("could not read the original incident %s: %w", c.EntryRunID, err)
 	}
 	replay, err := fetchIncidentNarrative(cfg.GatewayURL, cfg.GatewayAPIKey, replayRun)
 	if err != nil {
-		return fmt.Errorf("could not read the replay %s: %w", replayRun, err)
+		return scenarioFidelity{}, fmt.Errorf("could not read the replay %s: %w", replayRun, err)
 	}
-	renderScenarioFidelity(out, scenarioFidelityOf(c.CaptureID, orig, replay))
-	return nil
+	return scenarioFidelityOf(c.CaptureID, orig, replay), nil
 }

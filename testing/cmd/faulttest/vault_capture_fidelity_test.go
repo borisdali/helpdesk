@@ -136,7 +136,7 @@ func TestRunCapturesFidelity_ReadsTheCaptureThenTheDrillsThenTheExercisesOfTheir
 	}))
 	t.Cleanup(srv.Close)
 	var out strings.Builder
-	if err := runCapturesFidelity(&out, captureArgs(srv, "cf_f1")); err != nil {
+	if err := runCapturesFidelityClone(&out, captureArgs(srv, "cf_f1")); err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(paths, " ")
@@ -148,7 +148,7 @@ func TestRunCapturesFidelity_ReadsTheCaptureThenTheDrillsThenTheExercisesOfTheir
 	if !strings.Contains(out.String(), "1 run(s) that change what they run on") {
 		t.Errorf("the exercise on the clone is not shown:\n%s", out.String())
 	}
-	if err := runCapturesFidelity(&out, captureArgs(srv, "plr_c1")); err == nil {
+	if err := runCapturesFidelityClone(&out, captureArgs(srv, "plr_c1")); err == nil {
 		t.Error("a run id was taken for a capture")
 	}
 }
@@ -166,7 +166,7 @@ func TestRunCapturesFidelity_ExercisesThatCannotBeReadAreSaidNotHidden(t *testin
 	}))
 	t.Cleanup(srv.Close)
 	var out strings.Builder
-	if err := runCapturesFidelity(&out, captureArgs(srv, "cf_f1")); err != nil {
+	if err := runCapturesFidelityClone(&out, captureArgs(srv, "cf_f1")); err != nil {
 		t.Fatalf("a failed exercise read must not fail the report: %v", err)
 	}
 	if !strings.Contains(out.String(), "could not be read") || !strings.Contains(out.String(), "not shown") {
@@ -175,7 +175,9 @@ func TestRunCapturesFidelity_ExercisesThatCannotBeReadAreSaidNotHidden(t *testin
 }
 
 func TestCaptureSubcommand_KnowsFidelity(t *testing.T) {
-	if sub, _, ok := captureSubcommand([]string{"fidelity", "cf_x"}); !ok || sub != "fidelity" {
-		t.Errorf("fidelity is not a subcommand: %q %v", sub, ok)
+	for _, name := range []string{"fidelity", "fidelity-clone"} {
+		if sub, _, ok := captureSubcommand([]string{name, "cf_x"}); !ok || sub != name {
+			t.Errorf("%s is not a subcommand: %q %v", name, sub, ok)
+		}
 	}
 }
