@@ -354,6 +354,13 @@ func hasTag(tags []string, want string) bool {
 }
 
 // matchLicense picks the newest drill that licenses the target, or says why none does.
+// MatchLicense is the license's drill check, for a report to ask what the license would say about a connection without injecting
+// anything: it is the function the injector itself calls, so a report and the license cannot disagree. It returns the license the
+// drills give the target, or why none does. It does not know a `lab` tag: that is read from infrastructure.json by the injector.
+func MatchLicense(drills []audit.DrillRecord, live, connStr string, cfg *infra.Config) (*License, string) {
+	return matchLicense(drills, live, connStr, cfg)
+}
+
 func matchLicense(drills []audit.DrillRecord, live, connStr string, cfg *infra.Config) (*License, string) {
 	targetEP := EndpointOf(connStr)
 	var best *audit.DrillRecord

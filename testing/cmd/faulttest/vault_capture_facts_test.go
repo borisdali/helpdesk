@@ -82,7 +82,10 @@ func factsGateway(t *testing.T, withFacts bool) *httptest.Server {
 		case strings.HasPrefix(r.URL.Path, "/api/v1/captures/"):
 			_ = json.NewEncoder(w).Encode(audit.CapturedFault{CaptureID: "cf_f1", EntryRunID: "plr_orig", TargetKey: "prod", FaultImpact: "data"})
 		case r.URL.Path == "/api/v1/drills":
-			_ = json.NewEncoder(w).Encode([]audit.DrillRecord{drillRec("drl_good", "clone-a", audit.DrillVerified, time.Now().Add(-time.Hour))})
+			// The source is at prod.internal and its drilled clone at clone.internal, both of system "sys1".
+			d := drillRec("drl_good", "clone-a", audit.DrillVerified, time.Now().Add(-time.Hour))
+			d.CloneEndpoint, d.SourceEndpoint = "clone.internal:5432", "prod.internal:5432"
+			_ = json.NewEncoder(w).Encode([]audit.DrillRecord{d})
 		case r.URL.Path == "/api/v1/exercises":
 			_, _ = w.Write([]byte(`[]`))
 		case r.URL.Path == "/api/v1/incidents/plr_orig":
@@ -116,13 +119,35 @@ func TestRunCapturesFidelity_ComparesTheCloneWithTheSourceFactsAndTiesItToTheSou
 		t.Fatal(err)
 	}
 	s := out.String()
-	for _, want := range []string{"is a restore of the source", "Database facts:", "the same major version", "max_connections", "source 100", "clone 20", "the host the database runs on"} {
+	for _, want := range []string{"WOULD BE LICENSED as a verified clone, under drill drl_good", "the license's own check", "Database facts:", "the same major version",
+		"max_connections", "source 100", "clone 20", "the host the database runs on"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("lacks %q:\n%s", want, s)
 		}
 	}
-	if strings.Contains(s, "hunter2") || strings.Contains(s, "clone.internal") {
+	if strings.Contains(s, "hunter2") || strings.Contains(s, "password") {
 		t.Errorf("the connection string is in the output:\n%s", s)
+	}
+}
+
+// What the license refuses, the report must not call a clone: the source itself answers with the source's system id and is no clone.
+func TestRunCapturesFidelity_TheSourceItselfAndAClonePointedAtElsewhereAreRefusedAsTheLicenseWouldRefuseThem(t *testing.T) {
+	stubClone(t, "sys1", factsOf("16.14", 16, 100<<20, map[string]string{"shared_buffers": "128MB", "max_connections": "100"}, "plpgsql"), nil)
+	for name, conn := range map[string]string{
+		"the source itself":                   "host=prod.internal dbname=prod user=app password=hunter2",
+		"another database of the same system": "host=elsewhere.internal dbname=prod user=app password=hunter2",
+	} {
+		var out strings.Builder
+		if err := runCapturesFidelity(&out, captureArgs(factsGateway(t, true), "--clone-conn", conn, "cf_f1")); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		s := out.String()
+		if !strings.Contains(s, "WOULD BE REFUSED") || strings.Contains(s, "WOULD BE LICENSED") || strings.Contains(s, "restore of the source") {
+			t.Errorf("%s was not refused:\n%s", name, s)
+		}
+		if strings.Contains(s, "hunter2") {
+			t.Errorf("%s: the password is in the output:\n%s", name, s)
+		}
 	}
 }
 
@@ -132,7 +157,7 @@ func TestRunCapturesFidelity_ACloneThatIsNotARestoreOfTheSourceIsShoutedNotCompa
 	if err := runCapturesFidelity(&out, captureArgs(factsGateway(t, true), "--clone-conn", secretConn, "cf_f1")); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "DIFFERENT SYSTEM ID") || strings.Contains(out.String(), "is a restore of the source") {
+	if !strings.Contains(out.String(), "DIFFERENT SYSTEM ID") || !strings.Contains(out.String(), "WOULD BE REFUSED") || strings.Contains(out.String(), "WOULD BE LICENSED") {
 		t.Errorf("a different system was read as the clone:\n%s", out.String())
 	}
 }
@@ -168,7 +193,7 @@ func TestRunCapturesFidelity_AnUnreadableCloneIsSaidWithoutTheConnectionString(t
 	if !strings.Contains(out.String(), "could not be read") || !strings.Contains(out.String(), "connection refused") {
 		t.Errorf("the failure is not said:\n%s", out.String())
 	}
-	if strings.Contains(out.String(), "hunter2") || strings.Contains(out.String(), "clone.internal") {
+	if strings.Contains(out.String(), "hunter2") || strings.Contains(out.String(), "password=") {
 		t.Errorf("the connection string leaked through the error:\n%s", out.String())
 	}
 }

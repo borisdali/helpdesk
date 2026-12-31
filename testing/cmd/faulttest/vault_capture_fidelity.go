@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"helpdesk/internal/audit"
+	"helpdesk/testing/faultlib"
 )
 
 // ── vault capture fidelity: how close is the clone a replay would run on? ──
@@ -43,9 +44,9 @@ type cloneFidelity struct {
 	// Facts is the source's database facts set beside the clone's, when both were read. FactsNote says why not.
 	Facts     *factsComparison
 	FactsNote string
-	// ConnTie says whether the connection the clone was read through is a restore of the source: the system id it answers with, set
-	// against the one the drills recorded for the source ("matches", "differs", or "" when there was nothing to compare).
-	ConnTie string
+	// LicenseSaid is what the license itself says about the connection the clone was read through: the injector's own drill check,
+	// run here, so that this report and the license cannot disagree. Empty when no connection was given.
+	LicenseSaid string
 }
 
 // destructiveImpact says whether a fault of that impact changes what it runs against, so that a clone it ran on is no longer as the
@@ -93,7 +94,7 @@ func cloneFidelityOf(c audit.CapturedFault, drills []audit.DrillRecord, exercise
 
 // renderCloneFidelity says what is on record, then what is not.
 func renderCloneFidelity(w io.Writer, f cloneFidelity) {
-	fmt.Fprintf(w, "Clone fidelity for %s: a replay of the %s fault on a clone of %s\n\n", f.CaptureID, blankOr(f.Impact, "unknown-impact"), blankOr(f.Source, "(no database recorded)"))
+	fmt.Fprintf(w, "Clone fidelity for %s: a replay of its fault (impact: %s) on a clone of %s\n\n", f.CaptureID, blankOr(f.Impact, "not recorded"), blankOr(f.Source, "(no database recorded)"))
 	switch {
 	case f.Impact == "runtime":
 		fmt.Fprintln(w, "This fault only changes what is running, so it needs no clone. The drill and clone facts below apply to a fault that changes data, configuration or the host.")
@@ -107,9 +108,9 @@ func renderCloneFidelity(w io.Writer, f cloneFidelity) {
 	}
 	for i, d := range f.Drills {
 		rec := d.Drill
-		label := "Verified clone"
+		label := "Drill of the source, clone"
 		if i > 0 {
-			label = "Earlier clone"
+			label = "Earlier drill, clone"
 		}
 		fmt.Fprintf(w, "\n%s %s (drill %s, %s)\n", label, blankOr(rec.CloneKey, "(unnamed)"), rec.DrillID, drillWord(rec.Status))
 		if rec.CloneEndpoint != "" {
@@ -121,7 +122,7 @@ func renderCloneFidelity(w io.Writer, f cloneFidelity) {
 			fmt.Fprintf(w, "  Verified:        %s, %s ago\n", d.When.UTC().Format("2006-01-02 15:04 UTC"), drillAgo(d.Age))
 		}
 		if d.SystemMatched {
-			fmt.Fprintln(w, "  System id:       matches the source's (it is a restore of it)")
+			fmt.Fprintln(w, "  System id:       the drill recorded the same one for the source and this clone")
 		} else {
 			fmt.Fprintln(w, "  System id:       NOT shown to match the source's")
 		}
@@ -149,11 +150,8 @@ func renderCloneFidelity(w io.Writer, f cloneFidelity) {
 	if f.Uncounted > 0 && len(f.Drills) > 0 {
 		fmt.Fprintf(w, "\n%d other drill(s) on record did not verify and are not counted.\n", f.Uncounted)
 	}
-	switch f.ConnTie {
-	case "matches":
-		fmt.Fprintln(w, "\nThe connection the clone was read through answers with the source's system id: it is a restore of the source.")
-	case "differs":
-		fmt.Fprintln(w, "\nTHE CONNECTION THE CLONE WAS READ THROUGH ANSWERS WITH A DIFFERENT SYSTEM ID THAN THE SOURCE'S: it is not a restore of the source, and what follows compares two unrelated databases.")
+	if f.LicenseSaid != "" {
+		fmt.Fprintf(w, "\n%s\n", f.LicenseSaid)
 	}
 	if f.Facts != nil {
 		renderFactsComparison(w, *f.Facts)
@@ -207,7 +205,20 @@ func runCapturesFidelity(out io.Writer, args []string) error {
 			systems[d.SourceSystemID] = true
 		}
 	}
+	// Exercises are kept by system id. The drills give the source's; the connection given for the clone answers with its own, which
+	// finds the runs on a database that no drill names (a test database, exempt from the license).
+	lookup := map[string]bool{}
 	for sys := range systems {
+		lookup[sys] = true
+	}
+	if strings.TrimSpace(cloneConn) != "" {
+		idCtx, cancelID := context.WithTimeout(context.Background(), 30*time.Second)
+		if id, err := readCloneSystemID(idCtx, cloneConn); err == nil && strings.TrimSpace(id) != "" {
+			lookup[strings.TrimSpace(id)] = true
+		}
+		cancelID()
+	}
+	for sys := range lookup {
 		var got []audit.ExerciseRecord
 		q := neturl.Values{}
 		q.Set("system_id", sys)
@@ -220,46 +231,70 @@ func runCapturesFidelity(out io.Writer, args []string) error {
 	}
 	f := cloneFidelityOf(c, drills, exercises, time.Now().UTC())
 	f.Notes = append(f.Notes, notes...)
-	if len(systems) == 0 && c.TargetKey != "" {
-		f.Notes = append(f.Notes, "no drill gives this database's system id, so the exercises on it cannot be looked up (exercises are kept by system id)")
+	if len(lookup) == 0 && c.TargetKey != "" {
+		f.Notes = append(f.Notes, "no drill gives this database's system id, so the exercises on it cannot be looked up (exercises are kept by system id); give --clone-conn and the connection's own system id is used")
 	}
 	if strings.TrimSpace(c.TargetKey) == "" {
 		f.Notes = append(f.Notes, "the capture has no target key: it predates the incident record or the record did not carry one")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	f.Facts, f.FactsNote, f.ConnTie = factsSection(ctx, cfg, c, cloneConn, systems)
+	f.Facts, f.FactsNote = factsSection(ctx, cfg, c, cloneConn)
+	f.LicenseSaid = licenseSaid(ctx, cfg, cloneConn, systems)
 	renderCloneFidelity(out, f)
 	return nil
 }
 
+// licenseSaid asks the license's own drill check what it would say about the connection, and says so. Identity is the license's to
+// decide: this report prints its answer and decides nothing itself.
+func licenseSaid(ctx context.Context, cfg *HarnessConfig, cloneConn string, sourceSystems map[string]bool) string {
+	if strings.TrimSpace(cloneConn) == "" {
+		return ""
+	}
+	live, err := readCloneSystemID(ctx, cloneConn)
+	live = strings.TrimSpace(live)
+	if err != nil || live == "" {
+		return "License: not checked, the connection's system id could not be read."
+	}
+	var drills []audit.DrillRecord
+	q := neturl.Values{}
+	q.Set("system_id", live)
+	q.Set("current", "true")
+	q.Set("limit", "500")
+	if err := noteAPI(cfg, http.MethodGet, "/api/v1/drills?"+q.Encode(), nil, &drills); err != nil {
+		return fmt.Sprintf("License: not checked, the drill records could not be read (%v).", err)
+	}
+	var said strings.Builder
+	if len(sourceSystems) > 0 && !sourceSystems[live] {
+		said.WriteString("THE CONNECTION ANSWERS WITH A DIFFERENT SYSTEM ID THAN THE SOURCE'S DRILLS RECORDED: it is not a restore of the source, and the facts below compare two unrelated databases.\n")
+	}
+	if lic, why := faultlib.MatchLicense(drills, live, cloneConn, nil); lic != nil {
+		fmt.Fprintf(&said, "License: this connection WOULD BE LICENSED as a verified clone, under drill %s (clone %s, verified %s). This is the license's own check, the one faulttest makes before it injects.",
+			lic.DrillID, blankOr(lic.CloneKey, "(unnamed)"), lic.VerifiedAt.UTC().Format("2006-01-02 15:04 UTC"))
+	} else {
+		fmt.Fprintf(&said, "License: this connection WOULD BE REFUSED: %s. (A database tagged lab in infrastructure.json is exempt from the license; this report does not read that file.)", why)
+	}
+	return said.String()
+}
+
 // factsSection reads the source's facts from the incident and the clone's through the connection given, and compares them. When it
 // cannot, it says why and compares nothing: a missing side is never read as a match.
-func factsSection(ctx context.Context, cfg *HarnessConfig, c audit.CapturedFault, cloneConn string, systems map[string]bool) (*factsComparison, string, string) {
+func factsSection(ctx context.Context, cfg *HarnessConfig, c audit.CapturedFault, cloneConn string) (*factsComparison, string) {
 	n, err := fetchIncidentNarrative(cfg.GatewayURL, cfg.GatewayAPIKey, c.EntryRunID)
 	if err != nil {
-		return nil, fmt.Sprintf("the incident %s could not be read, so the source's facts are not known (%v)", c.EntryRunID, err), ""
+		return nil, fmt.Sprintf("the incident %s could not be read, so the source's facts are not known (%v)", c.EntryRunID, err)
 	}
 	if n.IncidentRecord == nil || n.IncidentRecord.SourceFacts == nil {
 		return nil, "the incident has no facts about its database: no bundle was taken with a connection to it. " +
-			"Set HELPDESK_AUTO_INCIDENT_BUNDLE=true on the gateway so that one is taken when an incident is diagnosed (an incident from before this release has none).", ""
+			"Set HELPDESK_AUTO_INCIDENT_BUNDLE=true on the gateway so that one is taken when an incident is diagnosed (an incident from before this release has none)."
 	}
 	if strings.TrimSpace(cloneConn) == "" {
-		return nil, "the clone was not read. Give --clone-conn (or HELPDESK_CLONE_CONN) to compare it with the source's facts.", ""
-	}
-	tie := ""
-	if id, err := readCloneSystemID(ctx, cloneConn); err != nil {
-		return nil, "the clone could not be read: " + scrub(err, cloneConn), ""
-	} else if len(systems) > 0 {
-		tie = "differs"
-		if systems[strings.TrimSpace(id)] {
-			tie = "matches"
-		}
+		return nil, "the clone was not read. Give --clone-conn (or HELPDESK_CLONE_CONN) to compare it with the source's facts."
 	}
 	clone, err := readCloneFacts(ctx, cloneConn)
 	if err != nil {
-		return nil, "the clone's facts could not be read: " + scrub(err, cloneConn), tie
+		return nil, "the clone's facts could not be read: " + scrub(err, cloneConn)
 	}
 	cmp := compareFacts(n.IncidentRecord.SourceFacts, clone)
-	return &cmp, "", tie
+	return &cmp, ""
 }

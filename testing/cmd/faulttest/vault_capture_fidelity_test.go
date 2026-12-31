@@ -67,7 +67,7 @@ func TestCloneFidelity_DrillsComeNewestFirstAndAMismatchedSystemIsSaid(t *testin
 	var out strings.Builder
 	renderCloneFidelity(&out, f)
 	s := out.String()
-	for _, want := range []string{"Verified clone clone-b", "Earlier clone clone-a", "NOT shown to match", "matches the source's", "verified with warnings"} {
+	for _, want := range []string{"Drill of the source, clone clone-b", "Earlier drill, clone clone-a", "NOT shown to match", "recorded the same one for the source and this clone", "verified with warnings"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the render lacks %q:\n%s", want, s)
 		}
