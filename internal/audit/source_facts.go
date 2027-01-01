@@ -16,7 +16,10 @@ import (
 // They are structured and allowlisted on purpose. A bundle's text files hold query text and so customer data; nothing from them
 // is parsed after the fact. The facts are read once, by SQL that asks for exactly these, and nothing else is kept.
 type SourceFacts struct {
-	CollectedAt time.Time `json:"collected_at"`
+	// SchemaVersion says which shape and allowlist these facts have, so that facts read by a different version are not compared as
+	// if they were alike. Zero is a record made before the field existed, and reads as version 1.
+	SchemaVersion int       `json:"schema_version,omitempty"`
+	CollectedAt   time.Time `json:"collected_at"`
 	// ServerVersion is "major.minor" (16.14). ServerMajor is the part a replay must match.
 	ServerVersion string `json:"server_version"`
 	ServerMajor   int    `json:"server_major"`
@@ -28,6 +31,17 @@ type SourceFacts struct {
 	Extensions []string          `json:"extensions,omitempty"`
 	// BundleSHA256 ties the facts to the bundle file they were taken with, so that a bundle replaced afterwards is noticed.
 	BundleSHA256 string `json:"bundle_sha256,omitempty"`
+}
+
+// SourceFactsSchemaVersion is the shape and allowlist of the facts this build reads.
+const SourceFactsSchemaVersion = 1
+
+// Schema is the facts' schema version, a record made before the field existed being version 1.
+func (f SourceFacts) Schema() int {
+	if f.SchemaVersion == 0 {
+		return 1
+	}
+	return f.SchemaVersion
 }
 
 // FactSettings are the settings read, by name. Memory, connections and WAL are what a failure's behaviour and a restore's time
@@ -78,7 +92,7 @@ func ParseSourceFacts(output string, now time.Time) (*SourceFacts, error) {
 	if err != nil || num <= 0 {
 		return nil, fmt.Errorf("the server version %q is not a number", raw.ServerVersionNum)
 	}
-	f := &SourceFacts{CollectedAt: now.UTC(), ServerMajor: num / 10000, ServerVersion: fmt.Sprintf("%d.%d", num/10000, num%10000),
+	f := &SourceFacts{SchemaVersion: SourceFactsSchemaVersion, CollectedAt: now.UTC(), ServerMajor: num / 10000, ServerVersion: fmt.Sprintf("%d.%d", num/10000, num%10000),
 		DatabaseBytes: raw.DatabaseBytes, Settings: map[string]string{}, Extensions: raw.Extensions}
 	allowed := map[string]bool{}
 	for _, n := range FactSettings {
@@ -121,6 +135,9 @@ func (f SourceFacts) Validate() error {
 	}
 	if f.DatabaseBytes < 0 {
 		return fmt.Errorf("database_bytes is negative")
+	}
+	if f.Schema() > SourceFactsSchemaVersion {
+		return fmt.Errorf("these facts are of schema version %d and this build reads up to %d: they were made by a newer version", f.Schema(), SourceFactsSchemaVersion)
 	}
 	allowed := map[string]bool{}
 	for _, n := range FactSettings {

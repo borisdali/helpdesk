@@ -117,6 +117,11 @@ When a bundle is taken with a database connection and linked to an incident (the
 
 The facts are the *source's* side of "is this clone like the original": see `vault capture fidelity` ([VAULT.md](VAULT.md#vault-capture)). They are as of the moment the bundle was taken, which for the automatic path is the failing state. CPU, memory and disk of the host are not among them: PostgreSQL does not expose them and the bundle's OS and storage layers describe the incident agent's own machine.
 
+**The facts travel inside the bundle**   
+A bundle exists so that it can be sent to someone who cannot reach the database, so the same facts are also written into the tarball as `facts/source_facts.json`. The manifest (`bundle_format: 2`) lists every machine-readable file in `structured`, each with its `kind`, `schema_version` and a SHA-256 digest of the file. **Those files are the only part of a bundle a program is meant to read.** The text layers are for a person and can hold query text, so nothing parses them. A reader checks each digest and takes from the file only what its schema allows. The digest shows the file arrived as written; it does not show the facts are true. The bundle's own digest cannot be inside the bundle, so it is kept on the incident record (`bundle_sha256`) and not in the file.
+
+The manifest also says `host_layers_scope: incident_agent_machine`: the `os` and `storage` layers are read on the machine the incident agent runs on, which is the database's host only when they are the same machine. Do not read them as the database's host.
+
 ### Injected Incidents (faulttest)
 
 A controlled fault injection run produces the same structured artifact through a different path. `faulttest` injects a known Fault, which is a specific, reproducible failure mode. Injecting a fault sends a diagnostic prompt to the agent, scores the response and optionally triggers the linked Playbook to verify recovery.

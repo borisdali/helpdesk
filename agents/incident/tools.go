@@ -502,9 +502,31 @@ func createIncidentBundleImpl(ctx context.Context, args CreateIncidentBundleArgs
 		Layers:      collectedLayers,
 		Errors:      allErrors,
 		TraceID:     traceID,
+
+		BundleFormat:    BundleFormatStructured,
+		HostLayersScope: HostLayersIncidentAgentMachine,
 	}
 
-	bundlePath, err := assembleTarball(manifest, layers, outputDir)
+	// The structured files go in the bundle with a digest each in the manifest, so that a bundle sent to someone who cannot reach the
+	// database carries what a program may read of it. The incident record keeps its own copy, for the customer's use.
+	structured := map[string][]byte{}
+	if facts != nil {
+		// The digest of the bundle file cannot be inside the file it is the digest of: the copy in the bundle has none.
+		inBundle := *facts
+		inBundle.BundleSHA256 = ""
+		data, err := json.MarshalIndent(inBundle, "", "  ")
+		if err != nil {
+			manifest.Errors = append(manifest.Errors, fmt.Sprintf("source facts: could not be written into the bundle: %v", err))
+		} else {
+			const factsPath = "facts/source_facts.json"
+			structured[factsPath] = data
+			sum := sha256.Sum256(data)
+			manifest.Structured = append(manifest.Structured, StructuredFile{Path: factsPath, Kind: "source_facts",
+				SchemaVersion: inBundle.Schema(), SHA256: hex.EncodeToString(sum[:])})
+		}
+	}
+
+	bundlePath, err := assembleBundle(manifest, layers, structured, outputDir)
 	if err != nil {
 		return IncidentBundleResult{}, fmt.Errorf("failed to assemble tarball: %v", err)
 	}
